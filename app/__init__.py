@@ -1,0 +1,1 @@
+"""Miko — pacote da aplicação."""

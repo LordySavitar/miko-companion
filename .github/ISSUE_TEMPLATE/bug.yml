@@ -1,0 +1,70 @@
+name: Relatar bug
+description: Algo não funcionou como esperado
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar! Não inclua chaves de API, `.env`, bancos de memória ou dados pessoais.
+  - type: textarea
+    id: descricao
+    attributes:
+      label: O que aconteceu?
+      description: Descreva o comportamento observado e o esperado.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. Abra ...
+        2. Clique em ...
+        3. Veja o erro ...
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Cérebro
+      options:
+        - OpenRouter / OpenAI (nuvem)
+        - Ollama (local)
+        - Modo local (sem LLM)
+        - Não sei
+    validations:
+      required: true
+  - type: dropdown
+    id: voz
+    attributes:
+      label: Voz
+      options:
+        - edge-tts (online)
+        - Piper (offline)
+        - Só texto
+        - Não sei
+    validations:
+      required: false
+  - type: input
+    id: ambiente
+    attributes:
+      label: Ambiente
+      placeholder: Windows 11, Python 3.13, Chrome 141...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs ou mensagens de erro
+      description: Trechos de `data/server.err.log` ou do console do navegador, sem segredos.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacidade
+    attributes:
+      label: Confirmação
+      options:
+        - label: Removi chaves de API, arquivos `.env` e dados pessoais deste relato.
+          required: true

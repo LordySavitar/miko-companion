@@ -1,0 +1,1358 @@
+/* Miko — cliente: WebSocket, voz, microfone e avatar. */
+(function () {
+  "use strict";
+
+  const $ = (sel) => document.querySelector(sel);
+  const el = {
+    dot: $("#dot"),
+    state: $("#stateLabel"),
+    memory: $("#memoryLabel"),
+    log: $("#log"),
+    interim: $("#interim"),
+    input: $("#input"),
+    form: $("#composer"),
+    mic: $("#mic"),
+    send: $("#send"),
+    brainTag: $("#brainTag"),
+    voiceTag: $("#voiceTag"),
+    usageTag: $("#usageTag"),
+    cameraTag: $("#cameraTag"),
+    localTag: $("#localTag"),
+    engineTag: $("#engineTag"),
+    voiceOfflineTag: $("#voiceOfflineTag"),
+    cameraPip: $("#cameraPip"),
+    cameraVideo: $("#cameraVideo"),
+    btnLook: $("#btnLook"),
+    btnCamera: $("#btnCamera"),
+    realtimeToggle: $("#realtimeToggle"),
+    visionInterval: $("#visionInterval"),
+    dialog: $("#settingsDialog"),
+    btnSettings: $("#btnSettings"),
+    btnFiles: $("#btnFiles"),
+    btnFilesSettings: $("#btnFilesSettings"),
+    btnLearning: $("#btnLearning"),
+    btnStyle: $("#btnStyle"),
+    styleSummary: $("#styleSummary"),
+    offlineToggle: $("#offlineToggle"),
+    infoWorkspace: $("#infoWorkspace"),
+    infoLearning: $("#infoLearning"),
+    localProfile: $("#localProfile"),
+    localOllama: $("#localOllama"),
+    localModels: $("#localModels"),
+    localEmbeddings: $("#localEmbeddings"),
+    localEngine: $("#localEngine"),
+    localBarWrap: $("#localBarWrap"),
+    localBar: $("#localBar"),
+    localLog: $("#localLog"),
+    btnLocalInstall: $("#btnLocalInstall"),
+    btnLocalWarm: $("#btnLocalWarm"),
+    btnLocalRemove: $("#btnLocalRemove"),
+    userName: $("#userName"),
+    userCity: $("#userCity"),
+    btnSave: $("#btnSave"),
+    btnWipe: $("#btnWipe"),
+    btnResetUsage: $("#btnResetUsage"),
+    infoBrain: $("#infoBrain"),
+    infoVoice: $("#infoVoice"),
+    infoEars: $("#infoEars"),
+    infoVision: $("#infoVision"),
+    infoMemory: $("#infoMemory"),
+    infoTokensToday: $("#infoTokensToday"),
+    infoTokensTotal: $("#infoTokensTotal"),
+    infoTokensCost: $("#infoTokensCost"),
+    voiceSamples: $("#voiceSamples"),
+  };
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const session =
+    localStorage.getItem("miko.session") ||
+    (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+  localStorage.setItem("miko.session", session);
+
+  let config = null;
+  let avatar = null;
+  let ws = null;
+  let retry = 0;
+  let localStatus = null;
+  let localTimer = null;
+
+  const state = { busy: false, listening: false, speaking: false };
+
+  // ------------------------------------------------------------------ áudio
+
+  class VoicePlayer {
+    constructor() {
+      this.ctx = null;
+      this.analyser = null;
+      this.queue = [];
+      this.current = null;
+      this.onstate = null;
+    }
+
+    ensure() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return false;
+        this.ctx = new AC();
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 512;
+        this.analyser.smoothingTimeConstant = 0.6;
+        this.data = new Uint8Array(this.analyser.fftSize);
+        this.analyser.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === "suspended") this.ctx.resume();
+      return true;
+    }
+
+    async enqueue(b64, mime) {
+      if (!this.ensure()) return;
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      let audio;
+      try {
+        audio = await this.ctx.decodeAudioData(bytes.buffer);
+      } catch (err) {
+        console.warn("não decodifiquei o áudio", mime, err);
+        return;
+      }
+      this.queue.push(audio);
+      if (!this.current) this.next();
+    }
+
+    next() {
+      const buffer = this.queue.shift();
+      if (!buffer) {
+        this.current = null;
+        if (this.onstate) this.onstate(false);
+        return;
+      }
+      const source = this.ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.analyser);
+      source.onended = () => {
+        if (this.current === source) this.current = null;
+        this.next();
+      };
+      this.current = source;
+      source.start();
+      if (this.onstate) this.onstate(true);
+    }
+
+    stop() {
+      this.queue.length = 0;
+      if (this.current) {
+        try {
+          this.current.stop();
+        } catch (_) {
+          /* já parado */
+        }
+        this.current = null;
+      }
+      if (this.onstate) this.onstate(false);
+    }
+
+    level() {
+      if (!this.analyser) return 0;
+      this.analyser.getByteTimeDomainData(this.data);
+      let sum = 0;
+      for (let i = 0; i < this.data.length; i++) {
+        const v = (this.data[i] - 128) / 128;
+        sum += v * v;
+      }
+      return Math.min(1, Math.sqrt(sum / this.data.length) * 2.4);
+    }
+  }
+
+  const player = new VoicePlayer();
+  player.onstate = (playing) => {
+    state.speaking = playing;
+    if (avatar) {
+      avatar.setMood(playing ? "talking" : state.busy ? "thinking" : "idle");
+    }
+    if (playing) {
+      setState("falando…");
+    } else if (state.busy) {
+      setState("pensando…");
+    } else {
+      setState(realtime ? "tempo real" : "pronta");
+    }
+  };
+
+  // ------------------------------------------------------------------ status
+
+  function setState(text) {
+    el.state.textContent = text;
+  }
+
+  function setDot(ok) {
+    el.dot.classList.toggle("ok", !!ok);
+    el.dot.classList.toggle("bad", !ok);
+  }
+
+  function addNotice(text, kind) {
+    const div = document.createElement("div");
+    div.className = "message " + (kind === "error" ? "error" : "notice");
+    div.textContent = text;
+    el.log.appendChild(div);
+    scroll();
+  }
+
+  function addMessage(role, text) {
+    const div = document.createElement("div");
+    div.className = "message " + role;
+    div.textContent = text;
+    el.log.appendChild(div);
+    scroll();
+    return div;
+  }
+
+  function scroll() {
+    el.log.scrollTop = el.log.scrollHeight;
+  }
+
+  // --------------------------------------------------------------- streaming
+
+  let assistantEl = null;
+  let assistantNode = null;
+  let cursorEl = null;
+
+  function beginAssistant() {
+    endAssistant();
+    assistantEl = document.createElement("div");
+    assistantEl.className = "message assistant";
+    assistantNode = document.createTextNode("");
+    cursorEl = document.createElement("span");
+    cursorEl.className = "cursor";
+    assistantEl.appendChild(assistantNode);
+    assistantEl.appendChild(cursorEl);
+    el.log.appendChild(assistantEl);
+    scroll();
+  }
+
+  function appendToken(text) {
+    if (!assistantEl) beginAssistant();
+    assistantNode.appendData(text);
+    scroll();
+  }
+
+  function endAssistant() {
+    if (!assistantEl) return;
+    if (cursorEl) cursorEl.remove();
+    if (!assistantNode.data.trim()) assistantEl.remove();
+    assistantEl = null;
+    assistantNode = null;
+    cursorEl = null;
+  }
+
+  // --------------------------------------------------------------- websocket
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(
+      proto + "://" + location.host + "/ws?session=" + encodeURIComponent(session)
+    );
+    ws.onopen = () => {
+      retry = 0;
+      setDot(true);
+      setState("pronta");
+    };
+    ws.onclose = () => {
+      setDot(false);
+      setState("reconectando…");
+      if (realtime) stopRealtime(true);
+      const wait = Math.min(8000, 400 * Math.pow(2, retry++));
+      setTimeout(connect, wait);
+    };
+    ws.onerror = () => {};
+    ws.onmessage = (event) => {
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch (_) {
+        return;
+      }
+      handle(message);
+    };
+  }
+
+  function send(payload) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  function handle(message) {
+    switch (message.type) {
+      case "start":
+        state.busy = true;
+        beginAssistant();
+        if (avatar) avatar.setMood("thinking");
+        setState("pensando…");
+        break;
+      case "token":
+        appendToken(message.text);
+        if (state.busy && !state.speaking) setState("pensando…");
+        break;
+      case "sentence":
+        break;
+      case "audio":
+        if (el.voiceOfflineTag) {
+          el.voiceOfflineTag.hidden = message.mime !== "audio/wav";
+        }
+        player.enqueue(message.data, message.mime);
+        break;
+      case "done":
+        state.busy = false;
+        endAssistant();
+        if (avatar) avatar.setMood(state.speaking ? "talking" : "idle");
+        if (!state.speaking) setState(realtime ? "tempo real" : "pronta");
+        break;
+      case "stopped":
+        state.busy = false;
+        state.speaking = false;
+        endAssistant();
+        if (avatar) avatar.setMood("idle");
+        setState(realtime ? "tempo real" : "pronta");
+        break;
+      case "vision_skip":
+        // o modo tempo real olhou e decidiu não comentar
+        if (!state.busy) {
+          setState(realtime ? "tempo real" : "pronta");
+          if (avatar) avatar.setMood("idle");
+        }
+        break;
+      case "usage":
+        updateUsage(message.data);
+        break;
+      case "learned":
+        if (message.items && message.items.length) {
+          const summary = message.items.map((item) => item.content).join("; ");
+          addNotice("Aprendi: " + summary);
+          if (window.mikoLibrary) window.mikoLibrary.refreshLearning();
+        }
+        break;
+      case "learning":
+        if (window.mikoLibrary) window.mikoLibrary.refreshLearning();
+        break;
+      case "engine":
+        updateEngineTag(message.name);
+        break;
+      case "style":
+        refreshConfig().catch(() => {});
+        if (window.mikoStyle) window.mikoStyle.refresh();
+        break;
+      case "notice":
+        addNotice(message.message, "notice");
+        break;
+      case "error":
+        state.busy = false;
+        state.speaking = false;
+        player.stop();
+        endAssistant();
+        addNotice(message.message, "error");
+        if (avatar) avatar.setMood("sad");
+        if (realtime) {
+          stopRealtime(true);
+          addNotice("Assistente em tempo real pausado por causa do erro.", "notice");
+        }
+        setState("erro");
+        break;
+      default:
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------------- turno
+
+  function formatTokens(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(n >= 10000000 ? 0 : 1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k";
+    return String(n);
+  }
+
+  function formatCost(value, calls) {
+    if (calls === 0) return "—";
+    if (config && config.llm && config.llm.provider === "ollama") return "grátis (local)";
+    if (value === null || value === undefined) return "não informado";
+    if (value === 0) return "US$ 0,00";
+    if (value < 0.01) return "US$ " + value.toFixed(5).replace(".", ",");
+    return "US$ " + value.toFixed(2).replace(".", ",");
+  }
+
+  function updateUsage(data) {
+    if (!data || !data.today) return;
+    const today = data.today;
+    const all = data.all || today;
+    const tag = "⚡ " + formatTokens(today.total) + " hoje";
+    el.usageTag.textContent = tag;
+    el.usageTag.title =
+      "Hoje: " + today.total + " tokens (" + today.prompt + " entrada, " +
+      today.completion + " saída) em " + today.requests + " chamadas" +
+      (today.estimated ? " — parcialmente estimado" : "") +
+      "\nTotal: " + all.total + " tokens · " + formatCost(all.cost, all.requests);
+    el.infoTokensToday.textContent =
+      formatTokens(today.total) + " · " + today.requests + " chamadas" +
+      (today.estimated ? " (estimado)" : "");
+    el.infoTokensTotal.textContent =
+      formatTokens(all.total) + " · " + all.requests + " chamadas";
+    el.infoTokensCost.textContent = formatCost(all.cost, all.requests);
+  }
+
+  async function resetUsage() {
+    if (!confirm("Zerar o contador de tokens? O histórico do dia some.")) return;
+    const response = await fetch("/api/usage/reset", { method: "POST" });
+    if (response.ok) {
+      updateUsage(await response.json());
+      addNotice("Contador de tokens zerado.");
+    } else {
+      addNotice("Não consegui zerar o contador.", "error");
+    }
+  }
+
+  let previewAudio = null;
+
+  function renderVoiceSamples() {
+    const cfg = (config && config.tts) || {};
+    const profiles = cfg.profiles || [];
+    el.voiceSamples.innerHTML = "";
+    if (!profiles.length && !cfg.offline_ready) {
+      const none = document.createElement("span");
+      none.className = "hint";
+      none.textContent = !cfg.enabled
+        ? "TTS desativado (backend 'none')."
+        : "Sem perfis de voz para o backend atual.";
+      el.voiceSamples.appendChild(none);
+      return;
+    }
+    for (const profile of profiles) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "▶ " + profile.label;
+      button.addEventListener("click", () => previewVoice(profile.id, button));
+      el.voiceSamples.appendChild(button);
+    }
+    if (cfg.offline_ready) {
+      const offline = document.createElement("button");
+      offline.type = "button";
+      offline.textContent = "▶ Voz offline (Piper)";
+      offline.title = cfg.offline_label || "Piper";
+      offline.addEventListener("click", () => previewVoice("offline", offline));
+      el.voiceSamples.appendChild(offline);
+    }
+  }
+
+  function previewVoice(profile, button) {
+    if (previewAudio) {
+      previewAudio.pause();
+      previewAudio = null;
+    }
+    const wasPlaying = button.classList.contains("playing");
+    document.querySelectorAll(".voice-samples button").forEach((b) => b.classList.remove("playing"));
+    if (wasPlaying) return;
+    button.classList.add("playing");
+    previewAudio = new Audio("/api/tts/preview?profile=" + encodeURIComponent(profile));
+    previewAudio.addEventListener("ended", () => button.classList.remove("playing"));
+    previewAudio.addEventListener("error", () => {
+      button.classList.remove("playing");
+      addNotice("Não consegui tocar a voz " + profile + ".", "error");
+    });
+    previewAudio.play().catch(() => {
+      button.classList.remove("playing");
+      addNotice("O navegador bloqueou o áudio; clique de novo.", "error");
+    });
+  }
+
+  function submit(text) {
+    text = (text || "").trim();
+    if (!text) return;
+    if (state.busy) send({ type: "stop" });
+    player.ensure();
+    player.stop();
+    addMessage("user", text);
+    state.busy = true;
+    if (!send({ type: "user_text", text })) {
+      addNotice("Sem conexão com o servidor.", "error");
+      state.busy = false;
+      return;
+    }
+    if (avatar) avatar.setMood("thinking");
+    setState("pensando…");
+    el.input.value = "";
+    autoresize();
+  }
+
+  // --------------------------------------------------------------- microfone
+
+  let recognition = null;
+  let recognitionText = "";
+  let recognitionError = false;
+  let mediaRecorder = null;
+  let chunks = [];
+
+  function startListening() {
+    if (handsFree && handsFree.running) {
+      toggleMuteHandsFree();
+      return;
+    }
+    if (state.listening) return;
+    player.ensure();
+    player.stop();
+    state.listening = true;
+    el.mic.classList.add("active");
+    if (avatar) avatar.setMood("listening");
+    setState("ouvindo…");
+    // Com faster-whisper instalado, o servidor transcreve melhor e funciona offline.
+    const serverStt = !!(config && config.stt && config.stt.server);
+    if (serverStt || !SR) startRecording();
+    else startRecognition();
+  }
+
+  function stopListening() {
+    if (!state.listening) return;
+    state.listening = false;
+    el.mic.classList.remove("active");
+    if (recognition) {
+      try {
+        recognition.stop();
+      } catch (_) {
+        /* já parado */
+      }
+    } else if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+      setState("transcrevendo…");
+    }
+  }
+
+  function startRecognition() {
+    recognitionText = "";
+    let finals = "";
+    let interim = "";
+    recognitionError = false;
+    const rec = new SR();
+    recognition = rec;
+    rec.lang = "pt-BR";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result.isFinal) finals += " " + result[0].transcript;
+        else interim += " " + result[0].transcript;
+      }
+      recognitionText = (finals + " " + interim).trim();
+      el.interim.textContent = recognitionText;
+    };
+
+    rec.onerror = (event) => {
+      if (event.error === "no-speech" || event.error === "aborted") return;
+      recognitionError = true;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        addNotice("Permissão do microfone negada. Libere o microfone no navegador.", "error");
+      } else if (event.error === "network") {
+        addNotice(
+          "A transcrição do navegador precisa de internet. Para uso offline, instale o " +
+            "faster-whisper (requirements-stt.txt).",
+          "notice"
+        );
+      } else {
+        addNotice("Microfone: " + event.error, "error");
+      }
+    };
+
+    rec.onend = () => {
+      recognition = null;
+      el.interim.textContent = "";
+      el.mic.classList.remove("active");
+      state.listening = false;
+      if (avatar) avatar.setMood("idle");
+      setState("pronta");
+      const text = (recognitionText || "").trim();
+      if (!recognitionError && text) submit(text);
+    };
+
+    try {
+      rec.start();
+      // Se o usuário soltou o botão antes do microfone abrir, encerra já.
+      if (!state.listening) {
+        try {
+          rec.stop();
+        } catch (_) {
+          /* ainda não iniciou */
+        }
+      }
+    } catch (err) {
+      recognition = null;
+      state.listening = false;
+      el.mic.classList.remove("active");
+      addNotice("Não consegui abrir o microfone: " + err.message, "error");
+    }
+  }
+
+  async function startRecording() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chunks = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorder = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunks.push(event.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        mediaRecorder = null;
+        await transcribeBlob(blob);
+      };
+      recorder.start();
+      // Soltou o botão enquanto o navegador pedia permissão: para na hora.
+      if (!state.listening) recorder.stop();
+    } catch (err) {
+      state.listening = false;
+      el.mic.classList.remove("active");
+      addNotice("Sem acesso ao microfone: " + err.message, "error");
+      setState("pronta");
+    }
+  }
+
+  async function transcribeBlob(blob) {
+    setState("transcrevendo…");
+    const body = new FormData();
+    body.append("file", blob, "audio.webm");
+    try {
+      const response = await fetch("/api/stt", { method: "POST", body });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.detail || "HTTP " + response.status);
+      }
+      const { text } = await response.json();
+      setState("pronta");
+      if (text && text.trim()) submit(text);
+      else setState("não entendi");
+    } catch (err) {
+      addNotice("Transcrição falhou: " + err.message, "error");
+      setState("pronta");
+    }
+  }
+
+  // ------------------------------------------------------- modo mãos-livres
+
+  let handsFree = null;
+
+  function handsFreeServer() {
+    return !!(config && config.stt && config.stt.server);
+  }
+
+  async function transcribeHandsFree(blob) {
+    setState("transcrevendo…");
+    const body = new FormData();
+    const name = blob.type.indexOf("wav") >= 0 ? "fala.wav" : "fala.webm";
+    body.append("file", blob, name);
+    try {
+      const response = await fetch("/api/stt", { method: "POST", body });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.detail || "HTTP " + response.status);
+      }
+      const { text } = await response.json();
+      return (text || "").trim();
+    } finally {
+      if (!state.busy) setState(realtime ? "tempo real" : "pronta");
+    }
+  }
+
+  function ensureHandsFree() {
+    if (!handsFree && window.createHandsFree) {
+      handsFree = window.createHandsFree({
+        server: handsFreeServer(),
+        transcribe: transcribeHandsFree,
+        onText: (text) => {
+          if (text) submit(text);
+        },
+        onError: (message) => addNotice(message, "error"),
+        onListening: (on) => {
+          el.mic.classList.toggle("active", !!on);
+          if (on) setState("ouvindo…");
+          else if (!state.busy) setState(realtime ? "tempo real" : "pronta");
+        },
+        isBusy: () => state.busy,
+        isSpeaking: () => !!(player.current || player.queue.length),
+      });
+    }
+    return handsFree;
+  }
+
+  function syncMicButton() {
+    const active = !!(handsFree && handsFree.running);
+    el.mic.classList.toggle("hands-free", active);
+    el.mic.classList.toggle("muted", active && handsFree.muted);
+    el.mic.title = active
+      ? handsFree.muted
+        ? "Microfone do tempo real pausado — clique para retomar"
+        : "Microfone do tempo real ligado — clique para pausar"
+      : "Segure para falar (ou espaço)";
+  }
+
+  async function startHandsFree() {
+    if (handsFree && handsFree.running) return true;
+    const hf = ensureHandsFree();
+    if (!hf) {
+      addNotice("Este navegador não suporta o microfone mãos-livres.", "error");
+      return false;
+    }
+    try {
+      await hf.start();
+      syncMicButton();
+      return true;
+    } catch (err) {
+      addNotice("Microfone do tempo real indisponível: " + (err.message || err), "error");
+      return false;
+    }
+  }
+
+  function stopHandsFree() {
+    if (handsFree) handsFree.stop();
+    el.mic.classList.remove("hands-free", "muted", "active");
+    el.mic.title = "Segure para falar (ou espaço)";
+  }
+
+  function toggleMuteHandsFree() {
+    if (!handsFree || !handsFree.running) return false;
+    handsFree.setMuted(!handsFree.muted);
+    syncMicButton();
+    addNotice(
+      handsFree.muted
+        ? "Microfone do tempo real pausado. Clique no microfone para retomar."
+        : "Microfone do tempo real retomado."
+    );
+    return true;
+  }
+
+  // ------------------------------------------------------------------ câmera
+
+  let camera = null;
+  let lookTimer = null;
+  let realtime = false;
+  let lastLookAt = 0;
+  let lastLookHash = null;
+  const LOOK_CHANGE = 5; // bits diferentes (hash 8x8) para considerar "mudou"
+
+  function visionCfg() {
+    return (config && config.vision) || {};
+  }
+
+  function visionReady() {
+    return !!(config && config.vision && config.vision.enabled);
+  }
+
+  function ensureCamera() {
+    if (!camera && window.createCamera) {
+      camera = window.createCamera({ video: el.cameraVideo });
+    }
+    return camera;
+  }
+
+  async function waitForShot() {
+    for (let i = 0; i < 10; i++) {
+      const shot = camera && camera.snapshot();
+      if (shot) return shot;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    return null;
+  }
+
+  async function enableCamera({ quiet = false } = {}) {
+    if (!visionReady()) {
+      if (!quiet) addNotice("Visão desativada nas configurações (settings.json).", "error");
+      return false;
+    }
+    const cam = ensureCamera();
+    if (!cam) {
+      addNotice("Este navegador não expõe a câmera.", "error");
+      return false;
+    }
+    if (cam.active) return true;
+    try {
+      await cam.start();
+    } catch (err) {
+      addNotice("Sem acesso à câmera: " + (err.message || err), "error");
+      return false;
+    }
+    el.cameraPip.hidden = false;
+    el.cameraTag.hidden = false;
+    el.btnCamera.classList.add("active");
+    el.btnCamera.title = "Desligar câmera";
+    setState("câmera ligada");
+    return true;
+  }
+
+  function stopRealtime(silent = true) {
+    realtime = false;
+    stopHandsFree();
+    if (lookTimer) {
+      clearTimeout(lookTimer);
+      lookTimer = null;
+    }
+    if (el.realtimeToggle) el.realtimeToggle.checked = false;
+    if (!silent) addNotice("Assistente em tempo real desligado.");
+  }
+
+  function disableCamera({ announce = false } = {}) {
+    stopRealtime(true);
+    if (camera) camera.stop();
+    lastLookHash = null;
+    el.cameraPip.hidden = true;
+    el.cameraTag.hidden = true;
+    el.btnCamera.classList.remove("active");
+    el.btnCamera.title = "Ligar câmera";
+    if (!state.busy) setState("pronta");
+    if (announce) addNotice("Câmera desligada.");
+  }
+
+  function scheduleRealtime() {
+    if (lookTimer) clearTimeout(lookTimer);
+    const seconds = Math.max(5, Number(visionCfg().interval) || 20);
+    lookTimer = setTimeout(realtimeTick, seconds * 1000);
+  }
+
+  async function realtimeTick() {
+    lookTimer = null;
+    if (!realtime) return;
+    if (!camera || !camera.active) {
+      stopRealtime(true);
+      return;
+    }
+    if (!state.busy) await shotAndLook(true);
+    scheduleRealtime();
+  }
+
+  function startRealtime() {
+    realtime = true;
+    if (el.realtimeToggle) el.realtimeToggle.checked = true;
+    lastLookHash = null;
+    const seconds = Math.max(5, Number(visionCfg().interval) || 20);
+    startHandsFree();
+    addNotice(
+      "Assistente em tempo real ligado. Ela olha pela câmera a cada " +
+        seconds +
+        "s, comenta objetos, aparência e expressões quando algo muda e deixa o " +
+        "microfone aberto para você falar sem apertar nada."
+    );
+    scheduleRealtime();
+  }
+
+  async function toggleCamera() {
+    if (camera && camera.active) {
+      disableCamera({ announce: true });
+      return;
+    }
+    await enableCamera();
+  }
+
+  async function onRealtimeChange() {
+    if (!el.realtimeToggle.checked) {
+      stopRealtime(false);
+      return;
+    }
+    const ok = await enableCamera();
+    if (!ok) {
+      el.realtimeToggle.checked = false;
+      return;
+    }
+    startRealtime();
+  }
+
+  async function manualLook() {
+    if (!camera || !camera.active) {
+      const ok = await enableCamera();
+      if (!ok) return;
+    }
+    await shotAndLook(false, el.input.value.trim());
+  }
+
+  async function shotAndLook(proactive, text = "") {
+    if (!camera || !camera.active) return false;
+    const shot = await waitForShot();
+    if (!shot) {
+      if (!proactive) addNotice("A câmera ainda não entregou um quadro.", "error");
+      return false;
+    }
+
+    const minGap = Math.max(4, Number(visionCfg().min_gap) || 8) * 1000;
+    if (proactive) {
+      // modo tempo real: só gasta tokens quando a cena mudou e passou o intervalo mínimo
+      if (state.busy) return false;
+      if (
+        lastLookHash &&
+        window.hammingDistance(shot.hash, lastLookHash) < LOOK_CHANGE
+      ) {
+        return false;
+      }
+      if (Date.now() - lastLookAt < minGap) return false;
+      lastLookHash = shot.hash;
+      lastLookAt = Date.now();
+      setState("olhando…");
+      return send({ type: "look", image: shot.data, proactive: true });
+    }
+
+    if (state.busy) send({ type: "stop" });
+    player.ensure();
+    player.stop();
+    lastLookHash = shot.hash;
+    lastLookAt = Date.now();
+    addMessage("user", text ? "👁 " + text : "👁 mostrando a câmera");
+    if (text) {
+      el.input.value = "";
+      autoresize();
+    }
+    state.busy = true;
+    if (avatar) avatar.setMood("thinking");
+    setState("olhando…");
+    if (!send({ type: "look", image: shot.data, text, proactive: false })) {
+      state.busy = false;
+      setState("pronta");
+      addNotice("Sem conexão com o servidor.", "error");
+      return false;
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------------ avatar
+
+  async function initAvatar() {
+    const cfg = (config && config.avatar) || {};
+    const wantsLive2D = (cfg.mode === "live2d" || cfg.mode === "auto") && cfg.model;
+    if (wantsLive2D && window.loadLive2DModel) {
+      try {
+        setState("carregando avatar…");
+        const core = config.live2d_core ? "/static/vendor/live2dcubismcore.min.js" : null;
+        avatar = await window.loadLive2DModel($("#avatar"), cfg.model, core);
+        setState("pronta");
+        return;
+      } catch (err) {
+        console.warn("Live2D indisponível:", err);
+        addNotice("Live2D não carregou (" + err.message + "). Usando o avatar embutido.");
+      }
+    }
+    const old = $("#avatar");
+    const fresh = old.cloneNode(false);
+    old.replaceWith(fresh);
+    avatar = window.createDollAvatar(fresh);
+  }
+
+  function startLevelLoop() {
+    function tick() {
+      if (avatar) avatar.setLevel(state.speaking ? player.level() : 0);
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // -------------------------------------------------------------- interface
+
+  function autoresize() {
+    el.input.style.height = "auto";
+    el.input.style.height = Math.min(el.input.scrollHeight, 132) + "px";
+  }
+
+  function voiceLabel() {
+    const cfg = (config && config.tts) || {};
+    if (!cfg.enabled) return "só texto";
+    const match = (cfg.profiles || []).find((p) => p.id === cfg.profile);
+    if (match) return match.label;
+    return cfg.backend + " · " + (cfg.voice || "");
+  }
+
+  function fillSettings() {
+    if (!config) return;
+    el.userName.value = (config.user && config.user.name) || "";
+    el.userCity.value = (config.user && config.user.city) || "";
+    el.infoBrain.textContent = config.llm.provider + " · " + config.llm.model;
+    el.infoVoice.textContent = config.tts.enabled
+      ? config.tts.backend + " · " + voiceLabel() +
+        (config.tts.offline_ready ? " · offline: Piper" : "")
+      : "só texto";
+    el.infoEars.textContent = config.stt.server
+      ? "faster-whisper local (CPU)"
+      : SR
+        ? "navegador (Web Speech)"
+        : "indisponível";
+    const vision = config.vision || {};
+    const visionOn = vision.enabled !== false;
+    el.infoVision.textContent = visionOn
+      ? (vision.model || config.llm.model) + (vision.model ? "" : " (mesmo do chat)")
+      : "desativada";
+    el.visionInterval.textContent = Math.max(5, Number(vision.interval) || 20);
+    el.realtimeToggle.disabled = !visionOn;
+    el.realtimeToggle.checked = realtime;
+    el.btnCamera.hidden = !visionOn;
+    el.btnLook.hidden = !visionOn;
+    el.infoMemory.textContent = config.memory
+      ? config.memory.facts + " fatos · " + config.memory.turns + " falas"
+      : "—";
+    el.memory.textContent = config.memory
+      ? config.memory.facts + " memórias"
+      : "";
+    const local = !!(config.offline && config.offline.force_local);
+    el.localTag.hidden = !local;
+    el.offlineToggle.checked = local;
+    const roots = (config.files && config.files.roots) || [];
+    el.infoWorkspace.textContent =
+      config.files && config.files.enabled === false
+        ? "desativada"
+        : roots.length
+          ? roots[0]
+          : "—";
+    el.infoLearning.textContent = config.learning
+      ? (config.learning.total || 0) + " item(ns)"
+      : "—";
+    if (config.style) el.styleSummary.textContent = config.style.summary || "—";
+    if (config.usage) updateUsage(config.usage);
+    renderVoiceSamples();
+  }
+
+  async function refreshConfig() {
+    const response = await fetch("/api/config");
+    config = await response.json();
+    el.brainTag.textContent = config.llm.model;
+    el.voiceTag.textContent = "voz: " + voiceLabel();
+    fillSettings();
+  }
+
+  function openLibrary(which) {
+    if (!window.mikoLibrary) return;
+    if (which === "learning") window.mikoLibrary.openLearning();
+    else window.mikoLibrary.openFiles();
+  }
+
+  function engineLabel(name) {
+    if (name === "cloud") return "nuvem";
+    if (name === "ollama") return "ollama";
+    return "local";
+  }
+
+  function updateEngineTag(name) {
+    if (!el.engineTag) return;
+    if (!name || name === "local") {
+      el.engineTag.hidden = true;
+      return;
+    }
+    el.engineTag.hidden = false;
+    el.engineTag.textContent = "via " + engineLabel(name);
+    el.engineTag.classList.toggle("ollama", name === "ollama");
+  }
+
+  function renderLocalJob(job) {
+    if (!job) return;
+    if (job.running) {
+      el.localBarWrap.hidden = false;
+      el.localBar.style.width = Math.max(4, Math.min(100, job.percent || 0)) + "%";
+      const lines = job.lines || [];
+      el.localLog.textContent = lines.length
+        ? lines[lines.length - 1]
+        : "Preparando a instalação…";
+      el.btnLocalInstall.disabled = true;
+      return;
+    }
+    el.btnLocalInstall.disabled = false;
+    if (job.done) {
+      el.localBarWrap.hidden = false;
+      el.localBar.style.width = "100%";
+      el.localLog.textContent = job.ok
+        ? "Base local pronta."
+        : (job.error || "A instalação não terminou.");
+    } else {
+      el.localBarWrap.hidden = true;
+    }
+  }
+
+  function renderLocalStatus(data) {
+    if (!data) return;
+    localStatus = data;
+    const profile = (data.profiles || []).find((entry) => entry.id === data.profile);
+    el.localProfile.textContent = profile ? profile.label : data.profile;
+    const ollama = data.ollama || {};
+    el.localOllama.textContent = ollama.running
+      ? "rodando" + (ollama.version ? " · v" + ollama.version : "")
+      : ollama.installed
+        ? "instalado, parado"
+        : "não instalado";
+    const items = data.items || [];
+    const installed = items.filter((item) => item.installed).length;
+    el.localModels.textContent =
+      installed + " de " + items.length + " · " + (data.installed_gb || 0) + " GB";
+    const embedding = data.embeddings || {};
+    el.localEmbeddings.textContent = embedding.cached
+      ? (embedding.count || 0) + " vetores"
+      : embedding.available
+        ? "modelo não baixado"
+        : "fastembed indisponível";
+    const engine = data.last_used || data.planned || "cloud";
+    const cooling = data.cooldowns && data.cooldowns.cloud > 0;
+    el.localEngine.textContent =
+      engineLabel(engine) + (cooling ? " (nuvem em espera)" : "");
+    renderLocalJob(data.job);
+    updateEngineTag(data.last_used);
+  }
+
+  async function refreshLocalStatus() {
+    try {
+      const response = await fetch("/api/local/status");
+      if (!response.ok) return;
+      const data = await response.json();
+      renderLocalStatus(data);
+      if (data.job && data.job.running) startLocalPolling();
+    } catch (_) {
+      /* servidor antigo ou offline */
+    }
+  }
+
+  function startLocalPolling() {
+    if (localTimer) window.clearInterval(localTimer);
+    localTimer = window.setInterval(async () => {
+      try {
+        const response = await fetch("/api/local/job");
+        const job = await response.json();
+        renderLocalJob(job);
+        if (job.running) return;
+        window.clearInterval(localTimer);
+        localTimer = null;
+        await refreshLocalStatus();
+        if (job.done) {
+          addNotice(
+            job.ok ? "Base local instalada." : "Instalação: " + (job.error || "não concluída"),
+            job.ok ? undefined : "error"
+          );
+        }
+      } catch (_) {
+        /* tenta de novo no próximo ciclo */
+      }
+    }, 1500);
+  }
+
+  async function installLocal() {
+    const profile = (config && config.local && config.local.profile) || "leve";
+    const needsOllama = !(localStatus && localStatus.ollama && localStatus.ollama.installed);
+    let installOllama = false;
+    if (needsOllama) {
+      installOllama = window.confirm(
+        "O Ollama não está instalado.\n\nTentar instalar via winget agora?\n" +
+          "Se o winget não existir, o instalador mostra o link oficial e baixa o resto."
+      );
+    }
+    const approx =
+      (localStatus &&
+        (localStatus.profiles || []).find((entry) => entry.id === profile) &&
+        localStatus.profiles.find((entry) => entry.id === profile).approx_gb) ||
+      2.6;
+    if (!window.confirm("Baixar a base local (perfil " + profile + ", ~" + approx + " GB)?\nPode levar alguns minutos.")) {
+      return;
+    }
+    el.btnLocalInstall.disabled = true;
+    try {
+      const response = await fetch("/api/local/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile, install_ollama: installOllama }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      addNotice("Baixando a base local… acompanhe em Configurações.");
+      renderLocalJob(payload);
+      startLocalPolling();
+    } catch (err) {
+      el.btnLocalInstall.disabled = false;
+      addNotice("Não consegui iniciar o download: " + err.message, "error");
+    }
+  }
+
+  async function warmLocal() {
+    el.btnLocalWarm.disabled = true;
+    try {
+      const response = await fetch("/api/local/warmup", { method: "POST" });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      addNotice(
+        "Modelo local aquecido (" + payload.model + ", " + payload.seconds + "s)."
+      );
+      await refreshLocalStatus();
+    } catch (err) {
+      addNotice(err.message, "error");
+    } finally {
+      el.btnLocalWarm.disabled = false;
+    }
+  }
+
+  async function removeLocal() {
+    if (
+      !window.confirm(
+        "Remover o modelo de chat local e o cache de embeddings?\nA conversa volta para a nuvem; a voz local é mantida."
+      )
+    ) {
+      return;
+    }
+    try {
+      const response = await fetch("/api/local/remove", { method: "POST" });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      addNotice("Removido: " + ((payload.removed || []).join(", ") || "nada encontrado") + ".");
+      await refreshLocalStatus();
+    } catch (err) {
+      addNotice("Não consegui remover: " + err.message, "error");
+    }
+  }
+
+  async function toggleOffline() {
+    const force = !!el.offlineToggle.checked;
+    el.offlineToggle.disabled = true;
+    try {
+      const response = await fetch("/api/offline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force_local: force }),
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      if (config) config.offline = data;
+      el.localTag.hidden = !data.force_local;
+      addNotice(
+        data.force_local
+          ? "Modo local ligado: respondo com o que aprendi e com as ferramentas, sem internet."
+          : "Modo local desligado: volto a usar o cérebro configurado."
+      );
+    } catch (err) {
+      el.offlineToggle.checked = !force;
+      addNotice("Não consegui mudar o modo local: " + err.message, "error");
+    } finally {
+      el.offlineToggle.disabled = false;
+    }
+  }
+
+  async function saveUser() {
+    const response = await fetch("/api/user", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: el.userName.value, city: el.userCity.value }),
+    });
+    if (response.ok) {
+      config.user = await response.json();
+      addNotice("Preferências salvas.");
+      el.dialog.close();
+    } else {
+      addNotice("Não consegui salvar as preferências.", "error");
+    }
+  }
+
+  async function wipeMemory() {
+    if (!confirm("Apagar toda a memória (histórico e fatos)? Não dá para desfazer.")) return;
+    const response = await fetch("/api/memory/wipe", { method: "POST" });
+    if (response.ok) {
+      config.memory = await response.json();
+      fillSettings();
+      addNotice("Memória apagada.");
+      el.log.innerHTML = "";
+    } else {
+      addNotice("Falha ao apagar a memória.", "error");
+    }
+  }
+
+  function bindEvents() {
+    el.form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submit(el.input.value);
+    });
+
+    el.input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        submit(el.input.value);
+      }
+    });
+    el.input.addEventListener("input", autoresize);
+
+    el.mic.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      startListening();
+    });
+    window.addEventListener("pointerup", () => stopListening());
+    window.addEventListener("pointercancel", () => stopListening());
+
+    window.addEventListener("keydown", (event) => {
+      const tag = (event.target.tagName || "").toLowerCase();
+      if (event.code !== "Space" || tag === "textarea" || tag === "input" || event.repeat) return;
+      event.preventDefault();
+      startListening();
+    });
+    window.addEventListener("keyup", (event) => {
+      if (event.code !== "Space") return;
+      event.preventDefault();
+      stopListening();
+    });
+
+    el.btnSettings.addEventListener("click", () => {
+      fillSettings();
+      refreshLocalStatus();
+      el.dialog.showModal();
+    });
+    el.btnSave.addEventListener("click", saveUser);
+    el.btnWipe.addEventListener("click", wipeMemory);
+    el.btnResetUsage.addEventListener("click", resetUsage);
+    el.btnCamera.addEventListener("click", toggleCamera);
+    el.btnLook.addEventListener("click", manualLook);
+    el.realtimeToggle.addEventListener("change", onRealtimeChange);
+    el.btnFiles.addEventListener("click", () => openLibrary("files"));
+    el.btnFilesSettings.addEventListener("click", () => {
+      el.dialog.close();
+      openLibrary("files");
+    });
+    el.btnLearning.addEventListener("click", () => {
+      el.dialog.close();
+      openLibrary("learning");
+    });
+    el.btnStyle.addEventListener("click", () => {
+      el.dialog.close();
+      if (window.mikoStyle) window.mikoStyle.open();
+    });
+    el.offlineToggle.addEventListener("change", toggleOffline);
+    el.btnLocalInstall.addEventListener("click", installLocal);
+    el.btnLocalWarm.addEventListener("click", warmLocal);
+    el.btnLocalRemove.addEventListener("click", removeLocal);
+    window.addEventListener("pagehide", () => {
+      stopHandsFree();
+      if (camera) camera.stop();
+    });
+
+    // o navegador só libera áudio depois de um gesto do usuário
+    window.addEventListener("pointerdown", () => player.ensure(), { once: true });
+  }
+
+  // -------------------------------------------------------------------- boot
+
+  async function boot() {
+    bindEvents();
+    startLevelLoop();
+    try {
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui falar com o servidor. Ele está rodando?", "error");
+      return;
+    }
+    connect();
+    await initAvatar();
+    refreshLocalStatus();
+    if (!config.user || !config.user.name) {
+      addNotice("Bem-vinda! Abra as configurações e diga seu nome para ela lembrar de você.");
+      setTimeout(() => {
+        fillSettings();
+        el.dialog.showModal();
+      }, 900);
+    }
+  }
+
+  // O painel de arquivos/aprendizados pede uma atualização dos dados de configuração.
+  window.mikoRefreshConfig = refreshConfig;
+  window.mikoNotice = addNotice;
+
+  boot();
+})();

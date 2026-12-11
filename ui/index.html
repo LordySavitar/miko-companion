@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0712">
+<title>Miko</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%23c084fc'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Ccircle cx='24' cy='28' r='4' fill='%23111'/%3E%3Ccircle cx='40' cy='28' r='4' fill='%23111'/%3E%3Cpath d='M24 40q8 7 16 0' stroke='%23111' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="dot" title="conexão"></span>
+      <h1>Miko</h1>
+      <span class="tag" id="brainTag">—</span>
+    </div>
+    <div class="actions">
+      <span class="tag usage" id="usageTag" title="consumo de tokens">—</span>
+      <span class="tag camera" id="cameraTag" hidden>ao vivo</span>
+      <span class="tag offline" id="localTag" hidden>modo local</span>
+      <span class="tag engine" id="engineTag" hidden>—</span>
+      <span class="tag voice-offline" id="voiceOfflineTag" hidden>voz offline</span>
+      <span class="tag" id="voiceTag">voz: —</span>
+      <button class="icon" id="btnFiles" title="Arquivos e aprendizados" aria-label="Arquivos">📁</button>
+      <button class="icon" id="btnLook" title="Olhar pela câmera" aria-label="Olhar pela câmera">👁</button>
+      <button class="icon" id="btnCamera" title="Ligar/desligar câmera" aria-label="Câmera">📷</button>
+      <button class="icon" id="btnSettings" title="Configurações" aria-label="Configurações">⚙</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage" id="stage">
+      <canvas id="avatar"></canvas>
+      <div class="camera-pip" id="cameraPip" hidden>
+        <video id="cameraVideo" autoplay muted playsinline></video>
+        <span class="camera-rec">câmera</span>
+      </div>
+      <div class="stage-foot">
+        <span id="stateLabel">conectando…</span>
+        <span id="memoryLabel"></span>
+      </div>
+    </section>
+
+    <section class="chat">
+      <div id="log" class="log" aria-live="polite"></div>
+      <div id="interim" class="interim"></div>
+      <form id="composer" class="composer" autocomplete="off">
+        <textarea id="input" rows="1" placeholder="Escreva ou segure o microfone para falar…"></textarea>
+        <button type="button" id="mic" class="mic" title="Segure para falar (ou espaço)" aria-label="Microfone">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/>
+          </svg>
+        </button>
+        <button type="submit" id="send" class="send">Enviar</button>
+      </form>
+    </section>
+  </main>
+</div>
+
+<dialog id="settingsDialog" class="settings">
+  <form method="dialog" class="settings-head">
+    <h2>Configurações</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="settings-body">
+    <label>Seu nome
+      <input id="userName" type="text" placeholder="como ela te chama" maxlength="40">
+    </label>
+    <label>Sua cidade
+      <input id="userCity" type="text" placeholder="onde vocês moram" maxlength="60">
+    </label>
+
+    <dl class="info">
+      <div><dt>Cérebro</dt><dd id="infoBrain">—</dd></div>
+      <div><dt>Voz</dt><dd id="infoVoice">—</dd></div>
+      <div><dt>Ouvidos</dt><dd id="infoEars">—</dd></div>
+      <div><dt>Memória</dt><dd id="infoMemory">—</dd></div>
+    </dl>
+
+    <div class="settings-block">
+      <h3>Voz</h3>
+      <p class="hint">Toque para ouvir um exemplo. A voz ativa é definida em
+        <code>settings.json</code> (voice, rate, pitch).</p>
+      <div class="voice-samples" id="voiceSamples"></div>
+    </div>
+
+    <div class="settings-block">
+      <h3>Câmera e visão</h3>
+      <dl class="info">
+        <div><dt>Modelo de visão</dt><dd id="infoVision">—</dd></div>
+      </dl>
+      <label class="switch-row">
+        <input type="checkbox" id="realtimeToggle">
+        <span>Assistente em tempo real</span>
+      </label>
+      <p class="hint">
+        Com a câmera ligada, a Miko vê o que você mostrar e comenta objetos e expressões.
+        Os quadros são analisados na hora e descartados — nada é gravado. No modo tempo real
+        ela olha a cada <span id="visionInterval">20</span>s, só fala quando algo muda e
+        deixa o microfone aberto para você conversar sem segurar o botão.
+      </p>
+    </div>
+
+    <div class="settings-block">
+      <h3>Base local</h3>
+      <dl class="info">
+        <div><dt>Perfil</dt><dd id="localProfile">—</dd></div>
+        <div><dt>Ollama</dt><dd id="localOllama">—</dd></div>
+        <div><dt>Modelos</dt><dd id="localModels">—</dd></div>
+        <div><dt>Busca semântica</dt><dd id="localEmbeddings">—</dd></div>
+        <div><dt>Respondendo por</dt><dd id="localEngine">—</dd></div>
+      </dl>
+      <div class="local-bar" id="localBarWrap" hidden>
+        <div id="localBar"></div>
+      </div>
+      <p class="hint" id="localLog">
+        Chat offline, voz local e busca semântica (~2,6 GB).
+      </p>
+      <div class="settings-actions">
+        <button type="button" id="btnLocalInstall">Baixar base local</button>
+        <button type="button" id="btnLocalWarm">Aquecer modelo</button>
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="danger" id="btnLocalRemove">Liberar espaço</button>
+      </div>
+    </div>
+
+    <div class="settings-block">
+      <h3>Personalidade</h3>
+      <dl class="info">
+        <div><dt>Estilo atual</dt><dd id="styleSummary">—</dd></div>
+      </dl>
+      <p class="hint">
+        Tom, tamanho das respostas, emojis, humor e como ela te chama. Vale na nuvem,
+        no Ollama e no modo local.
+      </p>
+      <div class="settings-actions">
+        <button type="button" id="btnStyle">Ajustar personalidade</button>
+      </div>
+    </div>
+
+    <div class="settings-block">
+      <h3>Arquivos e aprendizado</h3>
+      <dl class="info">
+        <div><dt>Pasta de trabalho</dt><dd id="infoWorkspace">—</dd></div>
+        <div><dt>Aprendizados</dt><dd id="infoLearning">—</dd></div>
+      </dl>
+      <label class="switch-row">
+        <input type="checkbox" id="offlineToggle">
+        <span>Modo local (sem internet)</span>
+      </label>
+      <p class="hint">
+        A Miko lê e edita textos, CSV, planilhas XLSX, PDF, DOCX e transcreve áudios
+        usando bibliotecas locais — sem depender da LLM. Tudo fica dentro da pasta
+        <code>workspace</code>. O modo local responde com o que ela aprendeu e com as
+        ferramentas; para conversas ricas offline, use um modelo no Ollama.
+      </p>
+      <div class="settings-actions">
+        <button type="button" id="btnFilesSettings">Abrir arquivos</button>
+        <button type="button" id="btnLearning">Ver aprendizados</button>
+      </div>
+    </div>
+
+    <div class="settings-block">
+      <h3>Consumo de tokens</h3>
+      <dl class="info">
+        <div><dt>Hoje</dt><dd id="infoTokensToday">—</dd></div>
+        <div><dt>Total</dt><dd id="infoTokensTotal">—</dd></div>
+        <div><dt>Custo</dt><dd id="infoTokensCost">—</dd></div>
+      </dl>
+      <div class="settings-actions">
+        <button type="button" class="danger" id="btnResetUsage">Zerar contador</button>
+      </div>
+    </div>
+
+    <div class="settings-actions">
+      <button type="button" class="primary" id="btnSave">Salvar</button>
+      <button type="button" class="danger" id="btnWipe">Apagar memória</button>
+    </div>
+    <p class="hint">
+      Cérebro, voz e avatar são configurados em <code>settings.json</code>;
+      a chave de API fica no <code>.env</code>.
+    </p>
+  </div>
+</dialog>
+
+<dialog id="filesDialog" class="library">
+  <form method="dialog" class="settings-head">
+    <h2>Arquivos</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="files-toolbar">
+    <button type="button" class="icon" id="filesUp" title="Subir uma pasta">↑</button>
+    <span class="files-path" id="filesPath">workspace</span>
+    <button type="button" id="filesNewFile">Novo arquivo</button>
+    <button type="button" id="filesNewFolder">Nova pasta</button>
+    <label class="file-upload-button">Enviar
+      <input type="file" id="fileUpload" multiple hidden>
+    </label>
+    <button type="button" id="filesTrash">Lixeira</button>
+  </div>
+  <div class="files-search">
+    <input id="filesSearch" type="search" placeholder="Procurar dentro dos arquivos…">
+    <button type="button" id="filesSearchBtn">Buscar</button>
+  </div>
+  <div class="files-body">
+    <ul id="filesList" class="files-list" aria-label="Arquivos"></ul>
+    <section class="file-view">
+      <div class="file-view-head">
+        <strong id="fileName">Nenhum arquivo aberto</strong>
+        <span id="fileMeta" class="hint"></span>
+      </div>
+      <div id="sheetView" class="sheet-view" hidden>
+        <div class="sheet-tabs" id="sheetTabs"></div>
+        <div class="sheet-scroll">
+          <table id="sheetGrid" class="sheet-grid"></table>
+        </div>
+      </div>
+      <div id="audioView" class="audio-view" hidden>
+        <audio id="audioPlayer" controls preload="metadata"></audio>
+        <canvas id="waveCanvas" class="wave-canvas" width="760" height="96"
+                title="Clique para navegar no áudio"></canvas>
+        <div id="audioSegments" class="audio-segments"></div>
+      </div>
+      <pre id="filePreview" class="file-preview" hidden></pre>
+      <textarea id="fileEditor" class="file-editor" spellcheck="false" hidden></textarea>
+      <div class="file-actions">
+        <button type="button" class="primary" id="fileSave" hidden>Salvar</button>
+        <button type="button" class="primary" id="sheetSave" hidden>Salvar planilha</button>
+        <button type="button" id="fileToggleText" hidden>Editar como texto</button>
+        <span id="fileStatus" class="hint" aria-live="polite"></span>
+      </div>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="learningDialog" class="library learning-dialog">
+  <form method="dialog" class="settings-head">
+    <h2>O que a Miko aprendeu</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="learning-body">
+    <p class="hint">
+      Preferências, estilo e lembretes guardados localmente. Ela usa isso para adaptar
+      o jeito de falar — e continua funcionando sem internet.
+    </p>
+    <form id="learningForm" class="learning-add" autocomplete="off">
+      <input id="learningInput" type="text" maxlength="300" placeholder="Ex.: prefiro respostas curtas e um tom calmo">
+      <button type="submit">Ensinar</button>
+    </form>
+    <ul id="learningList" class="learning-list"></ul>
+    <div class="settings-actions">
+      <button type="button" class="danger" id="btnWipeLearning">Apagar aprendizados</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="styleDialog" class="settings style-dialog">
+  <form method="dialog" class="settings-head">
+    <h2>Personalidade</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="settings-body style-body">
+    <p class="hint">
+      Como a Miko fala com você. As mudanças valem na nuvem, no Ollama e no modo local.
+    </p>
+    <label>Tom
+      <select id="styleTone">
+        <option value="calmo">Calmo e acolhedor</option>
+        <option value="animado">Animado</option>
+        <option value="brincalhao">Brincalhão</option>
+        <option value="direto">Direto ao ponto</option>
+      </select>
+    </label>
+    <label>Tamanho das respostas
+      <select id="styleVerbosity">
+        <option value="curta">Curtas (1–2 frases)</option>
+        <option value="media">Médias (2–4 frases)</option>
+        <option value="longa">Longas (até 6 frases)</option>
+      </select>
+    </label>
+    <label>Emojis
+      <select id="styleEmojis">
+        <option value="nenhum">Nenhum</option>
+        <option value="poucos">Poucos (até 1)</option>
+        <option value="muitos">Bastante (1–2)</option>
+      </select>
+    </label>
+    <label>Formalidade
+      <select id="styleFormality">
+        <option value="informal">Informal, com gírias leves</option>
+        <option value="neutro">Neutro</option>
+        <option value="formal">Formal e educado</option>
+      </select>
+    </label>
+    <label>Ritmo da voz
+      <select id="stylePace">
+        <option value="devagar">Mais devagar (−15%)</option>
+        <option value="normal">Normal</option>
+        <option value="rapido">Mais rápido (+12%)</option>
+      </select>
+    </label>
+    <label>Humor
+      <input id="styleHumor" type="range" min="0" max="2" step="1">
+      <span class="hint" id="styleHumorLabel">leve</span>
+    </label>
+    <label>Como te chamar
+      <input id="styleNickname" type="text" maxlength="40" placeholder="ex.: Mi">
+    </label>
+    <label>Evitar assuntos
+      <input id="styleAvoid" type="text" placeholder="ex.: política, futebol">
+    </label>
+
+    <div class="style-preview">
+      <h3>Prévia</h3>
+      <div id="stylePreview" class="style-preview-list"></div>
+    </div>
+    <p class="hint">
+      Também dá para pedir no chat: “fale mais devagar”, “sem emojis”, “me chama de Mi”.
+    </p>
+    <div class="settings-actions">
+      <button type="button" class="primary" id="styleSave">Salvar</button>
+      <button type="button" id="styleImport">Importar aprendizados</button>
+    </div>
+    <div class="settings-actions">
+      <button type="button" class="danger" id="styleReset">Restaurar padrão</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="/static/avatar.js"></script>
+<script src="/static/live2d.js"></script>
+<script src="/static/camera.js"></script>
+<script src="/static/handsfree.js"></script>
+<script src="/static/library.js"></script>
+<script src="/static/style.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

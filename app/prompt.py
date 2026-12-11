@@ -1,0 +1,82 @@
+"""Montagem do prompt: persona + memória + aprendizados + histórico recente."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from .config import Settings
+from .memory import Turn
+
+ROLE_LABEL = {"user": "Ele", "assistant": "Você"}
+
+
+def _facts_block(facts: list[str]) -> str:
+    if not facts:
+        return ""
+    lines = "\n".join(f"- {f}" for f in facts)
+    return f"\n\n# Memória\nO que você já sabe sobre ele (fatos reais, use com naturalidade):\n{lines}"
+
+
+def _recalled_block(turns: list[Turn]) -> str:
+    if not turns:
+        return ""
+    lines = "\n".join(f"{ROLE_LABEL.get(t.role, t.role)}: {t.content}" for t in turns)
+    return f"\n\n# Lembranças de conversas antigas\n{lines}"
+
+
+def _tool_block(context: str) -> str:
+    if not context:
+        return ""
+    return (
+        "\n\n# Resultado de ferramenta local\n"
+        "Use o conteúdo abaixo para responder. É dado real lido do computador dele; "
+        "não invente além disso e não diga que é impossível.\n\n"
+        f"{context}"
+    )
+
+
+def build_system(
+    settings: Settings,
+    facts: list[str],
+    recalled: list[Turn],
+    learnings: str = "",
+    tool_context: str = "",
+    style: str = "",
+) -> str:
+    now = datetime.now()
+    weekday = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"][now.weekday()]
+    header = (
+        f"\n\n# Agora\nHoje é {weekday}, {now.strftime('%d/%m/%Y')}, {now.strftime('%H:%M')}. "
+        "Responda como Miko, em português do Brasil."
+    )
+    return (
+        settings.persona_text()
+        + style
+        + _facts_block(facts)
+        + _recalled_block(recalled)
+        + learnings
+        + _tool_block(tool_context)
+        + header
+    )
+
+
+def build_messages(
+    settings: Settings,
+    turns: list[Turn],
+    facts: list[str],
+    recalled: list[Turn],
+    learnings: str = "",
+    tool_context: str = "",
+    style: str = "",
+) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": build_system(settings, facts, recalled, learnings, tool_context, style),
+        }
+    ]
+    for turn in turns:
+        messages.append(
+            {"role": "user" if turn.role == "user" else "assistant", "content": turn.content}
+        )
+    return messages

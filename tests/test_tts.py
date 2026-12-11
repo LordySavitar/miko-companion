@@ -1,0 +1,178 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app import tts as tts_service
+from app.config import Settings
+from app.tts import TTS, length_scale_for, shift_rate
+
+
+def _settings(**tts_overrides):
+    settings = Settings()
+    settings.tts.backend = tts_overrides.pop("backend", "auto")
+    settings.tts.piper_bin = tts_overrides.pop("piper_bin", "")
+    settings.tts.piper_model = tts_overrides.pop("piper_model", "")
+    for key, value in tts_overrides.items():
+        setattr(settings.tts, key, value)
+    return settings
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    piper_dir = tmp_path / "vendor" / "piper"
+    voice_dir = tmp_path / "data" / "piper"
+    piper_dir.mkdir(parents=True)
+    voice_dir.mkdir(parents=True)
+    monkeypatch.setattr(tts_service, "PIPER_DIR", piper_dir)
+    monkeypatch.setattr(tts_service, "PIPER_VOICE_DIR", voice_dir)
+    monkeypatch.setattr(tts_service, "CACHE_DIR", tmp_path / "cache")
+    # evita achar o piper real do .venv durante os testes
+    monkeypatch.setattr(tts_service, "ROOT", tmp_path)
+    return piper_dir, voice_dir
+
+
+def test_length_scale_mapping():
+    assert length_scale_for(0) == 1.0
+    assert length_scale_for(-15) == pytest.approx(1.176, abs=0.001)
+    assert length_scale_for(12) == pytest.approx(0.893, abs=0.001)
+    assert length_scale_for(-90) == 1.4
+    assert length_scale_for(90) == 0.7
+
+
+def test_shift_rate_still_works():
+    assert shift_rate("+8%", -15) == "-7%"
+
+
+def test_discovers_piper_binary_and_voice(env):
+    piper_dir, voice_dir = env
+    exe = piper_dir / ("piper.exe" if tts_service.sys.platform == "win32" else "piper")
+    exe.write_bytes(b"exe")
+    (voice_dir / "pt_BR-helena-medium.onnx").write_bytes(b"onnx")
+    (voice_dir / "outra.onnx").write_bytes(b"onnx")
+
+    tts = TTS(_settings())
+    assert tts.piper_bin() == exe
+    assert tts.piper_model().name == "pt_BR-helena-medium.onnx"
+    assert tts.piper_ready() is True
+    assert "Helena" in tts.offline_label() or "helena" in tts.offline_label().lower()
+
+
+def test_piper_missing(env):
+    tts = TTS(_settings())
+    assert tts.piper_ready() is False
+    assert tts.offline_label() == "Piper não instalado"
+
+
+def test_engine_prefers_edge_online_and_piper_offline(env, monkeypatch):
+    tts = TTS(_settings())
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    assert tts._engine(offline=False) == "edge"
+    assert tts._engine(offline=True) == "piper"
+    tts._edge_down_until = 10**12
+    assert tts._engine(offline=False) == "piper"
+
+
+def test_backend_piper_without_files(env):
+    tts = TTS(_settings(backend="piper"))
+    assert tts._engine(offline=False) is None
+
+
+def test_edge_failure_falls_back_to_piper(env, monkeypatch):
+    tts = TTS(_settings())
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(tts, "piper_model", lambda: Path("fake.onnx"))
+
+    calls = {"edge": 0, "piper": 0}
+
+    async def boom(*args, **kwargs):
+        calls["edge"] += 1
+        raise RuntimeError("sem internet")
+
+    def fake_piper(text, length_scale=1.0):
+        calls["piper"] += 1
+        return b"RIFF" + b"\x00" * 100, "audio/wav"
+
+    monkeypatch.setattr(tts, "_edge_synth", boom)
+    monkeypatch.setattr(tts, "_piper_synth", fake_piper)
+
+    result = asyncio.run(tts.synth("oi"))
+    assert result is not None
+    assert result[1] == "audio/wav"
+    assert calls == {"edge": 1, "piper": 1}
+    assert tts.last_engine == "piper"
+    assert tts._edge_down_until > 0
+
+    # a próxima frase já vai direto ao Piper (cooldown)
+    result2 = asyncio.run(tts.synth("tudo bem?"))
+    assert result2 is not None
+    assert calls == {"edge": 1, "piper": 2}
+
+
+def test_cache_keeps_speed_variants_apart(env, monkeypatch):
+    tts = TTS(_settings(backend="piper"))
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(tts, "piper_model", lambda: Path("fake.onnx"))
+
+    def fake_piper(text, length_scale=1.0):
+        return b"RIFF" + f"{length_scale:.3f}".encode() + b"\x00" * 80, "audio/wav"
+
+    monkeypatch.setattr(tts, "_piper_synth", fake_piper)
+    slow = asyncio.run(tts.synth("oi", rate_delta=-15))
+    normal = asyncio.run(tts.synth("oi", rate_delta=0))
+    assert slow is not None and normal is not None
+    assert slow[0] != normal[0]
+    assert len(list(tts_service.CACHE_DIR.glob("*.mime"))) == 2
+
+
+def test_piper_cli_arguments(env, monkeypatch):
+    piper_dir, voice_dir = env
+    binary = piper_dir / ("piper.exe" if tts_service.sys.platform == "win32" else "piper")
+    binary.write_bytes(b"exe")
+    model = voice_dir / "pt_BR-helena-medium.onnx"
+    model.write_bytes(b"onnx")
+    tts = TTS(_settings())
+
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        out = Path(cmd[cmd.index("--output_file") + 1])
+        out.write_bytes(b"RIFF" + b"\x00" * 100)
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(tts_service.subprocess, "run", fake_run)
+    result = tts._piper_synth("oi", 1.18)
+    assert result is not None and result[1] == "audio/wav"
+    cmd = captured["cmd"]
+    assert str(binary) in cmd
+    assert str(model) in cmd
+    assert "--length_scale" in cmd
+    assert cmd[cmd.index("--length_scale") + 1] == "1.180"
+    assert captured["kwargs"]["input"] == b"oi"
+
+
+def test_preview_offline_forces_piper(env, monkeypatch):
+    tts = TTS(_settings(backend="edge"))
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(tts, "piper_model", lambda: Path("fake.onnx"))
+    monkeypatch.setattr(
+        tts,
+        "_piper_synth",
+        lambda text, length_scale=1.0: (b"RIFF" + b"\x00" * 100, "audio/wav"),
+    )
+    result = asyncio.run(tts.preview("offline"))
+    assert result is not None
+    assert result[1] == "audio/wav"
+
+
+def test_describe_reports_offline_voice(env, monkeypatch):
+    tts = TTS(_settings())
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(tts, "piper_model", lambda: Path("pt_BR-helena-medium.onnx"))
+    info = tts.describe()
+    assert info["offline_ready"] is True
+    assert "Piper" in str(info["offline_label"])
+    assert info["backend"] == "auto"

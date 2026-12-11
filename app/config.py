@@ -1,0 +1,304 @@
+"""Configuração: settings.json (não secreto) + .env (segredos)."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_DIR = ROOT / "config"
+DATA_DIR = ROOT / "data"
+UI_DIR = ROOT / "ui"
+SETTINGS_FILE = ROOT / "settings.json"
+EXAMPLE_FILE = CONFIG_DIR / "settings.example.json"
+USER_FILE = CONFIG_DIR / "user.json"
+
+DEFAULTS: dict[str, Any] = {
+    "host": "127.0.0.1",
+    "port": 8780,
+    "persona": "config/persona.md",
+    "llm": {
+        "provider": "openrouter",
+        "model": "openrouter/auto",
+        "base_url": "",
+        "api_key_env": "OPENROUTER_API_KEY",
+        "temperature": 0.8,
+        "max_tokens": 400,
+        "num_ctx": 8192,
+    },
+    "tts": {
+        "backend": "auto",
+        "voice": "pt-BR-ThalitaMultilingualNeural",
+        "rate": "+8%",
+        "pitch": "+25Hz",
+        "volume": "+0%",
+        "piper_bin": "",
+        "piper_model": "",
+        "max_sentences": 12,
+    },
+    "stt": {"enabled": True, "model": "small", "language": "pt", "compute_type": "int8"},
+    "vision": {
+        "enabled": True,
+        "model": "",
+        "interval": 20,
+        "min_gap": 8,
+    },
+    "files": {
+        "enabled": True,
+        "roots": ["workspace"],
+        "allow_write": True,
+        "max_read_kb": 2048,
+        "max_write_kb": 2048,
+        "max_audio_mb": 60,
+        "max_upload_mb": 25,
+        "ocr": True,
+        "max_ocr_pages": 8,
+    },
+    "learning": {"enabled": True, "auto_learn": True, "max_items": 200},
+    "offline": {
+        "fallback": True,
+        "force_local": False,
+        "chain": ["cloud", "ollama", "local"],
+        "cloud_cooldown": 60,
+    },
+    "local": {
+        "profile": "leve",
+        "ollama_url": "http://127.0.0.1:11434",
+        "chat_model": "qwen2.5:3b",
+        "num_ctx": 4096,
+        "temperature": 0.6,
+        "recent_turns": 6,
+        "learnings_limit": 10,
+        "embeddings": True,
+        "embedding_model": "intfloat/multilingual-e5-small",
+    },
+    "memory": {"extract_every": 4, "recall_turns": 6, "recall_facts": 8, "recent_turns": 12},
+    "avatar": {"mode": "auto", "model": ""},
+}
+
+
+def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def _pick(cls: type, data: dict[str, Any]) -> Any:
+    """Cria o dataclass ignorando chaves extras (ex.: _readme) do settings.json."""
+    names = {f.name for f in fields(cls)}
+    return cls(**{k: v for k, v in data.items() if k in names})
+
+
+def load_dotenv(path: Path | None = None) -> None:
+    path = path or ROOT / ".env"
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key.strip(), value)
+
+
+@dataclass
+class LLMConfig:
+    provider: str = "openrouter"
+    model: str = "openrouter/auto"
+    base_url: str = ""
+    api_key_env: str = "OPENROUTER_API_KEY"
+    temperature: float = 0.8
+    max_tokens: int = 400
+    num_ctx: int = 8192
+
+    @property
+    def api_key(self) -> str:
+        return os.getenv(self.api_key_env, "").strip()
+
+
+@dataclass
+class TTSConfig:
+    backend: str = "auto"
+    voice: str = "pt-BR-ThalitaMultilingualNeural"
+    rate: str = "+8%"
+    pitch: str = "+25Hz"
+    volume: str = "+0%"
+    piper_bin: str = ""
+    piper_model: str = ""
+    max_sentences: int = 12
+
+
+@dataclass
+class STTConfig:
+    enabled: bool = True
+    model: str = "small"
+    language: str = "pt"
+    compute_type: str = "int8"
+
+
+@dataclass
+class VisionConfig:
+    enabled: bool = True
+    model: str = ""  # vazio = usa o mesmo modelo do chat (precisa aceitar imagem)
+    interval: int = 20  # segundos entre capturas no modo tempo real
+    min_gap: int = 8  # intervalo mínimo entre comentários proativos
+
+
+@dataclass
+class FilesConfig:
+    enabled: bool = True
+    roots: list[str] = field(default_factory=lambda: ["workspace"])
+    allow_write: bool = True
+    max_read_kb: int = 2048
+    max_write_kb: int = 2048
+    max_audio_mb: int = 60
+    max_upload_mb: int = 25
+    ocr: bool = True
+    max_ocr_pages: int = 8
+
+
+@dataclass
+class LearningConfig:
+    enabled: bool = True
+    auto_learn: bool = True
+    max_items: int = 200
+
+
+@dataclass
+class OfflineConfig:
+    fallback: bool = True
+    force_local: bool = False
+    chain: list[str] = field(default_factory=lambda: ["cloud", "ollama", "local"])
+    cloud_cooldown: int = 60
+
+
+@dataclass
+class LocalConfig:
+    profile: str = "leve"
+    ollama_url: str = "http://127.0.0.1:11434"
+    chat_model: str = "qwen2.5:3b"
+    num_ctx: int = 4096
+    temperature: float = 0.6
+    recent_turns: int = 6
+    learnings_limit: int = 10
+    embeddings: bool = True
+    embedding_model: str = "intfloat/multilingual-e5-small"
+
+
+@dataclass
+class MemoryConfig:
+    extract_every: int = 4
+    recall_turns: int = 6
+    recall_facts: int = 8
+    recent_turns: int = 12
+
+
+@dataclass
+class AvatarConfig:
+    mode: str = "auto"
+    model: str = ""
+
+
+@dataclass
+class Settings:
+    host: str = "127.0.0.1"
+    port: int = 8780
+    persona: str = "config/persona.md"
+    llm: LLMConfig = field(default_factory=LLMConfig)
+    tts: TTSConfig = field(default_factory=TTSConfig)
+    stt: STTConfig = field(default_factory=STTConfig)
+    vision: VisionConfig = field(default_factory=VisionConfig)
+    files: FilesConfig = field(default_factory=FilesConfig)
+    learning: LearningConfig = field(default_factory=LearningConfig)
+    offline: OfflineConfig = field(default_factory=OfflineConfig)
+    local: LocalConfig = field(default_factory=LocalConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    avatar: AvatarConfig = field(default_factory=AvatarConfig)
+    user: dict[str, str] = field(default_factory=lambda: {"name": "", "city": ""})
+
+    @classmethod
+    def load(cls) -> Settings:
+        load_dotenv()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+        if not SETTINGS_FILE.exists() and EXAMPLE_FILE.exists():
+            SETTINGS_FILE.write_text(EXAMPLE_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError as exc:
+                raise SystemExit(f"settings.json inválido: {exc}") from exc
+
+        merged = _deep_merge(DEFAULTS, raw)
+
+        user = {"name": "", "city": ""}
+        if USER_FILE.exists():
+            try:
+                user.update(json.loads(USER_FILE.read_text(encoding="utf-8-sig")))
+            except json.JSONDecodeError:
+                pass
+        if isinstance(merged.get("user"), dict):
+            user.update(merged["user"])
+
+        return cls(
+            host=merged["host"],
+            port=int(merged["port"]),
+            persona=merged["persona"],
+            llm=_pick(LLMConfig, merged["llm"]),
+            tts=_pick(TTSConfig, merged["tts"]),
+            stt=_pick(STTConfig, merged["stt"]),
+            vision=_pick(VisionConfig, merged["vision"]),
+            files=_pick(FilesConfig, merged["files"]),
+            learning=_pick(LearningConfig, merged["learning"]),
+            offline=_pick(OfflineConfig, merged["offline"]),
+            local=_pick(LocalConfig, merged["local"]),
+            memory=_pick(MemoryConfig, merged["memory"]),
+            avatar=_pick(AvatarConfig, merged["avatar"]),
+            user=user,
+        )
+
+    def save_user(self, name: str, city: str) -> None:
+        self.user = {"name": name.strip(), "city": city.strip()}
+        USER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        USER_FILE.write_text(json.dumps(self.user, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def save_offline(self, force_local: bool) -> None:
+        """Persiste o modo local no settings.json sem perder as outras chaves."""
+        self.offline.force_local = bool(force_local)
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("offline")
+        if not isinstance(block, dict):
+            block = {}
+        block["force_local"] = bool(force_local)
+        raw["offline"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def persona_text(self) -> str:
+        path = ROOT / self.persona
+        text = path.read_text(encoding="utf-8") if path.exists() else "Você é uma companheira amigável."
+        return (
+            text.replace("{user_name}", self.user.get("name") or "você")
+            .replace("{city}", self.user.get("city") or "sua cidade")
+            .replace("{persona_name}", "Miko")
+        )
+
+
+settings = Settings.load()

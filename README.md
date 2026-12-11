@@ -1,0 +1,545 @@
+# Miko — companheira de IA leve
+
+[![CI](https://github.com/LordySavitar/miko-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/LordySavitar/miko-companion/actions/workflows/ci.yml)
+[![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![Offline-first](https://img.shields.io/badge/offline--first-sim-4ade80.svg)](README.md#base-local-5-gb)
+
+Uma companheira virtual no estilo do [OpenAmika](https://github.com/zeekk0/OpenAmika), mas pensada
+para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTorch**.
+
+| | OpenAmika | Miko |
+|---|---|---|
+| Disco | ~37 GB | **< 1 GB** |
+| Instalação | 30–60 min, ~16 GB de download | **2–5 min** || GPU | NVIDIA RTX 20xx+, 8 GB VRAM | **nenhuma** |
+| Processos | 5–6 (5 ambientes Python) | **1** |
+| STT | SenseVoice + torch | Web Speech API (navegador) ou faster-whisper (opcional) |
+| TTS | GPT-SoVITS + torch | edge-tts (grátis) ou Piper (offline) |
+| Memória | bge-m3 + torch | SQLite FTS5 + fatos extraídos pelo LLM |
+| Cérebro | 3 modelos + 4 papéis | 1 modelo, streaming (nuvem ou Ollama) |
+| Avatar | Live2D | Live2D opcional + avatar canvas embutido |
+
+## O que ela faz
+
+- Conversa por **texto e voz** em português (push-to-talk).
+- **Memória de longo prazo**: histórico pesquisável + fatos que ela extrai sozinha das conversas
+  ("gosta de café", "trabalha de manhã", "tem um gato chamado Tofu").
+- **Fala em tempo real**: o texto chega em streaming e cada frase é sintetizada e tocada em sequência,
+  com boca/expressão reagindo ao áudio.
+- **Câmera opcional**: mostre um objeto, um corte de cabelo ou sua expressão e ela comenta; no modo
+  **Assistente em tempo real** ela olha sozinha de tempos em tempos e só fala quando algo muda.
+- **Cérebro híbrido**: OpenRouter, Ollama local ou qualquer API OpenAI-compatível, trocável por config.
+- **Ferramentas locais de arquivo**: lê e edita texto/CSV, planilhas XLSX, PDF e DOCX, lista e
+  pesquisa pastas e transcreve áudios — usando Python local, sem depender da LLM.
+- **Aprendizado com você**: guarda preferências, apelido, estilo de fala e lembretes em SQLite e
+  adapta o jeito de responder; tudo pode ser visto, ensinado ou apagado na interface.
+- **Modo local**: com um clique (ou sem internet), ela continua respondendo com o que aprendeu,
+  com a memória e com as ferramentas de arquivo. Para conversas ricas offline, use Ollama.
+
+## Requisitos
+
+- Windows 10/11, Linux ou macOS
+- **Python 3.11–3.13** (recomendado 3.13). No 3.14+ o chat e a voz funcionam, mas o STT local
+  (`faster-whisper`) ainda não tem wheels de onnxruntime/ctranslate2.
+- Navegador moderno (Chrome/Edge recomendados para voz)
+- Conexão com a internet se usar edge-tts e/ou OpenRouter. Com Piper + Ollama tudo roda offline.
+
+## Início rápido (Windows)
+
+```powershell
+git clone https://github.com/LordySavitar/miko-companion.git
+cd miko-companion
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+```
+
+Depois, para rodar:
+
+```powershell
+.\scripts\start.ps1              # em primeiro plano (fecha junto com o terminal)
+.\scripts\start-background.ps1   # em segundo plano, sobrevive ao terminal; logs em data\
+.\scripts\stop.ps1               # para o servidor
+```
+
+Abra <http://127.0.0.1:8780>.
+
+Na primeira vez:
+
+1. Abra **Configurações** (engrenagem), preencha seu nome e cidade.
+2. Escolha o cérebro:
+   - **OpenRouter** (recomendado): crie uma chave em <https://openrouter.ai/keys> e coloque
+     `OPENROUTER_API_KEY=...` em `.env` (copie de `.env.example`).
+   - **Ollama**: instale <https://ollama.com>, rode `ollama pull qwen2.5:7b` e mude
+     `"provider": "ollama"` em `settings.json`.
+3. Clique no microfone e fale (ou digite). Clique na página uma vez para liberar o áudio.
+
+## Início rápido (Linux/macOS)
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env        # preencha a chave
+.venv/bin/python -m app
+```
+
+## Configuração
+
+`settings.json` (criado a partir de `config/settings.example.json` no primeiro start):
+
+```jsonc
+{
+  "port": 8780,
+  "llm": {
+    "provider": "openrouter",          // openrouter | ollama | openai
+    "model": "openrouter/auto",        // ex.: "google/gemini-2.5-flash", "qwen2.5:7b"
+    "base_url": "",                    // vazio = padrão do provedor
+    "temperature": 0.8,
+    "max_tokens": 400
+  },
+  "tts": {
+    "backend": "auto",                 // auto | edge | piper | none
+    "voice": "pt-BR-ThalitaMultilingualNeural",
+    "rate": "+8%",
+    "pitch": "+25Hz",                  // sobe o tom (voz mais fofa)
+    "volume": "+0%",
+    "piper_bin": "",                   // vazio = detecta .venv/Scripts/piper.exe
+    "piper_model": ""                  // vazio = usa data/models/piper/*.onnx
+  },
+  "stt": { "enabled": true, "model": "small", "language": "pt" },
+  "vision": {
+    "enabled": true,                   // liga/desliga a câmera e a visão
+    "model": "",                       // vazio = mesmo modelo do chat (precisa aceitar imagens)
+    "interval": 20,                    // segundos entre olhadas no modo tempo real
+    "min_gap": 8                       // intervalo mínimo entre comentários proativos
+  },
+  "files": {
+    "enabled": true,                   // leitura/escrita de arquivos por voz ou painel
+    "roots": ["workspace"],            // pastas permitidas (nada fora delas é acessível)
+    "allow_write": true,               // false = só leitura
+    "max_read_kb": 2048,
+    "max_write_kb": 2048,
+    "max_audio_mb": 60,
+    "max_upload_mb": 25,
+    "ocr": true,                       // ler PDFs escaneados (rapidocr)
+    "max_ocr_pages": 8                 // limite de páginas por OCR (CPU)
+  },
+  "learning": {
+    "enabled": true,                   // injeta aprendizados no prompt
+    "auto_learn": true,                // captura preferências sozinha na conversa
+    "max_items": 200
+  },
+  "offline": {
+    "fallback": true,                  // se a LLM falhar, responde localmente
+    "force_local": false,              // modo local sempre ligado
+    "chain": ["cloud", "ollama", "local"],  // ordem dos cérebros
+    "cloud_cooldown": 60               // segundos sem tentar a nuvem após falha
+  },
+  "local": {
+    "profile": "leve",                 // leve (~2,6 GB) | qualidade (~5 GB)
+    "ollama_url": "http://127.0.0.1:11434",
+    "chat_model": "qwen2.5:3b",        // modelo do perfil leve
+    "num_ctx": 4096,
+    "recent_turns": 6,                 // histórico menor para modelos 3B
+    "learnings_limit": 10,
+    "embeddings": true,                // busca semântica local
+    "embedding_model": "intfloat/multilingual-e5-small"
+  },
+  "avatar": { "mode": "auto", "model": "" }
+}
+```
+
+Segredos ficam **só** no `.env`:
+
+```
+OPENROUTER_API_KEY=sk-or-v1-...
+# OPENAI_API_KEY=...
+```
+
+### Voz
+
+- **edge-tts** (padrão): vozes neurais da Microsoft, grátis e sem chave, mas exige internet.
+  A voz padrão é a **Thalita** com tom mais alto (`+8%` de velocidade, `+25Hz` de pitch) —
+  a mais fofa/agradável dos testes.
+  Vozes pt-BR: `pt-BR-FranciscaNeural`, `pt-BR-ThalitaMultilingualNeural`, `pt-BR-AntonioNeural`.
+  Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
+- Perfis prontos (aba **Configurações → Voz**, com botão de prévia): `Thalita fofa`,
+  `Thalita natural`, `Francisca clássica` e `Antônio masculina`. Para trocar, ajuste
+  `tts.voice`, `tts.rate` e `tts.pitch` no `settings.json` e reinicie o servidor.
+- **Piper** (offline): baixe um binário em <https://github.com/rhasspy/piper/releases> e uma voz
+  pt-BR em <https://huggingface.co/rhasspy/piper-voices> (ex.: `pt_BR-faber-medium`), depois
+  aponte `piper_bin` e `piper_model`.
+- **none**: só texto.
+
+#### Voz offline (Piper)
+
+O padrão `auto` tenta o edge-tts e cai sozinho para o **Piper** quando não há internet (ou após
+uma falha), voltando ao edge depois de ~5 min. O modo local força o Piper direto.
+
+- Voz padrão: **Helena** (`pt_BR-helena-medium`, 22 kHz, MIT), baixada pelo instalador para
+  `data/models/piper/`. O Faber oficial pode substituir o `.onnx` + `.onnx.json` se você preferir
+  uma voz masculina.
+- O binário vem do pacote `piper-tts` no `.venv`; caminhos são detectados automaticamente.
+- **Configurações → Voz → ▶ Voz offline (Piper)** testa a voz; o selo `voz offline` aparece no
+  topo quando o áudio veio do Piper.
+- O ritmo da personalidade vira `length_scale` (devagar 1,18 · normal 1,0 · rápido 0,89), e cada
+  variante tem cache próprio.
+
+### Consumo de tokens
+
+O servidor soma `usage` de cada chamada (entrada + saída) e guarda por dia em
+`data/usage.db` — sem dependências. Aparece no topo (⚡ tokens de hoje) e em
+**Configurações → Consumo de tokens**, com total acumulado, nº de chamadas e custo
+quando o provedor informa (OpenRouter informa créditos; Ollama é grátis; servidores
+OpenAI-compatíveis sem `usage` caem numa estimativa por caracteres, marcada como
+"estimado"). O botão **Zerar contador** limpa o histórico.
+
+Para ver sem abrir a interface: `GET /api/usage`; para zerar: `POST /api/usage/reset`.
+
+Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET /api/files/raw`,
+`POST /api/files/write`, `/api/files/replace`, `/api/files/table`, `/api/files/cell`,
+`GET /api/files/search?q=`, `POST /api/files/upload`, `POST /api/files/folder`;
+`GET/POST /api/learning`, `DELETE /api/learning/{id}`, `POST /api/learning/wipe`,
+`POST /api/learning/forget`; `GET/POST /api/offline`; `GET /api/local/status`,
+`POST /api/local/install`, `GET /api/local/job`, `POST /api/local/job/cancel`,
+`POST /api/local/warmup`, `POST /api/local/remove`; `POST /api/embeddings/rebuild`;
+`GET/PUT /api/style`, `POST /api/style/reset`, `POST /api/style/import`, `POST /api/style/preview`.
+
+### Reconhecimento de voz
+
+- No navegador: Web Speech API, sem instalar nada. Funciona melhor no Chrome/Edge.
+- No servidor (já instalado): `faster-whisper` em CPU, modelo `small` int8. Quando disponível, o
+  microfone passa a usar o servidor (melhor precisão e funciona offline). O modelo (~464 MB) é
+  baixado na primeira transcrição e fica em `%USERPROFILE%\.cache\huggingface`.
+  Precisa de **Python 3.11–3.13** (ainda não há wheels de onnxruntime/ctranslate2 para 3.14+).
+  Para instalar em outra máquina: `.\scripts\setup.ps1 -STT` ou `pip install -r requirements-stt.txt`.
+
+### Câmera e visão (opcional)
+
+A câmera é **desligada por padrão** e só funciona depois de um clique seu. Na barra do topo:
+
+- **📷** liga/desliga a câmera (o quadro aparece em um PiP no canto do avatar).
+- **👁** tira uma foto na hora e pergunta a opinião dela — bom para mostrar um objeto, uma roupa
+  ou perguntar "como ficou meu cabelo?".
+- **Configurações → Assistente em tempo real** liga o modo contínuo: a cada `vision.interval`
+  segundos ela tira um quadro, compara com o anterior e só comenta se a cena mudou. Se achar que
+  não vale interromper, responde `[silêncio]` e não fala nada.
+
+O modo tempo real também abre o **microfone mãos-livres**: ele detecta quando você começa e termina
+de falar, transcreve (faster-whisper local ou Web Speech) e envia a fala sozinho, sem segurar botão.
+Enquanto a Miko está pensando ou falando, o microfone é pausado para ela não se ouvir; um clique no
+ícone de microfone pausa/retoma a escuta. Desligar o modo tempo real fecha o microfone.
+
+**Privacidade:** os quadros são capturados no navegador, reduzidos para no máximo 768 px (JPEG),
+enviados por WebSocket na hora e **descartados**. O áudio da fala é enviado apenas para `/api/stt`
+(transcrição local) e também é descartado. O Miko não grava imagem nem áudio em disco. A imagem é
+enviada ao provedor do modelo de visão escolhido (OpenRouter/OpenAI/Ollama) para ser analisada.
+
+**Modelo:** se `vision.model` ficar vazio, ela usa o mesmo modelo do chat — ele precisa aceitar
+imagens. Exemplos:
+
+```jsonc
+// OpenRouter: modelo barato e multimodal só para visão
+"vision": { "enabled": true, "model": "google/gemini-2.5-flash", "interval": 20, "min_gap": 8 }
+
+// Ollama local: chat em qwen2.5:7b, visão em qwen2.5vl:3b (~3 GB)
+"llm":    { "provider": "ollama", "model": "qwen2.5:7b" },
+"vision": { "enabled": true, "model": "qwen2.5vl:3b", "interval": 25, "min_gap": 10 }
+```
+
+Cada olhada consome tokens (imagem + prompt). O modo tempo real foi feito para gastar pouco:
+`interval` evita capturas demais, `min_gap` impede comentários seguidos e quadros praticamente
+iguais são ignorados por um hash perceptual. Acompanhe no medidor ⚡ no topo.
+
+A câmera usa `getUserMedia`, que o navegador só libera em **localhost/HTTPS**. Para desligar de
+vez, use `"vision": { "enabled": false }` no `settings.json` e reinicie o servidor.
+
+### Arquivos (leitura e edição)
+
+O botão **📁** no topo abre o painel de arquivos. Tudo acontece dentro das pastas permitidas em
+`files.roots` (padrão: `workspace/`, criada automaticamente). Nada fora delas é acessível e a
+escrita pode ser desligada com `"allow_write": false`.
+
+| Tipo | Leitura | Escrita |
+|---|---|---|
+| Texto/código (`.txt`, `.md`, `.py`, `.json`, `.log`…) | ✅ editor no painel | ✅ salvar/substituir |
+| CSV/TSV | ✅ grade ou texto | ✅ grade/linha |
+| Planilhas `.xlsx`/`.xlsm` | ✅ todas as abas | ✅ grade de células (`.xlsm` só leitura) |
+| PDF | ✅ texto (pypdf) + **OCR** de escaneados | — |
+| DOCX | ✅ parágrafos e tabelas | — |
+| Áudio (MP3/WAV/OGG/M4A/FLAC) | ✅ transcrição local + forma de onda | — |
+
+O painel também envia arquivos do seu PC (ou arraste e solte), cria pastas, abre e edita textos,
+edita planilhas célula a célula (com abas), busca ocorrências, renomeia e move itens para uma
+**lixeira local** (`workspace/.trash`, restaurável). Enquanto o painel está aberto, ele observa a
+pasta e avisa quando aparece um arquivo novo. As bibliotecas usadas são open-source e entram em
+`requirements.txt` (`openpyxl`, `pypdf`, `python-docx`, `rapidocr`, `pypdfium2`); sem elas, os tipos
+correspondentes avisam o que instalar.
+
+No player de áudio, a forma de onda é desenhada a partir do próprio arquivo e os trechos da
+transcrição são clicáveis (pulam para o momento correspondente). Nada é gravado: o áudio é aberto
+pelo próprio navegador e a transcrição acontece no seu PC.
+
+```text
+liste os arquivos
+leia o arquivo relatorio.pdf
+procure "orçamento" em docs
+salve o arquivo recado.txt com: bom dia, Miko
+```
+
+Quando há LLM, o conteúdo lido entra como contexto para uma resposta natural; no modo local, a
+própria Miko devolve o texto formatado. **Privacidade:** no modo remoto, o conteúdo lido é enviado
+ao provedor do modelo apenas para gerar a resposta; nada é enviado se você só usar o painel ou o
+modo local. Áudios transcritos não são gravados.
+
+### Aprendizado e modo local
+
+A Miko aprende sem depender de LLM: preferências ("gosto de café"), apelido ("me chama de Mi"),
+estilo ("prefiro respostas curtas") e lembretes ("lembre que tenho prova sexta") vão para
+`data/learning.db` (SQLite + FTS5). O bloco entra no prompt de forma curta e o painel
+**Configurações → Ver aprendizados** lista, ensina e apaga itens. A captura automática pode ser
+desligada com `"learning": { "auto_learn": false }`.
+
+No chat:
+
+```
+lembre que eu gosto de café
+o que você sabe sobre mim?
+esqueça que eu gosto de café
+```
+
+**Modo local:** o interruptor em Configurações (ou `"offline": { "force_local": true }`) desliga a
+LLM. A Miko continua respondendo com:
+- aprendizados e fatos da memória;
+- comandos de arquivo (listar, ler, procurar, escrever e transcrever);
+- respostas determinísticas para hora, data, apresentação e saudações.
+
+Com `"fallback": true`, se a nuvem falhar no meio da conversa ela também cai nesse modo e avisa.
+Para conversas abertas **sem internet**, instale o [Ollama](https://ollama.com), rode
+`ollama pull qwen2.5:7b` e use `"provider": "ollama"` — o resto (voz com Piper, STT com
+faster-whisper, arquivos e aprendizado) já funciona offline.
+
+### Personalidade
+
+Ajuste como a Miko fala sem mexer na persona base. Tudo fica em `data/style.json` e vale na
+nuvem, no Ollama e no modo local:
+
+- **tom** (calmo, animado, brincalhão, direto), **tamanho** (1–2, 2–4 ou até 6 frases);
+- **emojis** (nenhum, poucos, muitos), **formalidade** e **humor** (0–2);
+- **ritmo da voz** no edge-tts: mais devagar (−15%), normal ou mais rápido (+12%);
+- **como te chamar** e uma lista de assuntos a evitar.
+
+Na interface: **Configurações → Personalidade → Ajustar personalidade**. O diálogo tem prévia ao
+vivo (saudação, modo local e acolhimento), **Importar aprendizados** e **Restaurar padrão**.
+
+Pelo chat, comandos explícitos (respondem na hora, sem depender da LLM):
+
+```
+fale mais devagar            fale mais rápido
+seja mais breve              pode se alongar mais
+mais engraçada               sem brincadeiras
+sem emojis                   pode usar emojis
+me chama de Mi               mais formal / mais informal
+não fale sobre futebol       volte ao seu jeito normal
+```
+
+O perfil entra no prompt **depois** da persona, com precedência declarada, e o tamanho também
+limita os tokens do modelo local. No modo local, as respostas prontas encurtam, perdem emojis e
+usam o apelido. O ritmo entra na chave do cache de áudio, então o áudio antigo não é reaproveitado
+com a velocidade errada. Nada é inferido de conversa aleatória: só comandos claros e o botão de
+importar.
+
+### Base local (~5 GB)
+
+Para conversar **sem internet**, a Miko usa modelos pequenos rodando na sua máquina. Tudo é
+opcional e cabe em ~2,6 GB no perfil padrão:
+
+| Perfil | Chat (Ollama) | Voz → texto | Voz offline | Busca semântica | Total |
+|---|---|---|---|---|---|
+| **leve** (padrão) | qwen2.5:3b ≈ 1,9 GB | whisper small ≈ 0,48 GB | Helena ≈ 0,09 GB | e5-small ≈ 0,12 GB | **≈ 2,7 GB** |
+| **qualidade** | qwen2.5:7b ≈ 4,7 GB | whisper base ≈ 0,15 GB | Helena ≈ 0,09 GB | e5-small ≈ 0,12 GB | **≈ 5,1 GB** |
+
+Instalação guiada (também disponível em **Configurações → Base local**):
+
+```powershell
+.\scripts\setup-local.ps1 -Profile leve            # baixa tudo do perfil
+.\scripts\setup-local.ps1 -Profile leve -DryRun    # só mostra o plano
+.\scripts\setup-local.ps1 -Only embeddings          # um item específico
+.\scripts\setup-local.ps1 -Remove                   # libera espaço
+```
+
+O instalador:
+- checa espaço em disco e é **idempotente** (rodar de novo continua de onde parou);
+- detecta o [Ollama](https://ollama.com/download) e, com `-InstallOllama` (ou confirmação na
+  interface), tenta instalar via `winget`. Sem winget, mostra o link oficial e **continua** baixando
+  a voz e os embeddings;
+- inicia o Ollama em segundo plano e baixa o modelo do perfil;
+- instala o Piper (`piper-tts`) e a voz offline Helena (pt-BR, MIT);
+- deixa o log em `data/local-setup.log`.
+
+Na interface, o painel mostra modelos instalados, tamanho, progresso, botão **Aquecer modelo**
+(carrega na memória para a primeira resposta não demorar) e **Liberar espaço**. O topo exibe
+`via nuvem` ou `via ollama` conforme quem respondeu o último turno.
+
+> **Primeira resposta:** o Ollama precisa carregar o modelo na memória (pode levar dezenas de
+> segundos em CPU; se houver GPU compatível, ele usa sozinho). Depois disso o modelo fica residente
+> por 30 minutos e as respostas saem em poucos segundos. O botão **Aquecer modelo** faz esse
+> carregamento na hora que você quiser.
+
+**Ordem dos cérebros:** `cloud → ollama → local`. Se a nuvem falhar antes do primeiro token (sem
+internet, sem crédito, chave inválida), a Miko passa para o Ollama automaticamente e fica 60 s sem
+tentar a nuvem (evita esperas repetidas). Se nenhum dos dois responder, entra o modo determinístico
+com memória, aprendizados e ferramentas — o mesmo do botão **Modo local**.
+
+**Busca semântica:** além do FTS5, os aprendizados e fatos ganham vetores (fastembed, ONNX, sem
+PyTorch) guardados em `data/embeddings.db`. Isso encontra paráfrases como “cafezinho” → “gosta de
+café”. O recall é conservador (só o topo do ranking entra no prompt) e cai para o FTS5 se o modelo
+não estiver baixado. Para reindexar: `POST /api/embeddings/rebuild`.
+
+**Privacidade:** nada disso sai da máquina. O download usa apenas os endereços oficiais do Ollama e
+do Hugging Face; depois disso, chat, voz e busca funcionam em modo avião.
+
+> **RAM:** o perfil leve roda bem com 8 GB. O 7B pede ~16 GB e mais RAM livre; a interface avisa
+> quando a nuvem está em espera. Modelos 3B são mais simples que a nuvem — a persona fica um pouco
+> menos elaborada, mas memória, arquivos e aprendizados continuam iguais.
+
+### Avatar Live2D
+
+O runtime já está instalado em `ui/vendor/` (Cubism Core oficial + PixiJS + pixi-live2d-display),
+e `live2d.js` usa esses arquivos locais, caindo para CDN só se faltarem.
+
+Vem com um modelo de demonstração oficial da Live2D, **Haru** (`ui/models/Haru/`, ~3 MB), já
+configurado no `settings.json`:
+
+```json
+"avatar": { "mode": "live2d", "model": "/models/Haru/haru_greeter_t03.model3.json" }
+```
+
+Para trocar de modelo:
+
+1. Copie a pasta do modelo para `ui/models/SeuModelo/` (precisa do `.model3.json`, `.moc3`
+   e das texturas).
+2. Aponte `avatar.model` para `/models/SeuModelo/SeuModelo.model3.json` no `settings.json`.
+3. Recarregue a página (`Ctrl+F5`).
+
+Se o modelo não carregar, a página mostra o aviso e usa o avatar canvas embutido. Abra o console
+do navegador e veja `window.__mikoLive2D` (`status: "ready"` ou `"error"` com o motivo).
+
+A boca só se move quando há **áudio do TTS tocando**: enquanto o texto está chegando o avatar fica
+em “pensando”, e nos intervalos entre frases a boca fecha. O nível vem da amplitude real do áudio,
+aplicado depois das animações do Live2D para nenhuma motion abrir a boca sozinha.
+
+> **Licenças dos modelos:** o código deste projeto é MIT, mas cada modelo Live2D tem sua licença.
+> **Haru** é material oficial da Live2D (Free Material License), incluído apenas para demonstração
+> local. **Amika/MekaHime** é licença de uso pessoal (18+, sem redistribuição) — se você aceitar os
+> termos, baixe por sua conta; este projeto não distribui nenhum asset deles. `ui/models/` e
+> `ui/vendor/` estão no `.gitignore` justamente para evitar redistribuição acidental.
+
+## Arquitetura
+
+```
+navegador ──WS /ws──► FastAPI (1 processo)
+   │                    ├─ prompt.py   persona + memória + aprendizados + histórico
+   │                    ├─ llm.py      streaming (OpenRouter/Ollama/OpenAI)
+   │                    ├─ brain.py    cadeia nuvem → Ollama → determinístico
+   │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
+   │                    ├─ tts.py      frase → áudio (edge → Piper offline) → cache
+   │                    ├─ memory.py   SQLite + FTS5 + fatos
+   │                    ├─ learning.py SQLite + FTS5 de preferências/estilo
+   │                    ├─ embeddings.py  vetores ONNX + recall híbrido
+   │                    ├─ local_models.py  status/instalação da base local
+   │                    ├─ files.py    texto/CSV/XLSX/PDF/DOCX/áudio (sandbox)
+   │                    ├─ usage.py    contador de tokens/custo por dia
+   │                    ├─ stt.py      faster-whisper opcional
+   │                    └─ visão       quadro JPEG → modelo multimodal (sob demanda)
+   ├─ Web Speech API (STT no navegador)
+   ├─ getUserMedia (câmera, quadro JPEG sob demanda)
+   ├─ WebAudio (playback + amplitude p/ lip-sync)
+   └─ canvas / Live2D (avatar)
+```
+
+Um turno: fala → transcrição → `user_text` no WS → memória recuperada → LLM em streaming →
+cada frase completa vira áudio → o navegador toca em fila e move a boca. Se você falar de novo,
+o turno anterior é interrompido (barge-in).
+
+No modo câmera: o botão 👁 (ou o assistente em tempo real) captura um quadro e manda `look` no
+WS; o servidor anexa a imagem ao último turno (ou cria um turno proativo), chama o modelo de
+visão e responde normalmente — ou devolve `vision_skip` quando decide ficar em silêncio.
+
+### Estrutura
+
+```
+app/
+  main.py      FastAPI, WebSocket, rotas
+  config.py    settings.json + .env
+  llm.py       provedores de LLM
+  memory.py    SQLite/FTS5, fatos
+  learning.py  aprendizados (SQLite/FTS5) e captura heurística
+  style.py     personalidade (tom, tamanho, emojis, voz) e prévia
+  embeddings.py  busca semântica local (fastembed + SQLite) e recall híbrido
+  brain.py     cadeia nuvem → Ollama → determinístico
+  local_models.py  status, instalador e remoção da base local
+  files.py     leitura/escrita sandbox de texto, CSV, XLSX, PDF, DOCX e áudio
+  local_mode.py  intenções locais e respostas sem LLM
+  prompt.py    montagem do prompt
+  tts.py       síntese de voz + cache
+  usage.py     contador de tokens e custo
+  stt.py       faster-whisper (opcional)
+  audio.py     limpeza de texto e divisão em frases
+ui/
+  index.html, app.js, avatar.js, camera.js, handsfree.js, library.js,
+  style.js, style.css, live2d.js
+config/
+  settings.example.json, local-models.json, persona.md
+scripts/
+  setup.ps1, setup-local.ps1, start.ps1, start-background.ps1, stop.ps1
+tests/
+```
+
+## Limitações conhecidas (MVP)
+
+- A visão é **amostragem**, não vídeo contínuo: um quadro JPEG a cada `interval` segundos.
+  Precisa de um modelo multimodal (nuvem ou Ollama com modelo de visão); não há modelo de visão
+  local empacotado.
+- Sem Discord/Telegram, sem IoT, sem agentes/MCP (roadmap abaixo).
+- Memória usa busca lexical (FTS5). Embeddings são opcionais e ficam para a v2.
+- Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
+- A Web Speech API depende do navegador/rede; para offline total use faster-whisper.
+- A edição de planilhas no painel cobre até 200 linhas × 30 colunas; acima disso o arquivo abre
+  só para leitura. Fórmulas são salvas como valores e macros `.xlsm` não são editáveis.
+- O OCR roda em CPU e é limitado a `files.max_ocr_pages` páginas por PDF (padrão 8).
+
+## Roadmap
+
+- [x] Câmera opcional + assistente em tempo real (objetos, aparência e expressões)
+- [x] Ferramentas locais de arquivo (texto, CSV, XLSX, PDF, DOCX, áudio)
+- [x] Edição de planilhas, waveform de áudio, lixeira e OCR no painel
+- [x] Aprendizado de preferências/estilo + modo local sem LLM
+- [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido
+- [x] Personalidade adaptativa (tom, tamanho, emojis, apelido e ritmo da voz)
+- [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
+- [ ] Controle de casa inteligente local (Wi-Fi/Bluetooth)
+- [ ] Visão 100% local pronta para 8 GB (Moondream ou Qwen2.5-VL 3B)
+- [ ] Embeddings leves (model2vec/e5-small ONNX) para recall semântico
+- [ ] Resumo rolante da conversa para contextos longos
+- [ ] Desktop pet (janela always-on-top)
+- [ ] Discord/Telegram
+- [ ] Voz clonada local (Piper treinado ou Kokoro)
+
+## Como contribuir
+
+Contribuições são bem-vindas: código, testes, documentação, tradução e relatos de bugs.
+
+- Leia o [CONTRIBUTING.md](CONTRIBUTING.md) para ambiente, testes e padrões.
+- Use os templates de issue para bugs e ideias.
+- Siga o [Código de Conduta](CODE_OF_CONDUCT.md).
+- Vulnerabilidades e segredos: veja [SECURITY.md](SECURITY.md) e **não** abra issue pública.
+
+Antes de abrir um PR:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m ruff check .
+```
+
+## Licença
+
+MIT para o código. Assets de terceiros mantêm suas licenças.

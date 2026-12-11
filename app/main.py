@@ -1,0 +1,1200 @@
+"""Servidor único: UI, WebSocket, memória, LLM e voz."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import mimetypes
+import re
+from contextlib import asynccontextmanager
+
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import files as files_service
+from . import local_mode, local_models
+from . import stt as stt_service
+from .audio import SentenceBuffer, clean_for_speech
+from .brain import Brain
+from .config import DATA_DIR, UI_DIR, settings
+from .embeddings import Embeddings, rrf
+from .learning import Learning
+from .llm import LLM, LLMError, estimate_usage
+from .memory import Memory
+from .prompt import build_messages
+from .style import ENUMS, Style
+from .tts import PROFILES, TTS
+from .usage import Usage
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("miko")
+
+memory = Memory()
+learning = Learning()
+llm = LLM(settings)
+brain = Brain(settings)
+embeddings = Embeddings(settings)
+style = Style(settings)
+tts = TTS(settings)
+usage_log = Usage(DATA_DIR / "usage.db")
+
+EXTRACT_SYSTEM = """Você mantém a memória de longo prazo de uma companheira virtual.
+Receba uma troca de mensagens e extraia apenas FATOS duráveis e úteis sobre o usuário
+(nome, gostos, rotina, trabalho, família, animais, planos, preferências, datas importantes).
+Ignore banalidades, o clima do momento e o que a assistente disse.
+Responda SOMENTE com um array JSON de strings curtas, em terceira pessoa, em português.
+Exemplo: ["Trabalha como designer", "Tem um gato chamado Tofu"]
+Se não houver nada durável, responda []."""
+
+
+class UserIn(BaseModel):
+    name: str = ""
+    city: str = ""
+
+
+class OfflineIn(BaseModel):
+    force_local: bool
+
+
+class LearningIn(BaseModel):
+    content: str
+    kind: str = "preference"
+
+
+class FileWriteIn(BaseModel):
+    path: str
+    content: str
+    append: bool = False
+
+
+class FileReplaceIn(BaseModel):
+    path: str
+    old: str
+    new: str
+    count: int = 1
+
+
+class FileTableIn(BaseModel):
+    path: str
+    rows: list[list[object]]
+    sheet: str = "Planilha1"
+    append: bool = False
+
+
+class FileCellIn(BaseModel):
+    path: str
+    cell: str
+    value: object
+    sheet: str | None = None
+
+
+class FileRenameIn(BaseModel):
+    path: str
+    name: str
+
+
+class FileMoveIn(BaseModel):
+    path: str
+    folder: str
+
+
+class FilePathIn(BaseModel):
+    path: str
+
+
+class FileRestoreIn(BaseModel):
+    path: str
+    folder: str = "."
+
+
+class FileTableSaveIn(BaseModel):
+    path: str
+    sheet: str = ""
+    rows: list[list[object]]
+
+
+class LocalInstallIn(BaseModel):
+    profile: str = "leve"
+    only: list[str] = []
+    install_ollama: bool = False
+
+
+class StyleIn(BaseModel):
+    tone: str | None = None
+    verbosity: str | None = None
+    emojis: str | None = None
+    formality: str | None = None
+    humor: int | None = None
+    pace: str | None = None
+    nickname: str | None = None
+    avoid: list[str] | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    log.info("Miko em http://%s:%s", settings.host, settings.port)
+    log.info("cérebro: %s / %s", llm.provider, llm.cfg.model)
+    log.info("voz: %s (%s)", tts.backend, tts.cfg.voice)
+    if llm.provider != "ollama" and not llm.cfg.api_key:
+        log.warning("sem chave em %s: o chat vai falhar até configurar o .env", llm.cfg.api_key_env)
+    yield
+
+
+app = FastAPI(title="Miko", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def revalidate_static_assets(request, call_next):
+    """Deixa o navegador revalidar (ETag) em vez de usar JS/CSS velho do cache."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(UI_DIR / "index.html")
+
+
+@app.get("/api/health")
+async def health() -> dict[str, object]:
+    return {
+        "ok": True,
+        "llm": llm.describe(),
+        "tts": tts.describe(),
+        "stt_server": stt_service.available(),
+        "memory": memory.stats(),
+        "learning": learning.stats(),
+        "offline": {"force_local": settings.offline.force_local},
+        "local": {
+            "profile": settings.local.profile,
+            "chat_model": settings.local.chat_model,
+            "engine": brain.last_used,
+        },
+    }
+
+
+@app.get("/api/config")
+async def get_config() -> dict[str, object]:
+    roots: list[str] = []
+    if settings.files.enabled:
+        try:
+            roots = [str(path) for path in files_service.allowed_roots(settings)]
+        except files_service.FileError:
+            roots = []
+    return {
+        "llm": llm.describe(),
+        "tts": tts.describe(),
+        "stt": {"server": settings.stt.enabled and stt_service.available()},
+        "vision": {
+            "enabled": settings.vision.enabled,
+            "model": llm.vision_model,
+            "interval": settings.vision.interval,
+            "min_gap": settings.vision.min_gap,
+        },
+        "avatar": {"mode": settings.avatar.mode, "model": settings.avatar.model},
+        "live2d_core": (UI_DIR / "vendor" / "live2dcubismcore.min.js").exists(),
+        "files": {
+            "enabled": settings.files.enabled,
+            "allow_write": settings.files.allow_write,
+            "roots": roots,
+        },
+        "learning": {"enabled": settings.learning.enabled, **learning.stats()},
+        "offline": {
+            "force_local": settings.offline.force_local,
+            "fallback": settings.offline.fallback,
+            "chain": list(settings.offline.chain),
+        },
+        "local": {
+            "profile": settings.local.profile,
+            "chat_model": settings.local.chat_model,
+            "num_ctx": settings.local.num_ctx,
+            "embeddings": settings.local.embeddings,
+            "embedding_model": settings.local.embedding_model,
+        },
+        "style": {
+            "summary": style.summary(),
+            "tone": style.profile.tone,
+            "verbosity": style.profile.verbosity,
+            "emojis": style.profile.emojis,
+            "pace": style.profile.pace,
+            "nickname": style.profile.nickname,
+        },
+        "user": settings.user,
+        "memory": memory.stats(),
+        "usage": usage_log.snapshot(),
+    }
+
+
+@app.get("/api/user")
+async def get_user() -> dict[str, str]:
+    return settings.user
+
+
+@app.post("/api/user")
+async def set_user(payload: UserIn) -> dict[str, str]:
+    settings.save_user(payload.name, payload.city)
+    return settings.user
+
+
+@app.post("/api/memory/wipe")
+async def wipe_memory() -> dict[str, object]:
+    memory.wipe()
+    return {"ok": True, **memory.stats()}
+
+
+# --------------------------------------------------------------- aprendizado
+
+
+@app.get("/api/learning")
+async def get_learning() -> dict[str, object]:
+    return {"items": learning.all(), "stats": learning.stats()}
+
+
+@app.post("/api/learning")
+async def add_learning(payload: LearningIn) -> dict[str, object]:
+    item = learning.add(
+        payload.content,
+        kind=payload.kind or "preference",
+        source="user",
+        max_items=settings.learning.max_items,
+    )
+    if not item:
+        raise HTTPException(status_code=400, detail="Conteúdo vazio ou já aprendido.")
+    return {"ok": True, "item": item, "stats": learning.stats()}
+
+
+@app.delete("/api/learning/{item_id}")
+async def delete_learning(item_id: int) -> dict[str, object]:
+    if not learning.remove(item_id):
+        raise HTTPException(status_code=404, detail="Aprendizado não encontrado.")
+    return {"ok": True, "stats": learning.stats()}
+
+
+@app.post("/api/learning/wipe")
+async def wipe_learning() -> dict[str, object]:
+    learning.wipe()
+    return {"ok": True, **learning.stats()}
+
+
+@app.post("/api/learning/forget")
+async def forget_learning(payload: LearningIn) -> dict[str, object]:
+    removed = learning.forget(payload.content)
+    return {"ok": True, "removed": removed, "stats": learning.stats()}
+
+
+# -------------------------------------------------------------------- modo local
+
+
+@app.get("/api/offline")
+async def get_offline() -> dict[str, object]:
+    return {
+        "force_local": settings.offline.force_local,
+        "fallback": settings.offline.fallback,
+        "provider": llm.provider,
+        "model": llm.cfg.model,
+    }
+
+
+@app.post("/api/offline")
+async def set_offline(payload: OfflineIn) -> dict[str, object]:
+    settings.save_offline(payload.force_local)
+    return {
+        "force_local": settings.offline.force_local,
+        "fallback": settings.offline.fallback,
+        "provider": llm.provider,
+        "model": llm.cfg.model,
+    }
+
+
+# ---------------------------------------------------------------- base local
+
+
+@app.get("/api/local/status")
+async def local_status() -> dict[str, object]:
+    return await local_models.status(settings, brain, embeddings)
+
+
+@app.post("/api/local/install")
+async def local_install(payload: LocalInstallIn) -> dict[str, object]:
+    try:
+        return await local_models.start_install(
+            settings,
+            payload.profile,
+            payload.only,
+            payload.install_ollama,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/local/job")
+async def local_job() -> dict[str, object]:
+    return local_models.job_status()
+
+
+@app.post("/api/local/job/cancel")
+async def local_cancel() -> dict[str, object]:
+    return await local_models.cancel_job()
+
+
+@app.post("/api/local/warmup")
+async def local_warmup() -> dict[str, object]:
+    try:
+        return await brain.warmup()
+    except LLMError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/local/remove")
+async def local_remove() -> dict[str, object]:
+    return await asyncio.to_thread(local_models.remove, settings)
+
+
+@app.post("/api/embeddings/rebuild")
+async def rebuild_embeddings() -> dict[str, object]:
+    count = await asyncio.to_thread(embeddings.rebuild, learning, memory)
+    return {"ok": True, "count": count, **embeddings.status()}
+
+
+# --------------------------------------------------------------- personalidade
+
+
+def _style_payload() -> dict[str, object]:
+    return {
+        "profile": style.as_dict(),
+        "summary": style.summary(),
+        "prompt": style.prompt_block(),
+        "samples": style.sample_replies(),
+        "enums": {key: list(values) for key, values in ENUMS.items()},
+    }
+
+
+@app.get("/api/style")
+async def get_style() -> dict[str, object]:
+    return _style_payload()
+
+
+@app.put("/api/style")
+async def update_style(payload: StyleIn) -> dict[str, object]:
+    changed = style.update(payload.model_dump(exclude_none=True), source="ui")
+    return {"ok": True, "changed": changed, **_style_payload()}
+
+
+@app.post("/api/style/reset")
+async def reset_style() -> dict[str, object]:
+    style.reset()
+    return {"ok": True, "changed": ["reset"], **_style_payload()}
+
+
+@app.post("/api/style/import")
+async def import_style_learnings() -> dict[str, object]:
+    changed = await asyncio.to_thread(style.import_learnings, learning)
+    return {"ok": True, "changed": changed, **_style_payload()}
+
+
+@app.post("/api/style/preview")
+async def preview_style(payload: StyleIn) -> dict[str, object]:
+    return style.preview(payload.model_dump(exclude_none=True))
+
+
+# -------------------------------------------------------------------- arquivos
+
+
+def _file_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, files_service.FileError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/files")
+async def list_files(path: str = Query(".")) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.list_dir, settings, path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/read")
+async def read_file(path: str = Query(...)) -> dict[str, object]:
+    try:
+        result = await asyncio.to_thread(files_service.read_file, settings, path)
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/raw")
+async def read_file_raw(path: str = Query(...)) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.read_raw, settings, path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/write")
+async def write_file(payload: FileWriteIn) -> dict[str, object]:
+    try:
+        result = await asyncio.to_thread(
+            files_service.write_file, settings, payload.path, payload.content, append=payload.append
+        )
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/replace")
+async def replace_file(payload: FileReplaceIn) -> dict[str, object]:
+    try:
+        result = await asyncio.to_thread(
+            files_service.replace_in_file,
+            settings,
+            payload.path,
+            payload.old,
+            payload.new,
+            payload.count,
+        )
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/table")
+async def write_table(payload: FileTableIn) -> dict[str, object]:
+    try:
+        result = await asyncio.to_thread(
+            files_service.write_table,
+            settings,
+            payload.path,
+            payload.rows,
+            sheet=payload.sheet,
+            append=payload.append,
+        )
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/cell")
+async def set_cell(payload: FileCellIn) -> dict[str, object]:
+    try:
+        result = await asyncio.to_thread(
+            files_service.set_cell,
+            settings,
+            payload.path,
+            payload.cell,
+            payload.value,
+            sheet=payload.sheet,
+        )
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/search")
+async def search_files(q: str = Query(...), path: str = Query(".")) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.search_files, settings, q, path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/upload")
+async def upload_file(
+    file: UploadFile = File(...), path: str = Query("."), overwrite: bool = Query(False)
+) -> dict[str, object]:
+    data = await file.read()
+    try:
+        result = await asyncio.to_thread(
+            files_service.save_upload,
+            settings,
+            path,
+            file.filename or "arquivo.bin",
+            data,
+            overwrite=overwrite,
+        )
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/folder")
+async def make_folder(path: str = Query(...)) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.new_folder, settings, path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/table")
+async def read_table(path: str = Query(...), sheet: str = Query("")) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.read_table, settings, path, sheet)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/table/save")
+async def save_table(payload: FileTableSaveIn) -> dict[str, object]:
+    try:
+        result = await asyncio.to_thread(
+            files_service.write_sheet,
+            settings,
+            payload.path,
+            payload.rows,
+            sheet=payload.sheet,
+        )
+        return result.to_dict()
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/waveform")
+async def waveform(path: str = Query(...)) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.audio_waveform, settings, path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/media")
+async def media_file(path: str = Query(...)) -> FileResponse:
+    try:
+        target = await asyncio.to_thread(files_service.media_file, settings, path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return FileResponse(target, media_type=media_type)
+
+
+@app.get("/api/files/recent")
+async def recent_files(
+    since: float = Query(0), path: str = Query(".")
+) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.recent_entries, settings, path, since)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/files/trash")
+async def read_trash() -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.list_trash, settings)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/rename")
+async def rename_file(payload: FileRenameIn) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(
+            files_service.rename_entry, settings, payload.path, payload.name
+        )
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/move")
+async def move_file(payload: FileMoveIn) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(
+            files_service.move_entry, settings, payload.path, payload.folder
+        )
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/delete")
+async def delete_file(payload: FilePathIn) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(files_service.delete_entry, settings, payload.path)
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.post("/api/files/restore")
+async def restore_file(payload: FileRestoreIn) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(
+            files_service.restore_entry, settings, payload.path, payload.folder
+        )
+    except Exception as exc:
+        raise _file_error(exc) from exc
+
+
+@app.get("/api/usage")
+async def get_usage() -> dict[str, object]:
+    return usage_log.snapshot()
+
+
+@app.post("/api/usage/reset")
+async def reset_usage() -> dict[str, object]:
+    usage_log.reset()
+    return usage_log.snapshot()
+
+
+@app.get("/api/tts/preview")
+async def preview_voice(profile: str = Query("current")) -> Response:
+    chosen = None if profile in ("", "current", "ativa") else profile
+    if chosen and chosen not in PROFILES and chosen not in ("offline", "piper"):
+        raise HTTPException(status_code=404, detail="Perfil de voz desconhecido.")
+    result = await tts.preview(chosen)
+    if not result:
+        raise HTTPException(status_code=503, detail="TTS desativado ou indisponível no momento.")
+    data, mime = result
+    return Response(content=data, media_type=mime)
+
+
+@app.post("/api/stt")
+async def transcribe(file: UploadFile = File(...)) -> JSONResponse:
+    if not settings.stt.enabled or not stt_service.available():
+        raise HTTPException(
+            status_code=503,
+            detail="STT no servidor desativado: instale faster-whisper (requirements-stt.txt).",
+        )
+    data = await file.read()
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Áudio muito grande (máx. 15 MB).")
+    try:
+        text = await asyncio.to_thread(stt_service.transcribe, settings, data)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return JSONResponse({"text": text})
+
+
+class Connection:
+    """Uma conversa por WebSocket, com barge-in e fila de áudio ordenada."""
+
+    def __init__(self, ws: WebSocket, session: str) -> None:
+        self.ws = ws
+        self.session = session
+        self.task: asyncio.Task | None = None
+        self.worker: asyncio.Task | None = None
+        self.closed = False
+
+    async def send(self, payload: dict) -> None:
+        if self.closed:
+            return
+        try:
+            await self.ws.send_json(payload)
+        except (WebSocketDisconnect, RuntimeError):
+            self.closed = True
+
+    def cancel(self) -> None:
+        for task in (self.task, self.worker):
+            if task and not task.done():
+                task.cancel()
+
+    # ------------------------------------------------------------------ turno
+
+    async def handle(self, text: str, image: str | None = None) -> None:
+        text = text.strip()
+        if not text and not image:
+            return
+        self.cancel()
+        self.task = asyncio.create_task(self._turn(text, image=image))
+
+    async def look(self, text: str, image: str, proactive: bool = False) -> None:
+        self.cancel()
+        self.task = asyncio.create_task(
+            self._turn(text, image=image, proactive=proactive)
+        )
+
+    async def _turn(
+        self, text: str, image: str | None = None, proactive: bool = False
+    ) -> None:
+        text = text.strip()
+        if proactive and not image:
+            return
+        user_text = text or ("[mostrou a câmera]" if image else "")
+        if not user_text:
+            return
+
+        user_id: int | None = None
+        if not proactive:
+            user_id = memory.add_turn(self.session, "user", user_text)
+
+        # Comandos de personalidade são determinísticos e vêm antes de tudo.
+        if text and not proactive:
+            try:
+                handled_style = style.handle(text)
+            except Exception:
+                log.exception("comando de estilo falhou")
+                handled_style = None
+            if handled_style is not None:
+                reply, changed = handled_style
+                await self.send({"type": "style", "changed": changed})
+                await self._deliver(reply)
+                memory.add_turn(self.session, "assistant", reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+
+        # Ferramentas locais: funções explícitas (arquivos, aprender, esquecer,
+        # consultar a memória) são executadas por código, sem depender da LLM.
+        action = None
+        if text and not proactive:
+            try:
+                action = local_mode.handle(settings, memory, learning, text, style)
+            except Exception as exc:
+                log.exception("ferramenta local falhou")
+                action = local_mode.Action(
+                    kind="file_error",
+                    reply=f"Não consegui completar isso: {exc}",
+                    local=True,
+                )
+            if action is not None and action.local:
+                if action.kind in ("learn", "forget"):
+                    await self.send({"type": "learning"})
+                await self._deliver(action.reply)
+                memory.add_turn(self.session, "assistant", action.reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+
+        # Aprendizado automático de preferências (também sem LLM).
+        if (
+            text
+            and not proactive
+            and not image
+            and settings.learning.enabled
+            and settings.learning.auto_learn
+        ):
+            try:
+                learned = learning.capture(text, max_items=settings.learning.max_items)
+            except Exception:  # noqa: BLE001
+                learned = []
+            if learned:
+                try:
+                    changed = style.absorb_items(learned)
+                except Exception:  # noqa: BLE001 - importar estilo é opcional
+                    changed = []
+                if changed:
+                    await self.send({"type": "style", "changed": changed})
+                await self.send({"type": "learned", "items": learned})
+
+        # Modo local forçado: responde sem chamar a LLM.
+        if settings.offline.force_local:
+            if proactive:
+                await self.send({"type": "vision_skip"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+            if image:
+                reply = (
+                    "Estou no modo local e não consigo analisar a câmera agora. "
+                    "Desligue o modo local ou use um modelo com visão para isso."
+                )
+            elif action is not None:
+                reply = action.reply
+            else:
+                reply = local_mode.local_reply(
+                    settings, memory, learning, text or user_text, style
+                )
+            await self._deliver(reply)
+            memory.add_turn(self.session, "assistant", reply)
+            await self.send({"type": "engine", "name": "local"})
+            await self.send({"type": "usage", "data": usage_log.snapshot()})
+            return
+
+        engine_hint = await brain.planned()
+        local_engine = engine_hint != "cloud"
+        recent_limit = (
+            settings.local.recent_turns if local_engine else settings.memory.recent_turns
+        )
+        recent = memory.recent(self.session, recent_limit)
+        recent_ids = {t.id for t in recent}
+        facts = memory.recall_facts(text, settings.memory.recall_facts) if text else []
+        recalled = (
+            memory.recall_turns(text, settings.memory.recall_turns, exclude_ids=recent_ids)
+            if text
+            else []
+        )
+        learn_limit = settings.local.learnings_limit if local_engine else 14
+        semantic: dict[str, list[str]] = {"learning": [], "facts": []}
+        if settings.local.embeddings and text and embeddings.cached():
+            try:
+                semantic = await asyncio.to_thread(
+                    embeddings.recall, learning, memory, text
+                )
+            except Exception:
+                log.debug("recall semântico indisponível", exc_info=True)
+        if semantic.get("facts"):
+            facts = rrf(facts, semantic["facts"], limit=settings.memory.recall_facts)
+        if settings.learning.enabled and text:
+            fts_learnings = learning.recall(text, limit=learn_limit)
+            merged = rrf(fts_learnings, semantic.get("learning", []), limit=learn_limit)
+            learnings_block = learning.block(merged, limit=learn_limit)
+        else:
+            learnings_block = ""
+        tool_context = action.context if action is not None else ""
+        messages = build_messages(
+            settings,
+            recent,
+            facts,
+            recalled,
+            learnings_block,
+            tool_context,
+            style.prompt_block(),
+        )
+        if image:
+            messages = _with_image(messages, image, proactive)
+
+        if not proactive:
+            await self.send({"type": "start"})
+
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        sent = 0
+        speaker: asyncio.Task | None = None
+
+        if tts.backend != "none":
+            speaker = asyncio.create_task(self._speaker(queue))
+            self.worker = speaker
+
+        buffer = SentenceBuffer()
+        pieces: list[str] = []
+        turn_usage: dict[str, object] = {}
+        recorded = False
+
+        def enqueue(sentence: str) -> None:
+            nonlocal sent
+            if sent >= tts.cfg.max_sentences:
+                return
+            sent += 1
+            queue.put_nowait(sentence)
+
+        try:
+            model = llm.vision_model if image else None
+            async for token in brain.stream(
+                messages,
+                cloud=llm,
+                usage=turn_usage,
+                model=model,
+                image=bool(image),
+                max_tokens=style.max_tokens(settings.llm.max_tokens),
+            ):
+                pieces.append(token)
+                if proactive:
+                    continue  # só fala depois de saber se vale a pena
+                await self.send({"type": "token", "text": token})
+                for sentence in buffer.feed(token):
+                    await self.send({"type": "sentence", "text": sentence})
+                    enqueue(sentence)
+
+            if proactive:
+                answer = "".join(pieces).strip()
+                if _is_silent(answer):
+                    if turn_usage:
+                        usage_log.record(**turn_usage)
+                        recorded = True
+                    await self.send({"type": "vision_skip"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                await self.send({"type": "start"})
+                await self.send({"type": "token", "text": answer})
+                for sentence in buffer.feed(answer):
+                    await self.send({"type": "sentence", "text": sentence})
+                    enqueue(sentence)
+
+            tail = buffer.flush()
+            if tail:
+                await self.send({"type": "sentence", "text": tail})
+                enqueue(tail)
+
+            if turn_usage:
+                usage_log.record(**turn_usage)
+                recorded = True
+
+            if speaker:
+                queue.put_nowait(None)
+                await speaker
+            else:
+                await self.send({"type": "done"})
+
+            await self.send({"type": "usage", "data": usage_log.snapshot()})
+            await self.send(
+                {"type": "engine", "name": brain.last_used or engine_hint}
+            )
+
+            answer = "".join(pieces).strip()
+            if answer and not proactive:
+                memory.add_turn(self.session, "assistant", answer)
+                if user_id is not None and text:
+                    asyncio.create_task(self._maybe_extract(user_id, text, answer))
+
+        except asyncio.CancelledError:
+            if speaker:
+                speaker.cancel()
+            raise
+        except LLMError as exc:
+            log.warning("LLM: %s", exc)
+            if not pieces and settings.offline.fallback and not proactive:
+                reply = (
+                    action.reply
+                    if action is not None
+                    else local_mode.local_reply(
+                        settings, memory, learning, text or user_text, style
+                    )
+                )
+                try:
+                    await self._deliver(reply, send_start=False)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    await self.send(
+                        {
+                            "type": "notice",
+                            "message": "Respondi no modo local porque o cérebro online não respondeu.",
+                        }
+                    )
+                    return
+                except Exception:
+                    log.exception("fallback local falhou")
+            await self.send({"type": "error", "message": str(exc)})
+        except Exception as exc:
+            log.exception("falha no turno")
+            await self.send({"type": "error", "message": f"Erro inesperado: {exc}"})
+        finally:
+            if speaker and not speaker.done():
+                speaker.cancel()
+            if not recorded and pieces:
+                # turno interrompido/erro: pelo menos estima o que já foi gerado
+                sink = estimate_usage(messages, sum(len(piece) for piece in pieces))
+                usage_log.record(**sink)
+
+    async def _deliver(self, answer: str, *, send_start: bool = True) -> None:
+        """Envia uma resposta pronta (local) pelo mesmo caminho de streaming/voz."""
+        answer = (answer or "").strip() or "Estou aqui. 🙂"
+        if send_start:
+            await self.send({"type": "start"})
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        sent = 0
+        speaker: asyncio.Task | None = None
+        if tts.backend != "none":
+            speaker = asyncio.create_task(self._speaker(queue))
+            self.worker = speaker
+        buffer = SentenceBuffer()
+        try:
+            await self.send({"type": "token", "text": answer})
+            for sentence in buffer.feed(answer):
+                await self.send({"type": "sentence", "text": sentence})
+                if sent < tts.cfg.max_sentences:
+                    sent += 1
+                    queue.put_nowait(sentence)
+            tail = buffer.flush()
+            if tail:
+                await self.send({"type": "sentence", "text": tail})
+                if sent < tts.cfg.max_sentences:
+                    queue.put_nowait(tail)
+            if speaker:
+                queue.put_nowait(None)
+                await speaker
+            else:
+                await self.send({"type": "done"})
+        finally:
+            if speaker and not speaker.done():
+                speaker.cancel()
+
+    async def _speaker(self, queue: asyncio.Queue[str | None]) -> None:
+        while True:
+            sentence = await queue.get()
+            if sentence is None:
+                await self.send({"type": "done"})
+                return
+            spoken = clean_for_speech(sentence)
+            if not spoken:
+                continue
+            result = await tts.synth(
+                spoken,
+                rate_delta=style.rate_delta(),
+                offline=settings.offline.force_local,
+            )
+            if result:
+                data, mime = result
+                await self.send(
+                    {"type": "audio", "mime": mime, "data": base64.b64encode(data).decode("ascii")}
+                )
+
+    async def _maybe_extract(self, user_id: int, user_text: str, answer: str) -> None:
+        every = max(1, settings.memory.extract_every)
+        if memory.count_turns(self.session, "user") % every != 0:
+            return
+        prompt = [
+            {"role": "system", "content": EXTRACT_SYSTEM},
+            {"role": "user", "content": f"Ele: {user_text[:1500]}\nVocê: {answer[:1500]}"},
+        ]
+        try:
+            sink: dict[str, object] = {}
+            raw = await llm.complete(prompt, usage=sink)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("extração de fatos falhou: %s", exc)
+            return
+        if sink:
+            usage_log.record(**sink)
+            await self.send({"type": "usage", "data": usage_log.snapshot()})
+        for fact in _parse_facts(raw):
+            if memory.add_fact(fact, source_turn=user_id):
+                log.info("memória: %s", fact)
+
+
+MAX_IMAGE_CHARS = 4_000_000
+_IMAGE_RE = re.compile(r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$")
+
+VISION_NOTE = (
+    "\n\n[A imagem anexada veio da câmera do usuário, ao vivo. Olhe para ela e responda "
+    "como Miko. Se ele mostrou um objeto, roupa, cabelo ou expressão, dê sua opinião de "
+    "forma natural, sincera e carinhosa. Repare no rosto dele (sorriso, olhar, cansaço, "
+    "tristeza) e responda com empatia quando fizer sentido. Seja breve (1–2 frases) e não "
+    "descreva a cena inteira.]"
+)
+
+PROACTIVE_PROMPT = (
+    "Você está no modo assistente em tempo real, olhando pela câmera. "
+    "Se houver algo novo, uma mudança de expressão ou emoção que valha um comentário, "
+    "diga UMA frase curta e natural, em português, como Miko. "
+    "Se nada mudou ou não vale a pena interromper, responda exatamente [silêncio]."
+)
+
+
+def _clean_image(raw: object) -> str | None:
+    """Valida um data URL de imagem vindo do navegador."""
+    if not isinstance(raw, str):
+        return None
+    data = raw.strip()
+    if len(data) > MAX_IMAGE_CHARS:
+        return None
+    match = _IMAGE_RE.match(data)
+    if not match:
+        return None
+    mime = "jpeg" if match.group(1) == "jpg" else match.group(1)
+    return f"data:image/{mime};base64,{match.group(2)}"
+
+
+def _with_image(
+    messages: list[dict[str, object]], image: str, proactive: bool
+) -> list[dict[str, object]]:
+    """Anexa o quadro ao último turno do usuário (ou cria um turno proativo)."""
+    part: dict[str, object] = {"type": "image_url", "image_url": {"url": image}}
+    if proactive:
+        messages.append(
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": PROACTIVE_PROMPT}, part],
+            }
+        )
+        return messages
+
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            text = str(message.get("content") or "") + VISION_NOTE
+            message["content"] = [{"type": "text", "text": text}, part]
+            return messages
+    messages.append(
+        {"role": "user", "content": [{"type": "text", "text": VISION_NOTE.strip()}, part]}
+    )
+    return messages
+
+
+def _is_silent(text: str) -> bool:
+    cleaned = text.strip().lower().strip("[](){}<> \t\n\r.…!?\"'")
+    return cleaned in ("", "silêncio", "silencio", "silence", "skip", "nada")
+
+
+def _parse_facts(raw: str) -> list[str]:
+    raw = raw.strip()
+    raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.MULTILINE).strip()
+    start, end = raw.find("["), raw.rfind("]")
+    if start == -1 or end == -1:
+        return []
+    try:
+        data = json.loads(raw[start : end + 1])
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    facts = []
+    for item in data:
+        if isinstance(item, str):
+            fact = " ".join(item.split())[:300]
+            if 4 <= len(fact) and fact not in facts:
+                facts.append(fact)
+    return facts[:6]
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> None:
+    await ws.accept()
+    session = re.sub(r"[^\w-]", "", session)[:64] or "default"
+    conn = Connection(ws, session)
+    log.info("conexão %s (sessão %s)", ws.client, session)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                message = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            kind = message.get("type")
+            if kind == "user_text":
+                raw_image = message.get("image")
+                if raw_image and not settings.vision.enabled:
+                    await conn.send(
+                        {"type": "error", "message": "Visão desativada nas configurações."}
+                    )
+                    continue
+                image = _clean_image(raw_image)
+                if raw_image and not image:
+                    await conn.send(
+                        {"type": "error", "message": "Imagem inválida ou grande demais."}
+                    )
+                    continue
+                await conn.handle(str(message.get("text", "")), image=image)
+            elif kind == "look":
+                if not settings.vision.enabled:
+                    await conn.send(
+                        {"type": "error", "message": "Visão desativada nas configurações."}
+                    )
+                    continue
+                image = _clean_image(message.get("image"))
+                if not image:
+                    await conn.send(
+                        {"type": "error", "message": "Quadro da câmera inválido."}
+                    )
+                    continue
+                await conn.look(
+                    str(message.get("text", "")),
+                    image,
+                    proactive=bool(message.get("proactive")),
+                )
+            elif kind == "stop":
+                conn.cancel()
+                await conn.send({"type": "stopped"})
+            elif kind == "ping":
+                await conn.send({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        conn.closed = True
+        conn.cancel()
+
+
+if (UI_DIR / "models").exists():
+    app.mount("/models", StaticFiles(directory=UI_DIR / "models"), name="models")
+app.mount("/static", StaticFiles(directory=UI_DIR), name="static")
+
+
+def main() -> None:
+    uvicorn.run("app.main:app", host=settings.host, port=settings.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

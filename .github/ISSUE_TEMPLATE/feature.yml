@@ -1,0 +1,41 @@
+name: Sugerir melhoria
+description: Uma ideia, funcionalidade ou ajuste de experiência
+title: "[ideia] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qual problema isso resolve?
+      description: Contexto e limitação atual.
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Como você imagina a solução?
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - Conversa / memória
+        - Voz (TTS/STT)
+        - Avatar / Live2D
+        - Arquivos e OCR
+        - Personalidade
+        - Base local / offline
+        - Interface
+        - Casa inteligente (futuro)
+        - Documentação
+        - Outro
+    validations:
+      required: true

@@ -1,0 +1,5 @@
+# Voz offline via piper-tts (wheels cp39-abi3, funcionam no Python 3.13).
+# A base local instala automaticamente; para instalar só ele:
+#   pip install -r requirements-piper.txt
+# A voz pt-BR (Helena) é baixada pelo setup-local.ps1 para data/models/piper.
+piper-tts>=1.9

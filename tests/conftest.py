@@ -1,0 +1,37 @@
+import pytest
+
+from app import main
+from app.style import Style
+
+
+async def _no_ollama(force: bool = False) -> dict:
+    """Testes nunca falam com um Ollama real da máquina."""
+    return {
+        "url": "http://127.0.0.1:11434",
+        "running": False,
+        "models": [],
+        "error": "off",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _offline_defaults(monkeypatch, tmp_path):
+    """Mantém os testes independentes do settings.json do usuário.
+
+    O modo local é persistido em settings.json pelo botão da interface; os testes
+    não devem falhar só porque o usuário deixou o modo local ligado.
+    """
+    monkeypatch.setattr(main.settings.offline, "force_local", False)
+    monkeypatch.setattr(main.settings.offline, "fallback", True)
+    monkeypatch.setattr(main.settings.offline, "chain", ["cloud", "ollama", "local"])
+    monkeypatch.setattr(main.settings.learning, "enabled", True)
+    monkeypatch.setattr(main.settings.learning, "auto_learn", True)
+    # embeddings exigem modelo baixado; os testes ligam quando querem testá-los
+    monkeypatch.setattr(main.settings.local, "embeddings", False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    # personalidade isolada, sem ler data/style.json do usuário
+    monkeypatch.setattr(main, "style", Style(main.settings, tmp_path / "style.json"))
+    # nada de rede/Ollama real durante os testes
+    monkeypatch.setattr(main.brain, "ollama_health", _no_ollama)
+    main.brain.reset_cooldowns()
+    main.brain.last_used = None

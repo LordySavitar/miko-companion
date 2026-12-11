@@ -1,0 +1,85 @@
+{
+  "_readme": "Configuração não secreta. Segredos vão no .env (OPENROUTER_API_KEY etc). provider: openrouter | ollama | openai. tts.backend: edge | piper | none. vision.model: modelo que aceita imagens (vazio = mesmo do chat).",
+  "host": "127.0.0.1",
+  "port": 8780,
+  "llm": {
+    "provider": "openrouter",
+    "model": "openrouter/auto",
+    "base_url": "",
+    "api_key_env": "OPENROUTER_API_KEY",
+    "temperature": 0.8,
+    "max_tokens": 400,
+    "num_ctx": 8192
+  },
+  "tts": {
+    "backend": "auto",
+    "voice": "pt-BR-ThalitaMultilingualNeural",
+    "rate": "+8%",
+    "pitch": "+25Hz",
+    "volume": "+0%",
+    "piper_bin": "",
+    "piper_model": "",
+    "max_sentences": 12
+  },
+  "stt": {
+    "enabled": true,
+    "model": "small",
+    "language": "pt",
+    "compute_type": "int8"
+  },
+  "vision": {
+    "enabled": true,
+    "model": "",
+    "interval": 20,
+    "min_gap": 8
+  },
+  "files": {
+    "enabled": true,
+    "roots": [
+      "workspace"
+    ],
+    "allow_write": true,
+    "max_read_kb": 2048,
+    "max_write_kb": 2048,
+    "max_audio_mb": 60,
+    "max_upload_mb": 25,
+    "ocr": true,
+    "max_ocr_pages": 8
+  },
+  "learning": {
+    "enabled": true,
+    "auto_learn": true,
+    "max_items": 200
+  },
+  "offline": {
+    "fallback": true,
+    "force_local": false,
+    "chain": [
+      "cloud",
+      "ollama",
+      "local"
+    ],
+    "cloud_cooldown": 60
+  },
+  "memory": {
+    "extract_every": 4,
+    "recall_turns": 6,
+    "recall_facts": 8,
+    "recent_turns": 12
+  },
+  "avatar": {
+    "mode": "auto",
+    "model": ""
+  },
+  "local": {
+    "profile": "leve",
+    "ollama_url": "http://127.0.0.1:11434",
+    "chat_model": "qwen2.5:3b",
+    "num_ctx": 4096,
+    "recent_turns": 6,
+    "learnings_limit": 10,
+    "embeddings": true,
+    "embedding_model": "intfloat/multilingual-e5-small",
+    "temperature": 0.6
+  }
+}
