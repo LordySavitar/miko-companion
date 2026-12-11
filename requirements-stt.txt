@@ -1,6 +1,6 @@
 # Reconhecimento de voz local opcional (CPU, sem PyTorch).
 # Depois de instalar, o botão do microfone usa o faster-whisper em vez da Web Speech API.
 # Requer Python 3.11-3.13 (as wheels de onnxruntime/ctranslate2 ainda não existem no 3.14+).
-faster-whisper>=1.0.3
+faster-whisper>=1.2.1
 # O faster-whisper 1.2 usa av.open(metadata_errors=...), removido no PyAV 14+.
-av>=11,<14
+av>=19.0.2,<20
