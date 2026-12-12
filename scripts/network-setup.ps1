@@ -13,6 +13,20 @@ if (-not (Test-Path $python)) {
     exit 1
 }
 
+function Find-Mkcert {
+    $cmd = Get-Command mkcert -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $links = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\mkcert.exe"
+    if (Test-Path $links) { return $links }
+    $packages = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+    if (Test-Path $packages) {
+        $found = Get-ChildItem $packages -Filter "mkcert.exe" -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    return $null
+}
+
 # ---------------------------------------------------------------- IP da LAN
 $ip = $null
 try {
@@ -39,13 +53,13 @@ if (-not $ip) {
 Write-Host "IP detectado: $ip" -ForegroundColor Cyan
 
 # ------------------------------------------------------------------- mkcert
-$mkcert = Get-Command mkcert -ErrorAction SilentlyContinue
+$mkcert = Find-Mkcert
 if (-not $mkcert) {
     Write-Host "mkcert nao encontrado. Ele gera o certificado local confiavel." -ForegroundColor Yellow
     $answer = Read-Host "Instalar agora com winget? [s/N]"
     if ($answer -match "^[sS]") {
         winget install --id FiloSottile.mkcert -e --accept-source-agreements --accept-package-agreements
-        $mkcert = Get-Command mkcert -ErrorAction SilentlyContinue
+        $mkcert = Find-Mkcert
     }
 }
 if (-not $mkcert) {
@@ -60,20 +74,20 @@ $cert = Join-Path $certDir "miko.pem"
 $key = Join-Path $certDir "miko-key.pem"
 
 Write-Host "Instalando a autoridade local do mkcert (uma vez)..." -ForegroundColor Cyan
-& $mkcert.Source -install
+& $mkcert -install
 if ($LASTEXITCODE -ne 0) {
     Write-Host "mkcert -install falhou. Rode este script como administrador." -ForegroundColor Red
     exit 1
 }
 
 Write-Host "Gerando certificado para $ip, miko.local, localhost..." -ForegroundColor Cyan
-& $mkcert.Source -cert-file $cert -key-file $key $ip "miko.local" "localhost" "127.0.0.1"
+& $mkcert -cert-file $cert -key-file $key $ip "miko.local" "localhost" "127.0.0.1"
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $cert) -or -not (Test-Path $key)) {
     Write-Host "Nao consegui gerar o certificado." -ForegroundColor Red
     exit 1
 }
 
-$caRoot = (& $mkcert.Source -CAROOT).Trim()
+$caRoot = (& $mkcert -CAROOT).Trim()
 $caFile = Join-Path $caRoot "rootCA.pem"
 if (Test-Path $caFile) {
     Copy-Item $caFile (Join-Path $certDir "rootCA.pem") -Force
@@ -125,3 +139,5 @@ Write-Host "3) Abra https://${ip}:$port no celular e gere o codigo em Configurac
 Write-Host ""
 Write-Host "Dica: rode scripts\serve-ca.ps1 para baixar a CA pelo celular na rede local." -ForegroundColor DarkGray
 
+
+exit 0
