@@ -1,14 +1,15 @@
-"""Síntese de voz: edge-tts (nuvem), Piper (offline) ou nenhuma.
+"""Síntese de voz: edge-tts (nuvem), SAPI (Windows) e Piper (offline).
 
-O modo padrão é `auto`: tenta o edge-tts; se falhar/estiver sem internet, cai para
-o Piper local. O áudio é cacheado por motor + ritmo, então mudar a velocidade não
-reaproveita áudio antigo.
+O modo padrão é `auto`: tenta o edge-tts; se falhar/estiver sem internet, usa a
+voz do Windows (SAPI, acentos corretos) e depois o Piper. O áudio é cacheado por
+motor + voz + ritmo, então mudar a velocidade não reaproveita áudio antigo.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import shutil
@@ -25,10 +26,12 @@ log = logging.getLogger("miko.tts")
 CACHE_DIR = DATA_DIR / "tts_cache"
 PIPER_DIR = ROOT / "vendor" / "piper"
 PIPER_VOICE_DIR = DATA_DIR / "models" / "piper"
+SAPI_SCRIPT = ROOT / "scripts" / "sapi_tts.ps1"
 EDGE_COOLDOWN = 300.0
+SAPI_CACHE_TTL = 300.0
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
-# Perfis de voz (edge-tts). O pitch/rate dão o "tempero" fofo sem exagerar.
+# Perfis de voz (edge-tts). O pitch/rate dão o "tempero" sem exagerar.
 PROFILES: dict[str, dict[str, str]] = {
     "fofa": {
         "label": "Thalita fofa",
@@ -83,6 +86,12 @@ def length_scale_for(rate_delta: int) -> float:
     return round(max(0.7, min(1.4, 1.0 / factor)), 3)
 
 
+def sapi_rate_for(rate_delta: int) -> str:
+    """Ritmo do SAPI em percentual (SSML), limitado para não soar estranho."""
+    value = max(-25, min(25, int(rate_delta or 0)))
+    return f"{value:+d}%"
+
+
 class TTS:
     def __init__(self, settings: Settings) -> None:
         self.cfg = settings.tts
@@ -91,6 +100,8 @@ class TTS:
         self.last_error: str | None = None
         self._edge_down_until = 0.0
         self._warned: dict[str, bool] = {}
+        self._sapi_cache: list[dict[str, str]] | None = None
+        self._sapi_cache_at = 0.0
 
     # ------------------------------------------------------------------ setup
 
@@ -147,27 +158,129 @@ class TTS:
             return "Piper não instalado"
         return "Piper · " + model.stem
 
-    def _engine(self, offline: bool, force_piper: bool = False) -> str | None:
-        if force_piper:
-            return "piper" if self.piper_ready() else None
-        if self.backend == "none":
+    # ------------------------------------------------------------------- SAPI
+
+    def sapi_voices(self, force: bool = False) -> list[dict[str, str]]:
+        if sys.platform != "win32" or not SAPI_SCRIPT.exists():
+            return []
+        now = time.monotonic()
+        if (
+            not force
+            and self._sapi_cache is not None
+            and now - self._sapi_cache_at < SAPI_CACHE_TTL
+        ):
+            return self._sapi_cache
+        voices: list[dict[str, str]] = []
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(SAPI_SCRIPT),
+                    "-ListVoices",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout.strip().splitlines()[-1])
+                if isinstance(data, dict):
+                    data = [data]
+                voices = [
+                    {
+                        "name": str(item.get("name") or ""),
+                        "culture": str(item.get("culture") or ""),
+                        "gender": str(item.get("gender") or ""),
+                    }
+                    for item in data
+                    if isinstance(item, dict)
+                ]
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            log.debug("não consegui listar vozes do Windows: %s", exc)
+            voices = []
+        self._sapi_cache = voices
+        self._sapi_cache_at = now
+        return voices
+
+    def sapi_voice(self) -> str | None:
+        voices = self.sapi_voices()
+        if not voices:
             return None
+        configured = (self.cfg.sapi_voice or "").strip().lower()
+        if configured:
+            for voice in voices:
+                if configured == voice["name"].lower():
+                    return voice["name"]
+            for voice in voices:
+                if configured in voice["name"].lower():
+                    return voice["name"]
+        for voice in voices:
+            if voice["culture"] == "pt-BR" and "maria" in voice["name"].lower():
+                return voice["name"]
+        for voice in voices:
+            if voice["culture"] == "pt-BR":
+                return voice["name"]
+        return None
+
+    def sapi_ready(self) -> bool:
+        return self.sapi_voice() is not None
+
+    def sapi_label(self) -> str:
+        voice = self.sapi_voice()
+        if not voice:
+            return "SAPI indisponível"
+        return "Windows · " + voice
+
+    # ------------------------------------------------------------------ motores
+
+    def _engines(
+        self,
+        offline: bool,
+        force_piper: bool = False,
+        force_sapi: bool = False,
+    ) -> list[str]:
+        if force_piper:
+            return ["piper"] if self.piper_ready() else []
+        if force_sapi:
+            return ["sapi"] if self.sapi_ready() else []
+        if self.backend == "none":
+            return []
         if self.backend == "piper":
-            return "piper" if self.piper_ready() else None
+            return ["piper"] if self.piper_ready() else []
+        if self.backend == "sapi":
+            return ["sapi"] if self.sapi_ready() else []
         if self.backend == "edge":
-            return "edge"
-        # auto
-        if offline:
-            return "piper" if self.piper_ready() else None
-        if time.monotonic() >= self._edge_down_until:
-            return "edge"
-        return "piper" if self.piper_ready() else None
+            return ["edge"]
+
+        engines: list[str] = []
+        if not offline and time.monotonic() >= self._edge_down_until:
+            engines.append("edge")
+        if self.sapi_ready():
+            engines.append("sapi")
+        if self.piper_ready():
+            engines.append("piper")
+        return engines
+
+    def _engine(
+        self,
+        offline: bool,
+        force_piper: bool = False,
+        force_sapi: bool = False,
+    ) -> str | None:
+        engines = self._engines(offline, force_piper=force_piper, force_sapi=force_sapi)
+        return engines[0] if engines else None
 
     def describe(self) -> dict[str, object]:
         model = self.piper_model()
-        voice = self.cfg.voice if self.backend in ("edge", "auto") else (
-            model.stem if model else ""
-        )
+        voice = self.cfg.voice if self.edge_enabled else (model.stem if model else "")
         return {
             "backend": self.backend,
             "voice": voice,
@@ -185,6 +298,10 @@ class TTS:
             "last_engine": self.last_engine,
             "offline_ready": self.piper_ready(),
             "offline_label": self.offline_label(),
+            "sapi_ready": self.sapi_ready(),
+            "sapi_voice": self.sapi_voice(),
+            "sapi_label": self.sapi_label(),
+            "sapi_pitch": self.cfg.sapi_pitch,
         }
 
     def active_profile(self) -> str | None:
@@ -212,29 +329,34 @@ class TTS:
         rate_delta: int = 0,
         offline: bool = False,
         force_piper: bool = False,
+        force_sapi: bool = False,
     ) -> tuple[bytes, str] | None:
         text = text.strip()
         if not text or self.backend == "none":
             return None
 
-        for _attempt in range(2):
-            engine = self._engine(offline, force_piper=force_piper)
-            if engine is None:
-                return None
-
+        for engine in self._engines(
+            offline, force_piper=force_piper, force_sapi=force_sapi
+        ):
             voice = rate = pitch = volume = ""
             length_scale = 1.0
+            sapi_rate = "0%"
+            sapi_pitch = "0%"
             if engine == "edge":
                 voice, rate, pitch, volume = self._params(profile)
                 if rate_delta:
                     rate = shift_rate(rate, rate_delta)
+            elif engine == "sapi":
+                voice = self.sapi_voice() or ""
+                sapi_pitch = self.cfg.sapi_pitch or "0%"
+                sapi_rate = sapi_rate_for(rate_delta)
             else:
                 length_scale = length_scale_for(rate_delta)
 
             model = str(self.piper_model() or "") if engine == "piper" else ""
             key = hashlib.sha1(
                 f"{engine}|{voice}|{rate}|{pitch}|{volume}|{model}|"
-                f"{length_scale:.3f}|{text}".encode()
+                f"{length_scale:.3f}|{sapi_pitch}|{sapi_rate}|{text}".encode()
             ).hexdigest()
             cache = CACHE_DIR / key
             meta = cache.with_suffix(".mime")
@@ -245,23 +367,23 @@ class TTS:
             try:
                 if engine == "edge":
                     result = await self._edge_synth(text, voice, rate, pitch, volume)
+                elif engine == "sapi":
+                    result = await asyncio.to_thread(
+                        self._sapi_synth, text, sapi_rate, sapi_pitch
+                    )
                 else:
                     result = await asyncio.to_thread(self._piper_synth, text, length_scale)
             except Exception as exc:  # noqa: BLE001 - TTS nunca deve derrubar o turno
                 self._note_failure(engine, exc)
                 if engine == "edge":
                     self._edge_down_until = time.monotonic() + EDGE_COOLDOWN
-                    if self.backend == "auto" and self.piper_ready():
-                        continue
-                return None
+                continue
 
             if not result:
                 self._note_failure(engine, "síntese vazia")
                 if engine == "edge":
                     self._edge_down_until = time.monotonic() + EDGE_COOLDOWN
-                    if self.backend == "auto" and self.piper_ready():
-                        continue
-                return None
+                continue
 
             data, mime = result
             try:
@@ -282,7 +404,13 @@ class TTS:
             self._warned[engine] = True
 
     async def preview(self, profile: str | None = None) -> tuple[bytes, str] | None:
-        if profile in ("offline", "piper"):
+        if profile in ("sapi",):
+            return await self.synth(PREVIEW_TEXT, force_sapi=True)
+        if profile in ("offline",):
+            if self.sapi_ready():
+                return await self.synth(PREVIEW_TEXT, force_sapi=True)
+            return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
+        if profile in ("piper",):
             return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
         return await self.synth(PREVIEW_TEXT, profile=profile)
 
@@ -304,6 +432,60 @@ class TTS:
         if not buffer:
             return None
         return bytes(buffer), "audio/mpeg"
+
+    def _sapi_synth(
+        self, text: str, rate: str = "0%", pitch: str = "0%"
+    ) -> tuple[bytes, str] | None:
+        if sys.platform != "win32" or not SAPI_SCRIPT.exists():
+            raise RuntimeError("SAPI disponível apenas no Windows")
+        voice = self.sapi_voice()
+        if not voice:
+            raise RuntimeError("nenhuma voz pt-BR do Windows encontrada")
+        text_path = None
+        out = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".txt", delete=False, encoding="utf-8"
+            ) as handle:
+                handle.write(text)
+                text_path = Path(handle.name)
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+                out = Path(handle.name)
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(SAPI_SCRIPT),
+                    "-TextFile",
+                    str(text_path),
+                    "-OutputFile",
+                    str(out),
+                    "-Voice",
+                    voice,
+                    "-Pitch",
+                    pitch,
+                    "-Rate",
+                    rate,
+                ],
+                capture_output=True,
+                timeout=90,
+                check=False,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if proc.returncode != 0 or not out.exists():
+                raise RuntimeError(proc.stderr.decode("utf-8", "replace")[:300])
+            data = out.read_bytes()
+            if len(data) < 44:
+                raise RuntimeError("SAPI devolveu um áudio vazio")
+            return data, "audio/wav"
+        finally:
+            if text_path is not None:
+                text_path.unlink(missing_ok=True)
+            if out is not None:
+                out.unlink(missing_ok=True)
 
     def _piper_synth(self, text: str, length_scale: float = 1.0) -> tuple[bytes, str] | None:
         binary = self.piper_bin()

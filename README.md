@@ -14,7 +14,7 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 | Instalação | 30–60 min, ~16 GB de download | **2–5 min** || GPU | NVIDIA RTX 20xx+, 8 GB VRAM | **nenhuma** |
 | Processos | 5–6 (5 ambientes Python) | **1** |
 | STT | SenseVoice + torch | Web Speech API (navegador) ou faster-whisper (opcional) |
-| TTS | GPT-SoVITS + torch | edge-tts (grátis) ou Piper (offline) |
+| TTS | GPT-SoVITS + torch | edge-tts (grátis), SAPI (Windows) ou Piper (offline) |
 | Memória | bge-m3 + torch | SQLite FTS5 + fatos extraídos pelo LLM |
 | Cérebro | 3 modelos + 4 papéis | 1 modelo, streaming (nuvem ou Ollama) |
 | Avatar | Live2D | Live2D opcional + avatar canvas embutido |
@@ -42,7 +42,7 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 - **Python 3.11–3.13** (recomendado 3.13). No 3.14+ o chat e a voz funcionam, mas o STT local
   (`faster-whisper`) ainda não tem wheels de onnxruntime/ctranslate2.
 - Navegador moderno (Chrome/Edge recomendados para voz)
-- Conexão com a internet se usar edge-tts e/ou OpenRouter. Com Piper + Ollama tudo roda offline.
+- Conexão com a internet se usar edge-tts e/ou OpenRouter. Com SAPI (Windows) ou Piper + Ollama tudo roda offline.
 
 ## Início rápido (Windows)
 
@@ -96,13 +96,15 @@ cp .env.example .env        # preencha a chave
     "max_tokens": 400
   },
   "tts": {
-    "backend": "auto",                 // auto | edge | piper | none
+    "backend": "auto",                 // auto | edge | sapi | piper | none
     "voice": "pt-BR-ThalitaMultilingualNeural",
-    "rate": "+8%",
-    "pitch": "+25Hz",                  // sobe o tom (voz mais fofa)
+    "rate": "+4%",
+    "pitch": "+8Hz",                   // tom natural; o perfil fofa usa +25Hz
     "volume": "+0%",
     "piper_bin": "",                   // vazio = detecta .venv/Scripts/piper.exe
-    "piper_model": ""                  // vazio = usa data/models/piper/*.onnx
+    "piper_model": "",                 // vazio = usa data/models/piper/*.onnx
+    "sapi_voice": "",                  // vazio = escolhe Maria/pt-BR no Windows
+    "sapi_pitch": "0%"                 // pitch do SAPI (SSML)
   },
   "stt": { "enabled": true, "model": "small", "language": "pt" },
   "vision": {
@@ -164,32 +166,38 @@ OPENROUTER_API_KEY=sk-or-v1-...
 
 ### Voz
 
-- **edge-tts** (padrão): vozes neurais da Microsoft, grátis e sem chave, mas exige internet.
-  A voz padrão é a **Thalita** com tom mais alto (`+8%` de velocidade, `+25Hz` de pitch) —
-  a mais fofa/agradável dos testes.
+- **edge-tts** (padrão online): vozes neurais da Microsoft, grátis e sem chave, mas exige internet.
+  O padrão é a **Thalita natural** (`+4%` de velocidade, `+8Hz` de pitch). O perfil
+  **Thalita fofa** (`+8%`, `+25Hz`) continua disponível para quem prefere um tom mais agudo.
   Vozes pt-BR: `pt-BR-FranciscaNeural`, `pt-BR-ThalitaMultilingualNeural`, `pt-BR-AntonioNeural`.
   Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
-- Perfis prontos (aba **Configurações → Voz**, com botão de prévia): `Thalita fofa`,
-  `Thalita natural`, `Francisca clássica` e `Antônio masculina`. Para trocar, ajuste
-  `tts.voice`, `tts.rate` e `tts.pitch` no `settings.json` e reinicie o servidor.
-- **Piper** (offline): baixe um binário em <https://github.com/rhasspy/piper/releases> e uma voz
-  pt-BR em <https://huggingface.co/rhasspy/piper-voices> (ex.: `pt_BR-faber-medium`), depois
-  aponte `piper_bin` e `piper_model`.
+- Perfis prontos na aba **Configurações → Voz**: toque para ouvir e usar; a escolha é salva
+  automaticamente no `settings.json`, sem reiniciar.
+- **SAPI** (offline no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
+  com acentos corretos e pitch natural. Não baixa modelo.
+- **Piper** (offline opcional): modelo neural leve; no Windows tem um bug conhecido de acentos
+  (veja abaixo). No Linux/macOS é o motor offline principal.
 - **none**: só texto.
 
-#### Voz offline (Piper)
+#### Voz offline (Windows SAPI e Piper)
 
-O padrão `auto` tenta o edge-tts e cai sozinho para o **Piper** quando não há internet (ou após
-uma falha), voltando ao edge depois de ~5 min. O modo local força o Piper direto.
+A cadeia `auto` é: **edge-tts → SAPI (Windows) → Piper → só texto**. Se o edge falhar ou estiver
+offline, a voz do Windows assume; o Piper só entra se o SAPI não existir ou falhar.
 
-- Voz padrão: **Helena** (`pt_BR-helena-medium`, 22 kHz, MIT), baixada pelo instalador para
-  `data/models/piper/`. O Faber oficial pode substituir o `.onnx` + `.onnx.json` se você preferir
-  uma voz masculina.
-- O binário vem do pacote `piper-tts` no `.venv`; caminhos são detectados automaticamente.
-- **Configurações → Voz → ▶ Voz offline (Piper)** testa a voz; o selo `voz offline` aparece no
-  topo quando o áudio veio do Piper.
-- O ritmo da personalidade vira `length_scale` (devagar 1,18 · normal 1,0 · rápido 0,89), e cada
-  variante tem cache próprio.
+**SAPI (Windows):**
+- Voz detectada automaticamente (`Microsoft Maria Desktop`); dá para fixar outra em `tts.sapi_voice`.
+- Acentos e pontuação são resolvidos pelo próprio Windows; nada de phonemizer externo.
+- Pitch via SSML (`tts.sapi_pitch`, padrão `0%`) e ritmo pela personalidade (devagar/rápido).
+- **Configurações → Voz → ▶ Voz offline (Windows)** testa a voz; o selo `voz offline` aparece no topo.
+
+**Piper (experimental no Windows):**
+- Voz padrão: **Helena** (`pt_BR-helena-medium`, 22 kHz, MIT), em `data/models/piper/`.
+- No Windows, o `piper-tts` atual troca letras acentuadas por `?` no phonemizer
+  (`café` → `caf?`), então a pronúncia fica errada. Por isso o SAPI é o padrão offline.
+- No Linux/macOS o mesmo código usa Piper normalmente; a correção via espeak-ng externo está
+  no roadmap.
+- O ritmo da personalidade vira `length_scale` (devagar 1,18 · normal 1,0 · rápido 0,89), com
+  cache separado por variante.
 
 ### Consumo de tokens
 
@@ -210,7 +218,8 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 `POST /api/local/install`, `GET /api/local/job`, `POST /api/local/job/cancel`,
 `POST /api/local/warmup`, `POST /api/local/remove`; `POST /api/embeddings/rebuild`;
 `GET/PUT /api/style`, `POST /api/style/reset`, `POST /api/style/import`, `POST /api/style/preview`;
-`GET /api/vision/status`, `POST /api/vision/provider`, `POST /api/vision/warmup`.
+`GET /api/vision/status`, `POST /api/vision/provider`, `POST /api/vision/warmup`;
+`POST /api/tts/profile`.
 
 ### Reconhecimento de voz
 
@@ -491,7 +500,7 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ style.py    personalidade (tom, tamanho, emojis, voz)
    │                    ├─ vision.py   Moondream local → legenda → chat
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
-   │                    ├─ tts.py      frase → áudio (edge → Piper offline) → cache
+   │                    ├─ tts.py      frase → áudio (edge → SAPI → Piper) → cache
    │                    ├─ memory.py   SQLite + FTS5 + fatos
    │                    ├─ learning.py SQLite + FTS5 de preferências/estilo
    │                    ├─ embeddings.py  vetores ONNX + recall híbrido
@@ -541,7 +550,7 @@ ui/
 config/
   settings.example.json, local-models.json, persona.md
 scripts/
-  setup.ps1, setup-local.ps1, start.ps1, start-background.ps1, stop.ps1
+  setup.ps1, setup-local.ps1, sapi_tts.ps1, start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
 
@@ -554,6 +563,8 @@ tests/
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
 - A Web Speech API depende do navegador/rede; para offline total use faster-whisper.
+- No Windows, o Piper atual troca letras acentuadas por `?` no phonemizer; use o SAPI (padrão)
+  ou aguarde a correção via espeak-ng externo. No Linux/macOS o Piper funciona normalmente.
 - A edição de planilhas no painel cobre até 200 linhas × 30 colunas; acima disso o arquivo abre
   só para leitura. Fórmulas são salvas como valores e macros `.xlsm` não são editáveis.
 - O OCR roda em CPU e é limitado a `files.max_ocr_pages` páginas por PDF (padrão 8).
@@ -567,6 +578,7 @@ tests/
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido
 - [x] Personalidade adaptativa (tom, tamanho, emojis, apelido e ritmo da voz)
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
+- [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
 - [ ] Controle de casa inteligente local (Wi-Fi/Bluetooth)
 - [ ] Visão local em 8 GB com Qwen2.5-VL 3B (opção de qualidade)

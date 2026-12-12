@@ -142,6 +142,10 @@ class VisionProviderIn(BaseModel):
     provider: str = "auto"
 
 
+class TTSProfileIn(BaseModel):
+    profile: str
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     log.info("Miko em http://%s:%s", settings.host, settings.port)
@@ -683,13 +687,29 @@ async def reset_usage() -> dict[str, object]:
 @app.get("/api/tts/preview")
 async def preview_voice(profile: str = Query("current")) -> Response:
     chosen = None if profile in ("", "current", "ativa") else profile
-    if chosen and chosen not in PROFILES and chosen not in ("offline", "piper"):
+    if chosen and chosen not in PROFILES and chosen not in (
+        "offline",
+        "piper",
+        "sapi",
+    ):
         raise HTTPException(status_code=404, detail="Perfil de voz desconhecido.")
     result = await tts.preview(chosen)
     if not result:
         raise HTTPException(status_code=503, detail="TTS desativado ou indisponível no momento.")
     data, mime = result
     return Response(content=data, media_type=mime)
+
+
+@app.post("/api/tts/profile")
+async def set_tts_profile(payload: TTSProfileIn) -> dict[str, object]:
+    profile = PROFILES.get(payload.profile)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Perfil de voz desconhecido.")
+    settings.save_tts(
+        profile["voice"], profile["rate"], profile["pitch"], profile["volume"]
+    )
+    tts._warned.clear()
+    return {"ok": True, **tts.describe()}
 
 
 @app.post("/api/stt")

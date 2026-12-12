@@ -39,11 +39,14 @@ def _offline_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(main.settings.learning, "auto_learn", True)
     # embeddings exigem modelo baixado; os testes ligam quando querem testá-los
     monkeypatch.setattr(main.settings.local, "embeddings", False)
+    monkeypatch.setattr(main.settings.vision, "provider", "auto")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     # personalidade isolada, sem ler data/style.json do usuário
     monkeypatch.setattr(main, "style", Style(main.settings, tmp_path / "style.json"))
-    # nada de rede/Ollama real durante os testes
+    # nada de rede/Ollama/SAPI real durante os testes
     monkeypatch.setattr(main.brain, "ollama_health", _no_ollama)
     monkeypatch.setattr(main.vision, "local_status", _no_vision)
+    monkeypatch.setattr(main.tts, "sapi_ready", lambda: False)
+    monkeypatch.setattr(main.tts, "sapi_voices", lambda force=False: [])
     main.brain.reset_cooldowns()
     main.brain.last_used = None

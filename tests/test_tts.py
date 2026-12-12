@@ -3,10 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app import main
 from app import tts as tts_service
 from app.config import Settings
-from app.tts import TTS, length_scale_for, shift_rate
+from app.tts import TTS, length_scale_for, sapi_rate_for, shift_rate
 
 
 def _settings(**tts_overrides):
@@ -28,8 +30,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(tts_service, "PIPER_DIR", piper_dir)
     monkeypatch.setattr(tts_service, "PIPER_VOICE_DIR", voice_dir)
     monkeypatch.setattr(tts_service, "CACHE_DIR", tmp_path / "cache")
-    # evita achar o piper real do .venv durante os testes
+    # evita achar o piper/SAPI reais durante os testes
     monkeypatch.setattr(tts_service, "ROOT", tmp_path)
+    monkeypatch.setattr(tts_service.TTS, "sapi_ready", lambda self: False)
+    monkeypatch.setattr(tts_service.TTS, "sapi_voices", lambda self, force=False: [])
     return piper_dir, voice_dir
 
 
@@ -39,6 +43,14 @@ def test_length_scale_mapping():
     assert length_scale_for(12) == pytest.approx(0.893, abs=0.001)
     assert length_scale_for(-90) == 1.4
     assert length_scale_for(90) == 0.7
+
+
+def test_sapi_rate_mapping():
+    assert sapi_rate_for(0) == "+0%"
+    assert sapi_rate_for(-15) == "-15%"
+    assert sapi_rate_for(12) == "+12%"
+    assert sapi_rate_for(80) == "+25%"
+    assert sapi_rate_for(-80) == "-25%"
 
 
 def test_shift_rate_still_works():
@@ -72,6 +84,42 @@ def test_engine_prefers_edge_online_and_piper_offline(env, monkeypatch):
     assert tts._engine(offline=True) == "piper"
     tts._edge_down_until = 10**12
     assert tts._engine(offline=False) == "piper"
+
+
+def test_engine_order_uses_sapi_before_piper(env, monkeypatch):
+    tts = TTS(_settings())
+    monkeypatch.setattr(tts, "sapi_ready", lambda: True)
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    assert tts._engines(offline=True) == ["sapi", "piper"]
+    tts._edge_down_until = 10**12
+    assert tts._engine(offline=False) == "sapi"
+
+
+def test_sapi_voice_preference(env, monkeypatch):
+    tts = TTS(_settings())
+    voices = [
+        {"name": "Microsoft Zira Desktop", "culture": "en-US", "gender": "Female"},
+        {"name": "Microsoft Maria Desktop", "culture": "pt-BR", "gender": "Female"},
+    ]
+    monkeypatch.setattr(tts, "sapi_voices", lambda force=False: voices)
+    assert tts.sapi_voice() == "Microsoft Maria Desktop"
+    tts.cfg.sapi_voice = "zira"
+    assert tts.sapi_voice() == "Microsoft Zira Desktop"
+
+
+def test_tts_profile_api(monkeypatch):
+    called = {}
+    monkeypatch.setattr(
+        main.settings, "save_tts", lambda *args: called.update(args=args)
+    )
+    monkeypatch.setattr(main.tts, "describe", lambda: {"profile": "thalita"})
+    with TestClient(main.app) as client:
+        response = client.post("/api/tts/profile", json={"profile": "thalita"})
+        assert response.status_code == 200
+        assert response.json()["profile"] == "thalita"
+        missing = client.post("/api/tts/profile", json={"profile": "inexistente"})
+        assert missing.status_code == 404
+    assert called["args"][1:] == ("+4%", "+8Hz", "+0%")
 
 
 def test_backend_piper_without_files(env):

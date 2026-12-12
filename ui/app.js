@@ -425,7 +425,7 @@
     const cfg = (config && config.tts) || {};
     const profiles = cfg.profiles || [];
     el.voiceSamples.innerHTML = "";
-    if (!profiles.length && !cfg.offline_ready) {
+    if (!profiles.length && !cfg.sapi_ready && !cfg.offline_ready) {
       const none = document.createElement("span");
       none.className = "hint";
       none.textContent = !cfg.enabled
@@ -438,16 +438,46 @@
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = "▶ " + profile.label;
-      button.addEventListener("click", () => previewVoice(profile.id, button));
+      if (cfg.profile === profile.id) button.classList.add("active");
+      button.title = "Ouvir e usar esta voz";
+      button.addEventListener("click", () => {
+        previewVoice(profile.id, button);
+        selectVoiceProfile(profile.id);
+      });
       el.voiceSamples.appendChild(button);
     }
+    if (cfg.sapi_ready) {
+      const sapi = document.createElement("button");
+      sapi.type = "button";
+      sapi.textContent = "▶ Voz offline (Windows)";
+      sapi.title = cfg.sapi_label || "SAPI";
+      sapi.addEventListener("click", () => previewVoice("sapi", sapi));
+      el.voiceSamples.appendChild(sapi);
+    }
     if (cfg.offline_ready) {
-      const offline = document.createElement("button");
-      offline.type = "button";
-      offline.textContent = "▶ Voz offline (Piper)";
-      offline.title = cfg.offline_label || "Piper";
-      offline.addEventListener("click", () => previewVoice("offline", offline));
-      el.voiceSamples.appendChild(offline);
+      const piper = document.createElement("button");
+      piper.type = "button";
+      piper.textContent = "▶ Piper (experimental)";
+      piper.title = cfg.offline_label || "Piper";
+      piper.addEventListener("click", () => previewVoice("piper", piper));
+      el.voiceSamples.appendChild(piper);
+    }
+  }
+
+  async function selectVoiceProfile(profile) {
+    try {
+      const response = await fetch("/api/tts/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      if (config) config.tts = data;
+      renderVoiceSamples();
+      addNotice("Voz ativa: " + (data.profile || profile) + ".");
+    } catch (err) {
+      addNotice("Não consegui trocar a voz: " + err.message, "error");
     }
   }
 
@@ -981,7 +1011,11 @@
     el.infoBrain.textContent = config.llm.provider + " · " + config.llm.model;
     el.infoVoice.textContent = config.tts.enabled
       ? config.tts.backend + " · " + voiceLabel() +
-        (config.tts.offline_ready ? " · offline: Piper" : "")
+        (config.tts.sapi_ready
+          ? " · offline: Windows"
+          : config.tts.offline_ready
+            ? " · offline: Piper"
+            : "")
       : "só texto";
     el.infoEars.textContent = config.stt.server
       ? "faster-whisper local (CPU)"

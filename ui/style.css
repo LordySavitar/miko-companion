@@ -512,6 +512,7 @@ main {
 }
 .voice-samples button:hover { border-color: #7c3aed; }
 .voice-samples button:active { transform: scale(.97); }
+.voice-samples button.active { border-color: var(--accent); color: var(--accent); }
 .voice-samples button.playing { border-color: var(--accent-2); color: var(--accent-2); }
 
 .tag.usage { cursor: help; color: var(--accent); border-color: #4c1d95; }

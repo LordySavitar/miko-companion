@@ -32,11 +32,13 @@ DEFAULTS: dict[str, Any] = {
     "tts": {
         "backend": "auto",
         "voice": "pt-BR-ThalitaMultilingualNeural",
-        "rate": "+8%",
-        "pitch": "+25Hz",
+        "rate": "+4%",
+        "pitch": "+8Hz",
         "volume": "+0%",
         "piper_bin": "",
         "piper_model": "",
+        "sapi_voice": "",
+        "sapi_pitch": "0%",
         "max_sentences": 12,
     },
     "stt": {"enabled": True, "model": "small", "language": "pt", "compute_type": "int8"},
@@ -136,11 +138,13 @@ class LLMConfig:
 class TTSConfig:
     backend: str = "auto"
     voice: str = "pt-BR-ThalitaMultilingualNeural"
-    rate: str = "+8%"
-    pitch: str = "+25Hz"
+    rate: str = "+4%"
+    pitch: str = "+8Hz"
     volume: str = "+0%"
     piper_bin: str = ""
     piper_model: str = ""
+    sapi_voice: str = ""
+    sapi_pitch: str = "0%"
     max_sentences: int = 12
 
 
@@ -322,6 +326,29 @@ class Settings:
             block = {}
         block["provider"] = chosen
         raw["vision"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_tts(
+        self, voice: str, rate: str, pitch: str, volume: str
+    ) -> None:
+        """Persiste um perfil de voz edge no settings.json."""
+        self.tts.voice = voice
+        self.tts.rate = rate
+        self.tts.pitch = pitch
+        self.tts.volume = volume
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("tts")
+        if not isinstance(block, dict):
+            block = {}
+        block.update({"voice": voice, "rate": rate, "pitch": pitch, "volume": volume})
+        raw["tts"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

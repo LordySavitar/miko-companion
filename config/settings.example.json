@@ -14,12 +14,14 @@
   "tts": {
     "backend": "auto",
     "voice": "pt-BR-ThalitaMultilingualNeural",
-    "rate": "+8%",
-    "pitch": "+25Hz",
+    "rate": "+4%",
+    "pitch": "+8Hz",
     "volume": "+0%",
     "piper_bin": "",
     "piper_model": "",
-    "max_sentences": 12
+    "max_sentences": 12,
+    "sapi_voice": "",
+    "sapi_pitch": "0%"
   },
   "stt": {
     "enabled": true,
