@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Simulador local de tomada/luz/fechadura para testar a casa sem hardware.
 
 Exemplos:
