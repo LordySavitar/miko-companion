@@ -31,11 +31,12 @@ $proc = Start-Process -FilePath $python `
     -PassThru
 
 Start-Sleep -Seconds 4
-try {
-    Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$port/api/health" -TimeoutSec 8 | Out-Null
-    Write-Host "Miko no ar em http://127.0.0.1:$port (PID $($proc.Id))" -ForegroundColor Green
-    Write-Host "Logs: data\server.log e data\server.err.log" -ForegroundColor DarkGray
-} catch {
+$listening = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+if (-not $listening) {
     Write-Host "Nao subiu. Veja data\server.err.log" -ForegroundColor Red
     exit 1
 }
+$url = & $python -c "from app.config import Settings; from app.network import NetworkManager; s=Settings.load(); n=NetworkManager(s); print(('https' if n.is_https else 'http')+'://127.0.0.1:'+str(s.port))"
+Write-Host "Miko no ar em $url (PID $($proc.Id))" -ForegroundColor Green
+Write-Host "No celular: use o endereco de Configuracoes > Rede local." -ForegroundColor DarkGray
+Write-Host "Logs: data\server.log e data\server.err.log" -ForegroundColor DarkGray

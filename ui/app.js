@@ -260,8 +260,14 @@
       setDot(true);
       setState("pronta");
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       setDot(false);
+      if (event && event.code === 4401) {
+        if (window.mikoNetwork) {
+          window.mikoNetwork.getStatus().then((auth) => window.mikoNetwork.showPairing(auth));
+        }
+        return;
+      }
       setState("reconectando…");
       if (realtime) stopRealtime(true);
       const wait = Math.min(8000, 400 * Math.pow(2, retry++));
@@ -538,6 +544,15 @@
       return;
     }
     if (state.listening) return;
+    if (!window.isSecureContext) {
+      addNotice(
+        "Voz ao vivo precisa de HTTPS. Abrindo o gravador do aparelho; " +
+          "para push-to-talk, ative a rede com scripts/network-setup.ps1.",
+        "notice"
+      );
+      pickAudio();
+      return;
+    }
     player.ensure();
     player.stop();
     state.listening = true;
@@ -679,6 +694,18 @@
     }
   }
 
+  function pickAudio() {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "audio/*";
+    input.setAttribute("capture", "microphone");
+    input.addEventListener("change", () => {
+      const file = input.files && input.files[0];
+      if (file) transcribeBlob(file);
+    });
+    input.click();
+  }
+
   // ------------------------------------------------------- modo mãos-livres
 
   let handsFree = null;
@@ -805,6 +832,40 @@
     return null;
   }
 
+  function pickPhoto() {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.setAttribute("capture", "environment");
+    input.addEventListener("change", () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      if (file.size > 2.5 * 1024 * 1024) {
+        addNotice("Foto grande demais (máx. ~2,5 MB).", "error");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const data = String(reader.result || "");
+        if (!data) return;
+        if (state.busy) send({ type: "stop" });
+        player.ensure();
+        player.stop();
+        addMessage("user", "📷 foto");
+        state.busy = true;
+        if (avatar) avatar.setMood("thinking");
+        setState("olhando…");
+        if (!send({ type: "look", image: data, text: el.input.value.trim(), proactive: false })) {
+          state.busy = false;
+          setState("pronta");
+          addNotice("Sem conexão com o servidor.", "error");
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+    input.click();
+  }
+
   async function enableCamera({ quiet = false } = {}) {
     if (!visionReady()) {
       if (!quiet) addNotice("Visão desativada nas configurações (settings.json).", "error");
@@ -890,12 +951,22 @@
       disableCamera({ announce: true });
       return;
     }
+    if (!window.isSecureContext) {
+      addNotice("Câmera ao vivo precisa de HTTPS; escolha uma foto.", "notice");
+      pickPhoto();
+      return;
+    }
     await enableCamera();
   }
 
   async function onRealtimeChange() {
     if (!el.realtimeToggle.checked) {
       stopRealtime(false);
+      return;
+    }
+    if (!window.isSecureContext) {
+      el.realtimeToggle.checked = false;
+      addNotice("O assistente em tempo real precisa de HTTPS.", "error");
       return;
     }
     const ok = await enableCamera();
@@ -907,6 +978,11 @@
   }
 
   async function manualLook() {
+    if (!window.isSecureContext) {
+      addNotice("Câmera ao vivo precisa de HTTPS; escolha uma foto.", "notice");
+      pickPhoto();
+      return;
+    }
     if (!camera || !camera.active) {
       const ok = await enableCamera();
       if (!ok) return;
@@ -1062,6 +1138,14 @@
 
   async function refreshConfig() {
     const response = await fetch("/api/config");
+    if (response.status === 401) {
+      if (window.mikoNetwork) {
+        const auth = await window.mikoNetwork.getStatus();
+        window.mikoNetwork.showPairing(auth);
+      }
+      throw new Error("pareamento necessário");
+    }
+    if (!response.ok) throw new Error("HTTP " + response.status);
     config = await response.json();
     el.brainTag.textContent = config.llm.model;
     el.voiceTag.textContent = "voz: " + voiceLabel();
@@ -1436,6 +1520,7 @@
       fillSettings();
       refreshLocalStatus();
       refreshVisionStatus();
+      if (window.mikoNetwork) window.mikoNetwork.refreshPanel();
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
@@ -1475,15 +1560,35 @@
 
   // -------------------------------------------------------------------- boot
 
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
   async function boot() {
     bindEvents();
     startLevelLoop();
+    if (window.mikoNetwork) {
+      const auth = await window.mikoNetwork.getStatus();
+      if (auth && auth.required && !auth.paired) {
+        window.mikoNetwork.showPairing(auth);
+        return;
+      }
+    }
     try {
       await refreshConfig();
     } catch (err) {
       addNotice("Não consegui falar com o servidor. Ele está rodando?", "error");
       return;
     }
+    if (!window.isSecureContext) {
+      addNotice(
+        "Este aparelho está em HTTP: voz e câmera ao vivo precisam de HTTPS. " +
+          "Texto, TTS e casa continuam funcionando; use os botões de áudio/foto.",
+        "notice"
+      );
+    }
+    registerServiceWorker();
     connect();
     await initAvatar();
     refreshLocalStatus();

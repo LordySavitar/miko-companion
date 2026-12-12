@@ -1,0 +1,3 @@
+# Acesso pela rede local (opcional): QR code de pareamento.
+# O HTTPS usa o mkcert, instalado pelo scripts/network-setup.ps1.
+segno>=1.6

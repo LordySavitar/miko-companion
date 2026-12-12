@@ -2,8 +2,13 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0712">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Miko">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/miko-192.png">
 <title>Miko</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%23c084fc'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Ccircle cx='24' cy='28' r='4' fill='%23111'/%3E%3Ccircle cx='40' cy='28' r='4' fill='%23111'/%3E%3Cpath d='M24 40q8 7 16 0' stroke='%23111' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
@@ -61,6 +66,28 @@
   </main>
 </div>
 
+<div id="pairOverlay" class="pair-overlay" hidden>
+  <div class="pair-card">
+    <h2>Parear este aparelho</h2>
+    <p class="hint" id="pairHint">
+      No PC, abra Configurações → Rede local e gere um código de 6 dígitos.
+    </p>
+    <label>Código
+      <input id="pairCode" inputmode="numeric" autocomplete="one-time-code"
+             maxlength="6" placeholder="000000">
+    </label>
+    <label>Nome deste aparelho
+      <input id="pairName" maxlength="40" placeholder="Celular, tablet, notebook…">
+    </label>
+    <button type="button" class="primary" id="pairButton">Parear</button>
+    <p class="hint pair-error" id="pairError"></p>
+    <p class="hint">
+      Este aparelho só acessa a Miko enquanto estiver pareado. Você pode revogar
+      o acesso no PC a qualquer momento.
+    </p>
+  </div>
+</div>
+
 <dialog id="settingsDialog" class="settings">
   <form method="dialog" class="settings-head">
     <h2>Configurações</h2>
@@ -86,6 +113,48 @@
       <p class="hint">Toque para ouvir e usar. A voz ativa fica salva em
         <code>settings.json</code>.</p>
       <div class="voice-samples" id="voiceSamples"></div>
+    </div>
+
+    <div class="settings-block">
+      <h3>Rede local</h3>
+      <dl class="info">
+        <div><dt>Status</dt><dd id="infoNetwork">—</dd></div>
+        <div><dt>HTTPS</dt><dd id="infoNetworkHttps">—</dd></div>
+      </dl>
+      <div id="networkUrls" class="network-urls"></div>
+      <label class="switch-row">
+        <input type="checkbox" id="networkToggle">
+        <span>Acessar pela rede local</span>
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" id="networkHttpsToggle">
+        <span>Usar HTTPS (necessário para voz e câmera no celular)</span>
+      </label>
+      <label>Nome local (opcional)
+        <input id="networkHostname" type="text" maxlength="60" placeholder="miko.local">
+      </label>
+      <div class="settings-actions">
+        <button type="button" id="btnNetworkSave">Salvar</button>
+        <button type="button" id="btnNetworkRefresh">Atualizar</button>
+        <button type="button" class="primary" id="btnNetworkPair">Parear aparelho</button>
+      </div>
+      <p class="hint" id="networkNote">
+        As configurações de rede e o pareamento só podem ser alterados neste PC.
+      </p>
+      <div id="networkPairBox" class="network-pair" hidden>
+        <div id="networkQr" class="network-qr"></div>
+        <div class="network-code">
+          <span>Digite no celular:</span>
+          <strong id="networkCode">------</strong>
+          <span class="hint" id="networkExpiry"></span>
+        </div>
+      </div>
+      <ul id="networkDevices" class="network-devices"></ul>
+      <p class="hint">
+        Para voz e câmera ao vivo, rode <code>scripts/network-setup.ps1</code> uma vez,
+        instale o certificado no celular e abra o endereço HTTPS. Nunca exponha esta porta
+        no roteador.
+      </p>
     </div>
 
     <div class="settings-block">
@@ -426,6 +495,7 @@
 </dialog>
 
 <script src="/static/home.js"></script>
+<script src="/static/network.js"></script>
 <script src="/static/avatar.js"></script>
 <script src="/static/live2d.js"></script>
 <script src="/static/camera.js"></script>

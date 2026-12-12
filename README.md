@@ -37,6 +37,8 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
   com a memória e com as ferramentas de arquivo. Para conversas ricas offline, use Ollama.
 - **Casa inteligente local (MVP)**: controla luzes, tomadas e fechaduras Wi-Fi por voz ou pelo
   painel 🏠, com confirmação para ações críticas, auditoria e um simulador para testar sem aparelho.
+- **Acesso pelo celular/tablet**: HTTPS local com mkcert, pareamento por código/QR e PWA. Texto,
+  voz, câmera e casa funcionam na mesma Wi-Fi; cada aparelho pareado pode ser revogado no PC.
 
 ## Requisitos
 
@@ -46,6 +48,8 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 - Navegador moderno (Chrome/Edge recomendados para voz)
 - Conexão com a internet se usar edge-tts e/ou OpenRouter. Com Piper + Ollama tudo roda offline
   (no Windows, o SAPI fica como reserva).
+- Para usar no celular com voz/câmera: **mkcert** e o certificado local instalado uma vez no
+  aparelho (o script `scripts/network-setup.ps1` guia tudo).
 
 ## Início rápido (Windows)
 
@@ -149,6 +153,19 @@ cp .env.example .env        # preencha a chave
     "timeout": 3.0,                    // timeout de rede por aparelho
     "fake_device_url": "http://127.0.0.1:8791"
   },
+  "network": {
+    "enabled": false,                  // true = aceita celular/tablet na rede local
+    "host": "0.0.0.0",                 // bind quando enabled
+    "https": false,                    // o network-setup.ps1 ativa com certificado
+    "certfile": "data/certs/miko.pem",
+    "keyfile": "data/certs/miko-key.pem",
+    "hostname": "miko.local",          // opcional; o IP sempre funciona
+    "allowed_hosts": [],               // nomes extras, se usar DNS local
+    "session_days": 30,                // validade do cookie de um aparelho pareado
+    "pairing_ttl": 300,                // validade do código de 6 dígitos
+    "pairing_attempts": 5,
+    "pairing_window": 300
+  },
   "offline": {
     "fallback": true,                  // se a LLM falhar, responde localmente
     "force_local": false,              // modo local sempre ligado
@@ -236,7 +253,10 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 `POST /api/tts/profile`; `GET /api/home`, `GET/POST /api/home/devices`,
 `POST /api/home/devices/{id}/action`, `POST /api/home/confirm`, `GET/POST /api/home/scenes`,
 `POST /api/home/scenes/{id}/run`, `GET /api/home/audit`, `POST /api/home/discover`,
-`POST /api/home/simulator`.
+`POST /api/home/simulator`; `GET /api/auth/status`, `POST /api/auth/pair`,
+`POST /api/auth/logout`, `GET /api/network`, `POST /api/network/pairing`,
+`GET /api/network/qr`, `DELETE /api/network/devices/{id}`, `POST /api/network/revoke-all`,
+`POST /api/network/config`, `GET /api/ping`.
 
 ### Reconhecimento de voz
 
@@ -457,6 +477,61 @@ Rotas: `GET /api/home`, `GET/POST /api/home/devices`, `DELETE /api/home/devices/
 
 A descoberta automática (mDNS/SSDP/Kasa) ainda é um stub nesta versão: cadastre o IP manualmente.
 
+### Rede local e celular (HTTPS + pareamento)
+
+Por padrão a Miko escuta **só em `127.0.0.1`**. Para usar no celular/tablet na mesma Wi-Fi:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\network-setup.ps1
+```
+
+O script:
+
+1. detecta o IP da LAN;
+2. verifica/instala o **mkcert**;
+3. gera o certificado para o IP, `miko.local`, `localhost` e `127.0.0.1`;
+4. copia o `rootCA.pem` para `data\certs\`;
+5. ativa `network.enabled` e `network.https` no `settings.json`;
+6. libera a porta 8780 no firewall **somente no perfil Private**;
+7. mostra o endereço e as instruções de instalação no Android/iPhone.
+
+Depois:
+
+1. instale `data\certs\rootCA.pem` no celular (uma vez). Sem cabo, rode
+   `scripts\serve-ca.ps1` e abra `http://<ip-do-pc>:8781` no celular;
+2. reinicie o servidor (`scripts\stop.ps1` e `scripts\start-background.ps1`);
+3. abra `https://<ip-do-pc>:8780` (ou escaneie o QR em **Configurações → Rede local**);
+4. toque em **Parear aparelho** no PC e digite o código de 6 dígitos no celular.
+
+**Por que HTTPS?** O navegador só libera microfone e câmera em “contexto seguro”.
+Em HTTP na LAN, texto, TTS e o painel 🏠 funcionam, mas voz/câmera ao vivo ficam bloqueados;
+a Miko mostra um aviso e oferece enviar áudio/foto pelo gravador/câmera do sistema.
+
+**Segurança**
+
+- Cada aparelho pareado tem um cookie `HttpOnly`, `Secure`, `SameSite=Strict`; a lista fica em
+  `data\network.json` e pode ser revogada no PC.
+- Código de 6 dígitos com validade de 5 min e limite de 5 tentativas por 5 min.
+- Validação de `Host`/`Origin` e bloqueio de requisições entre sites.
+- `localhost` continua sem login; alterações de rede e revogação só pelo PC.
+- **Nunca** faça port-forward da 8780 no roteador. Para acesso fora de casa, use Tailscale/WireGuard.
+
+**PWA:** com HTTPS, a interface pode ser instalada na tela de início (Android/iPhone). O service
+worker guarda só o shell (HTML/CSS/JS); API, áudio e WebSocket nunca entram no cache.
+
+**Solução de problemas**
+
+- Celular não abre: confira o IP, o firewall (perfil Private) e se o servidor está em `0.0.0.0`.
+- Aviso de certificado: instale o `rootCA.pem` e confirme a confiança no Android/iPhone.
+- Voz/câmera não aparecem: confira se está em `https://`, não `http://`.
+- IP mudou: rode `scripts\network-setup.ps1` de novo ou use reserva DHCP.
+- Para desligar: `scripts\network-off.ps1` e reinicie o servidor.
+
+Rotas novas: `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/logout`,
+`GET /api/network`, `POST /api/network/pairing`, `GET /api/network/qr`,
+`DELETE /api/network/devices/{id}`, `POST /api/network/revoke-all`, `POST /api/network/config`,
+`GET /api/ping`.
+
 ### Base local (~5 GB)
 
 Para conversar **sem internet**, a Miko usa modelos pequenos rodando na sua máquina. Tudo é
@@ -595,6 +670,7 @@ app/
   local_models.py  status, instalador e remoção da base local
   files.py     leitura/escrita sandbox de texto, CSV, XLSX, PDF, DOCX e áudio
   local_mode.py  intenções locais e respostas sem LLM
+  network.py   acesso LAN, HTTPS, pareamento, cookies e Host/Origin
   home/        casa inteligente local
     registry.py  SQLite: aparelhos, apelidos, cenas e auditoria
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
@@ -607,11 +683,13 @@ app/
   audio.py     limpeza de texto e divisão em frases
 ui/
   index.html, app.js, avatar.js, camera.js, handsfree.js, library.js,
-  home.js, style.js, style.css, live2d.js
+  home.js, network.js, style.js, style.css, live2d.js,
+  manifest.webmanifest, sw.js, icons/
 config/
   settings.example.json, local-models.json, persona.md
 scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py,
+  network-setup.ps1, network-off.ps1, serve-ca.ps1,
   start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
@@ -623,6 +701,10 @@ tests/
   português limitado — por isso ele só descreve e o chat responde. OCR de imagem não é o foco.
 - Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico) e simulador. Kasa/Tapo, MQTT,
   descoberta automática e Bluetooth LE ficam para as próximas fases.
+- Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
+  texto/TTS/casa funcionam, mas o app oferece apenas envio de áudio/foto pelo sistema.
+- O certificado inclui o IP atual; se o IP mudar, rode `scripts\network-setup.ps1` de novo ou
+  configure reserva DHCP. `miko.local` depende de mDNS e pode não resolver em todos os Windows.
 - Sem Discord/Telegram, sem agentes/MCP (roadmap abaixo).
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
@@ -646,7 +728,8 @@ tests/
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
-- [x] Casa inteligente local — MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
+- [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
+- [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [ ] Casa: Kasa/Tapo, MQTT e descoberta automática (mDNS/SSDP)
 - [ ] Casa: Bluetooth LE (bleak/GATT) com allowlist e perfis por UUID
 - [ ] Casa: cenas avançadas, sensores e automações

@@ -11,7 +11,16 @@ import re
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -27,6 +36,7 @@ from .home import HomeService
 from .learning import Learning
 from .llm import LLM, LLMError, estimate_usage
 from .memory import Memory
+from .network import COOKIE_NAME, NetworkManager
 from .prompt import build_messages
 from .style import ENUMS, Style
 from .tts import PROFILES, TTS
@@ -46,6 +56,7 @@ style = Style(settings)
 vision = Vision(settings)
 tts = TTS(settings)
 home = HomeService(settings)
+network = NetworkManager(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
 CONNECTIONS: set[object] = set()
 
@@ -185,9 +196,31 @@ class HomeSceneIn(BaseModel):
     aliases: list[str] | None = None
 
 
+class NetworkConfigIn(BaseModel):
+    enabled: bool
+    https: bool = False
+    hostname: str = "miko.local"
+    allowed_hosts: list[str] | None = None
+
+
+class PairIn(BaseModel):
+    code: str = ""
+    token: str = ""
+    name: str = ""
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    log.info("Miko em http://%s:%s", settings.host, settings.port)
+    scheme = getattr(_app.state, "scheme", "https" if network.is_https else "http")
+    bind_host = getattr(_app.state, "bind_host", settings.bind_host)
+    log.info("Miko em %s://%s:%s", scheme, bind_host, settings.port)
+    if settings.network.enabled:
+        log.info("rede local: %s", ", ".join(network.urls()) or "sem IP detectado")
+        if not network.is_https:
+            log.warning(
+                "rede local em HTTP: voz/câmera ao vivo não funcionam no celular. "
+                "Rode scripts/network-setup.ps1 para ativar HTTPS."
+            )
     log.info("cérebro: %s / %s", llm.provider, llm.cfg.model)
     log.info("voz: %s (%s)", tts.backend, tts.cfg.voice)
     if llm.provider != "ollama" and not llm.cfg.api_key:
@@ -207,9 +240,145 @@ async def revalidate_static_assets(request, call_next):
     return response
 
 
+@app.middleware("http")
+async def network_guard(request, call_next):
+    """Protege a API e o WebSocket quando a rede local está ativa."""
+    problem = network.check_http(request)
+    if problem is not None:
+        status, detail = problem
+        return JSONResponse({"detail": detail}, status_code=status)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(UI_DIR / "index.html")
+
+
+@app.get("/manifest.webmanifest")
+async def manifest() -> FileResponse:
+    return FileResponse(
+        UI_DIR / "manifest.webmanifest", media_type="application/manifest+json"
+    )
+
+
+@app.get("/sw.js")
+async def service_worker() -> FileResponse:
+    return FileResponse(UI_DIR / "sw.js", media_type="application/javascript")
+
+
+@app.get("/api/ping")
+async def ping() -> dict[str, bool]:
+    return {"ok": True}
+
+
+@app.get("/api/auth/status")
+async def auth_status(request: Request) -> dict[str, object]:
+    return network.status(request)
+
+
+@app.post("/api/auth/pair")
+async def auth_pair(payload: PairIn, request: Request) -> Response:
+    result, error, status = network.pair(
+        code=payload.code,
+        token=payload.token,
+        name=payload.name,
+        client_host=request.client.host if request.client else "",
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    if result is None:
+        return JSONResponse(error, status_code=status)
+    response = JSONResponse(
+        {
+            "ok": True,
+            "device": result["device"],
+            "status": {**network.status(request), "paired": True},
+        }
+    )
+    network.set_cookie(response, result["cookie"], result["max_age"])
+    return response
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request) -> Response:
+    network.revoke_from_cookie(request.cookies.get(COOKIE_NAME))
+    response = JSONResponse({"ok": True})
+    network.clear_cookie(response)
+    return response
+
+
+@app.get("/api/network")
+async def get_network(request: Request) -> dict[str, object]:
+    local = network.client_is_local(request.client.host if request.client else "")
+    return network.info(request, include_pairing=local)
+
+
+@app.post("/api/network/pairing")
+async def start_network_pairing(request: Request) -> dict[str, object]:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(status_code=403, detail="Gere o código no próprio PC.")
+    if not settings.network.enabled:
+        raise HTTPException(
+            status_code=400, detail="Ative a rede local e reinicie o servidor primeiro."
+        )
+    return {"ok": True, **network.start_pairing()}
+
+
+@app.get("/api/network/qr")
+async def network_qr(request: Request) -> Response:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(status_code=403, detail="QR disponível apenas no PC.")
+    try:
+        svg = network.qr_svg()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(content=svg, media_type="image/svg+xml")
+
+
+@app.delete("/api/network/devices/{device_id}")
+async def revoke_network_device(device_id: str, request: Request) -> dict[str, object]:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(status_code=403, detail="Revogue os aparelhos no próprio PC.")
+    if not network.revoke(device_id):
+        raise HTTPException(status_code=404, detail="Aparelho não encontrado.")
+    return {"ok": True, "devices": network.devices()}
+
+
+@app.post("/api/network/revoke-all")
+async def revoke_all_network_devices(request: Request) -> dict[str, object]:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(status_code=403, detail="Revogue os aparelhos no próprio PC.")
+    network.revoke_all()
+    return {"ok": True, "devices": []}
+
+
+@app.post("/api/network/config")
+async def set_network_config(payload: NetworkConfigIn, request: Request) -> dict[str, object]:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(status_code=403, detail="Altere a rede no próprio PC.")
+    if payload.https and not network.certs_ready:
+        raise HTTPException(
+            status_code=400,
+            detail="Certificado ausente. Rode scripts/network-setup.ps1 primeiro.",
+        )
+    settings.save_network(
+        enabled=payload.enabled,
+        https=payload.https,
+        certfile=settings.network.certfile,
+        keyfile=settings.network.keyfile,
+        hostname=payload.hostname.strip() or "miko.local",
+        allowed_hosts=payload.allowed_hosts,
+    )
+    return {
+        "ok": True,
+        "restart_required": True,
+        "network": network.describe(),
+        "message": "Reinicie o servidor para aplicar o novo endereço.",
+    }
 
 
 @app.get("/api/health")
@@ -265,6 +434,7 @@ async def get_config() -> dict[str, object]:
         },
         "learning": {"enabled": settings.learning.enabled, **learning.stats()},
         "home": home.describe(),
+        "network": network.describe(),
         "offline": {
             "force_local": settings.offline.force_local,
             "fallback": settings.offline.fallback,
@@ -1485,6 +1655,10 @@ def _parse_facts(raw: str) -> list[str]:
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> None:
+    if not network.check_ws(ws):
+        await ws.accept()
+        await ws.close(code=4401)
+        return
     await ws.accept()
     session = re.sub(r"[^\w-]", "", session)[:64] or "default"
     conn = Connection(ws, session)
@@ -1548,7 +1722,36 @@ app.mount("/static", StaticFiles(directory=UI_DIR), name="static")
 
 
 def main() -> None:
-    uvicorn.run("app.main:app", host=settings.host, port=settings.port, log_level="info")
+    bind_host = settings.bind_host
+    ssl_kwargs: dict[str, str] = {}
+    if settings.network.enabled:
+        if settings.network.https:
+            if network.certs_ready:
+                ssl_kwargs = {
+                    "ssl_certfile": str(network.certfile),
+                    "ssl_keyfile": str(network.keyfile),
+                }
+            else:
+                log.warning(
+                    "HTTPS pedido, mas o certificado não existe em %s. "
+                    "Subindo apenas em localhost; rode scripts/network-setup.ps1.",
+                    network.certfile,
+                )
+                bind_host = "127.0.0.1"
+        else:
+            log.warning(
+                "Rede local em HTTP: voz e câmera ao vivo não funcionam no celular. "
+                "Ative HTTPS com scripts/network-setup.ps1."
+            )
+    app.state.bind_host = bind_host
+    app.state.scheme = "https" if ssl_kwargs else "http"
+    uvicorn.run(
+        "app.main:app",
+        host=bind_host,
+        port=settings.port,
+        log_level="info",
+        **ssl_kwargs,
+    )
 
 
 if __name__ == "__main__":

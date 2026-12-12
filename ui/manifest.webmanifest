@@ -1,0 +1,26 @@
+{
+  "name": "Miko",
+  "short_name": "Miko",
+  "description": "Companheira de IA local: conversa, voz, memória e casa inteligente.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0b0712",
+  "theme_color": "#0b0712",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/static/icons/miko-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/miko-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -70,6 +70,19 @@
     "timeout": 3.0,
     "fake_device_url": "http://127.0.0.1:8791"
   },
+  "network": {
+    "enabled": false,
+    "host": "0.0.0.0",
+    "https": false,
+    "certfile": "data/certs/miko.pem",
+    "keyfile": "data/certs/miko-key.pem",
+    "hostname": "miko.local",
+    "allowed_hosts": [],
+    "session_days": 30,
+    "pairing_ttl": 300,
+    "pairing_attempts": 5,
+    "pairing_window": 300
+  },
   "offline": {
     "fallback": true,
     "force_local": false,

@@ -13,5 +13,7 @@ if (-not (Test-Path settings.json)) {
     Copy-Item config\settings.example.json settings.json
 }
 
-Write-Host "Miko iniciando em http://127.0.0.1:8780" -ForegroundColor Magenta
+$url = & $python -c "from app.config import Settings; from app.network import NetworkManager; s=Settings.load(); n=NetworkManager(s); print(('https' if n.is_https else 'http')+'://127.0.0.1:'+str(s.port))"
+Write-Host "Miko iniciando em $url" -ForegroundColor Magenta
+Write-Host "No celular: use o endereco de Configuracoes > Rede local." -ForegroundColor DarkGray
 & $python -m app

@@ -77,6 +77,19 @@ DEFAULTS: dict[str, Any] = {
         "timeout": 3.0,
         "fake_device_url": "http://127.0.0.1:8791",
     },
+    "network": {
+        "enabled": False,
+        "host": "0.0.0.0",
+        "https": False,
+        "certfile": "data/certs/miko.pem",
+        "keyfile": "data/certs/miko-key.pem",
+        "hostname": "miko.local",
+        "allowed_hosts": [],
+        "session_days": 30,
+        "pairing_ttl": 300,
+        "pairing_attempts": 5,
+        "pairing_window": 300,
+    },
     "offline": {
         "fallback": True,
         "force_local": False,
@@ -213,6 +226,21 @@ class HomeConfig:
 
 
 @dataclass
+class NetworkConfig:
+    enabled: bool = False
+    host: str = "0.0.0.0"
+    https: bool = False
+    certfile: str = "data/certs/miko.pem"
+    keyfile: str = "data/certs/miko-key.pem"
+    hostname: str = "miko.local"
+    allowed_hosts: list[str] = field(default_factory=list)
+    session_days: int = 30
+    pairing_ttl: int = 300
+    pairing_attempts: int = 5
+    pairing_window: int = 300
+
+
+@dataclass
 class OfflineConfig:
     fallback: bool = True
     force_local: bool = False
@@ -259,6 +287,7 @@ class Settings:
     files: FilesConfig = field(default_factory=FilesConfig)
     learning: LearningConfig = field(default_factory=LearningConfig)
     home: HomeConfig = field(default_factory=HomeConfig)
+    network: NetworkConfig = field(default_factory=NetworkConfig)
     offline: OfflineConfig = field(default_factory=OfflineConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -303,6 +332,7 @@ class Settings:
             files=_pick(FilesConfig, merged["files"]),
             learning=_pick(LearningConfig, merged["learning"]),
             home=_pick(HomeConfig, merged["home"]),
+            network=_pick(NetworkConfig, merged["network"]),
             offline=_pick(OfflineConfig, merged["offline"]),
             local=_pick(LocalConfig, merged["local"]),
             memory=_pick(MemoryConfig, merged["memory"]),
@@ -371,6 +401,53 @@ class Settings:
             block = {}
         block.update({"voice": voice, "rate": rate, "pitch": pitch, "volume": volume})
         raw["tts"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    @property
+    def bind_host(self) -> str:
+        return self.network.host if self.network.enabled else self.host
+
+    def save_network(
+        self,
+        *,
+        enabled: bool,
+        https: bool,
+        certfile: str,
+        keyfile: str,
+        hostname: str,
+        allowed_hosts: list[str] | None = None,
+    ) -> None:
+        """Persiste o bloco de rede sem perder as outras configurações."""
+        self.network.enabled = bool(enabled)
+        self.network.https = bool(https)
+        self.network.certfile = certfile
+        self.network.keyfile = keyfile
+        self.network.hostname = hostname
+        if allowed_hosts is not None:
+            self.network.allowed_hosts = list(allowed_hosts)
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("network")
+        if not isinstance(block, dict):
+            block = {}
+        block.update(
+            {
+                "enabled": self.network.enabled,
+                "host": self.network.host,
+                "https": self.network.https,
+                "certfile": self.network.certfile,
+                "keyfile": self.network.keyfile,
+                "hostname": self.network.hostname,
+                "allowed_hosts": self.network.allowed_hosts,
+            }
+        )
+        raw["network"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
