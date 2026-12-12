@@ -14,6 +14,17 @@ async def _no_ollama(force: bool = False) -> dict:
     }
 
 
+async def _no_vision(force: bool = False) -> dict:
+    """Visão local indisponível por padrão nos testes."""
+    return {
+        "url": "http://127.0.0.1:11434",
+        "running": False,
+        "models": [],
+        "installed": False,
+        "error": "off",
+    }
+
+
 @pytest.fixture(autouse=True)
 def _offline_defaults(monkeypatch, tmp_path):
     """Mantém os testes independentes do settings.json do usuário.
@@ -33,5 +44,6 @@ def _offline_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "style", Style(main.settings, tmp_path / "style.json"))
     # nada de rede/Ollama real durante os testes
     monkeypatch.setattr(main.brain, "ollama_health", _no_ollama)
+    monkeypatch.setattr(main.vision, "local_status", _no_vision)
     main.brain.reset_cooldowns()
     main.brain.last_used = None

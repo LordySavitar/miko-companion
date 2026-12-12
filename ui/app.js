@@ -19,6 +19,7 @@
     cameraTag: $("#cameraTag"),
     localTag: $("#localTag"),
     engineTag: $("#engineTag"),
+    visionLocalTag: $("#visionLocalTag"),
     voiceOfflineTag: $("#voiceOfflineTag"),
     cameraPip: $("#cameraPip"),
     cameraVideo: $("#cameraVideo"),
@@ -56,6 +57,10 @@
     infoVoice: $("#infoVoice"),
     infoEars: $("#infoEars"),
     infoVision: $("#infoVision"),
+    infoVisionLocal: $("#infoVisionLocal"),
+    visionProvider: $("#visionProvider"),
+    btnVisionInstall: $("#btnVisionInstall"),
+    btnVisionWarm: $("#btnVisionWarm"),
     infoMemory: $("#infoMemory"),
     infoTokensToday: $("#infoTokensToday"),
     infoTokensTotal: $("#infoTokensTotal"),
@@ -335,6 +340,11 @@
         break;
       case "engine":
         updateEngineTag(message.name);
+        break;
+      case "vision_engine":
+        if (el.visionLocalTag) {
+          el.visionLocalTag.hidden = message.name !== "local";
+        }
         break;
       case "style":
         refreshConfig().catch(() => {});
@@ -983,6 +993,7 @@
     el.infoVision.textContent = visionOn
       ? (vision.model || config.llm.model) + (vision.model ? "" : " (mesmo do chat)")
       : "desativada";
+    el.visionProvider.value = vision.provider || "auto";
     el.visionInterval.textContent = Math.max(5, Number(vision.interval) || 20);
     el.realtimeToggle.disabled = !visionOn;
     el.realtimeToggle.checked = realtime;
@@ -1119,6 +1130,7 @@
         window.clearInterval(localTimer);
         localTimer = null;
         await refreshLocalStatus();
+        await refreshVisionStatus();
         if (job.done) {
           addNotice(
             job.ok ? "Base local instalada." : "Instalação: " + (job.error || "não concluída"),
@@ -1200,6 +1212,99 @@
       await refreshLocalStatus();
     } catch (err) {
       addNotice("Não consegui remover: " + err.message, "error");
+    }
+  }
+
+  function renderVisionStatus(data) {
+    if (!data) return;
+    el.visionProvider.value = data.provider || "auto";
+    const parts = [];
+    if (data.installed) parts.push("Moondream instalada");
+    else parts.push("não instalada (~1,7 GB)");
+    if (data.installed && !data.running) parts.push("Ollama parado");
+    if (!data.running && data.error) parts.push("Ollama indisponível");
+    el.infoVisionLocal.textContent = parts.join(" · ");
+    el.btnVisionInstall.textContent = data.installed
+      ? "Reinstalar visão local"
+      : "Instalar visão local";
+  }
+
+  async function refreshVisionStatus() {
+    try {
+      const response = await fetch("/api/vision/status");
+      if (!response.ok) return;
+      renderVisionStatus(await response.json());
+    } catch (_) {
+      /* servidor antigo ou offline */
+    }
+  }
+
+  async function setVisionProvider() {
+    const provider = el.visionProvider.value;
+    try {
+      const response = await fetch("/api/vision/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      renderVisionStatus(payload);
+      addNotice(
+        provider === "local"
+          ? "Visão local ativada: a imagem não sai da máquina."
+          : provider === "cloud"
+            ? "Visão pela nuvem ativada."
+            : "Visão automática: nuvem primeiro, local como reserva."
+      );
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui mudar a visão: " + err.message, "error");
+    }
+  }
+
+  async function installVision() {
+    if (
+      !window.confirm(
+        "Baixar o Moondream (~1,7 GB) para visão local?\nEle fica no Ollama e pode ser removido depois."
+      )
+    ) {
+      return;
+    }
+    el.btnVisionInstall.disabled = true;
+    try {
+      const response = await fetch("/api/local/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile: (config && config.local && config.local.profile) || "leve",
+          only: ["vision"],
+          install_ollama: false,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      addNotice("Baixando a visão local… acompanhe o progresso em Configurações.");
+      renderLocalJob(payload);
+      startLocalPolling();
+    } catch (err) {
+      el.btnVisionInstall.disabled = false;
+      addNotice("Não consegui iniciar: " + err.message, "error");
+    }
+  }
+
+  async function warmVision() {
+    el.btnVisionWarm.disabled = true;
+    try {
+      const response = await fetch("/api/vision/warmup", { method: "POST" });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      addNotice("Visão local aquecida (" + payload.model + ", " + payload.seconds + "s).");
+      await refreshVisionStatus();
+    } catch (err) {
+      addNotice(err.message, "error");
+    } finally {
+      el.btnVisionWarm.disabled = false;
     }
   }
 
@@ -1293,6 +1398,7 @@
     el.btnSettings.addEventListener("click", () => {
       fillSettings();
       refreshLocalStatus();
+      refreshVisionStatus();
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
@@ -1318,6 +1424,9 @@
     el.btnLocalInstall.addEventListener("click", installLocal);
     el.btnLocalWarm.addEventListener("click", warmLocal);
     el.btnLocalRemove.addEventListener("click", removeLocal);
+    el.visionProvider.addEventListener("change", setVisionProvider);
+    el.btnVisionInstall.addEventListener("click", installVision);
+    el.btnVisionWarm.addEventListener("click", warmVision);
     window.addEventListener("pagehide", () => {
       stopHandsFree();
       if (camera) camera.stop();
@@ -1341,6 +1450,7 @@
     connect();
     await initAvatar();
     refreshLocalStatus();
+    refreshVisionStatus();
     if (!config.user || !config.user.name) {
       addNotice("Bem-vinda! Abra as configurações e diga seu nome para ela lembrar de você.");
       setTimeout(() => {

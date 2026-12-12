@@ -402,6 +402,16 @@ main {
   font: inherit;
   outline: none;
 }
+.settings-body select {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+.settings-body select:focus { border-color: #6d28d9; }
 .settings-body input:focus { border-color: #6d28d9; }
 
 .info {
@@ -530,6 +540,11 @@ main {
   color: #bfdbfe;
   border-color: #1e3a8a;
   background: #0f172a;
+}
+.tag.vision-local {
+  color: #ddd6fe;
+  border-color: #5b21b6;
+  background: #1e1338;
 }
 
 .local-bar {

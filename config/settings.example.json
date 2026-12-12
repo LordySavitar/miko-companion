@@ -4,7 +4,7 @@
   "port": 8780,
   "llm": {
     "provider": "openrouter",
-    "model": "openrouter/auto",
+    "model": "openai/gpt-4o-mini",
     "base_url": "",
     "api_key_env": "OPENROUTER_API_KEY",
     "temperature": 0.8,
@@ -31,7 +31,15 @@
     "enabled": true,
     "model": "",
     "interval": 20,
-    "min_gap": 8
+    "min_gap": 8,
+    "provider": "auto",
+    "local_model": "moondream",
+    "local_mode": "describe",
+    "keep_alive": "5m",
+    "max_pixels": 768,
+    "caption_language": "en",
+    "similarity": 0.82,
+    "local_interval": 30
   },
   "files": {
     "enabled": true,

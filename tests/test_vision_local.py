@@ -1,0 +1,265 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.config import Settings
+from app.learning import Learning
+from app.memory import Memory
+from app.usage import Usage
+from app.vision import Caption, Vision, VisionError
+
+IMAGE = "data:image/jpeg;base64,AAAA"
+
+
+def _settings(provider="local"):
+    settings = Settings()
+    settings.vision.provider = provider
+    settings.vision.local_model = "moondream"
+    return settings
+
+
+def test_plan_priority():
+    vision = Vision(_settings("auto"))
+    assert vision.plan(cloud_blocked=False, offline=False) == "cloud"
+    assert vision.plan(cloud_blocked=True, offline=False) == "local"
+    assert vision.plan(cloud_blocked=False, offline=True) == "local"
+
+    forced = Vision(_settings("local"))
+    assert forced.plan(cloud_blocked=False, offline=False) == "local"
+
+    cloud = Vision(_settings("cloud"))
+    assert cloud.plan(cloud_blocked=True, offline=True) == "cloud"
+
+
+def test_similarity_and_threshold():
+    vision = Vision(_settings("local"))
+    a = "A person in a blue shirt smiling at the camera."
+    b = "A person in a blue shirt is smiling."
+    c = "A dog sleeping on a sofa."
+    assert vision.similarity(a, b) > 0.5
+    assert vision.similarity(a, c) < 0.2
+    assert vision.is_similar(a, b) is True
+    assert vision.is_similar(a, c) is False
+    assert vision.is_similar(None, a) is False
+
+
+def test_caption_uses_short_prompt_and_reports_usage(monkeypatch):
+    vision = Vision(_settings("local"))
+    captured = {}
+
+    async def fake_status(force=False):
+        return {
+            "running": True,
+            "installed": True,
+            "models": ["moondream:latest"],
+            "url": "http://127.0.0.1:11434",
+            "error": None,
+        }
+
+    async def fake_post(payload):
+        captured.update(payload)
+        return {
+            "message": {"content": "A person in a blue shirt."},
+            "prompt_eval_count": 30,
+            "eval_count": 10,
+        }
+
+    monkeypatch.setattr(vision, "local_status", fake_status)
+    monkeypatch.setattr(vision, "_post_chat", fake_post)
+
+    caption = asyncio.run(vision.caption(IMAGE))
+    assert caption.text == "A person in a blue shirt."
+    assert caption.engine == "local"
+    assert caption.usage["prompt"] == 30
+    assert caption.usage["completion"] == 10
+    assert captured["model"] == "moondream"
+    assert captured["messages"][0]["images"] == ["AAAA"]
+    assert captured["options"]["num_predict"] == 120
+    assert "Describe this image" in captured["messages"][0]["content"]
+    assert "persona" not in captured["messages"][0]["content"].lower()
+
+
+def test_caption_unavailable(monkeypatch):
+    vision = Vision(_settings("local"))
+
+    async def not_running(force=False):
+        return {"running": False, "installed": False, "models": [], "url": "", "error": "off"}
+
+    monkeypatch.setattr(vision, "local_status", not_running)
+    with pytest.raises(VisionError):
+        asyncio.run(vision.caption(IMAGE))
+
+
+def test_context_and_proactive_messages():
+    vision = Vision(_settings("local"))
+    block = vision.context_block("A person in a blue shirt.")
+    assert "A person in a blue shirt." in block
+    assert "não invente" in block.lower()
+
+    proactive = vision.proactive_message("Antes", "Agora")
+    assert "Antes" in proactive and "Agora" in proactive
+    assert "[silêncio]" in proactive
+
+
+class FakeVision:
+    cfg = SimpleNamespace(
+        enabled=True,
+        provider="local",
+        local_model="moondream",
+        local_interval=30,
+        similarity=0.82,
+    )
+
+    def __init__(self, similar=False, fail=False):
+        self.similar = similar
+        self.fail = fail
+        self.calls = 0
+
+    def plan(self, **kwargs):
+        return "local"
+
+    async def caption(self, image):
+        self.calls += 1
+        if self.fail:
+            raise VisionError("modelo fora do ar")
+        return Caption(
+            text="A person in a blue shirt.",
+            engine="local",
+            model="moondream",
+            usage={"prompt": 30, "completion": 10, "cost": None, "estimated": False},
+        )
+
+    def is_similar(self, previous, current):
+        return self.similar
+
+    def context_block(self, caption):
+        return "CAPTION: " + caption
+
+    def user_note(self, caption):
+        return "\n\n[Visão local] " + caption
+
+    def proactive_message(self, previous, caption):
+        return "PROACTIVE " + caption
+
+    async def status(self):
+        return {"provider": "local", "installed": True, "running": True}
+
+
+class FakeLLM:
+    provider = "openrouter"
+    cfg = SimpleNamespace(model="fake-chat", api_key="x", api_key_env="FAKE_KEY")
+
+    def __init__(self):
+        self.seen = []
+        self.called = 0
+
+    def describe(self):
+        return {"provider": self.provider, "model": self.cfg.model}
+
+    def with_config(self, **changes):
+        return self
+
+    async def stream(self, messages, usage=None, model=None):
+        self.called += 1
+        self.seen.append((messages, model))
+        yield "Vi você de azul."
+        if usage is not None:
+            usage.update(
+                {"prompt": 10, "completion": 4, "cost": None, "estimated": True}
+            )
+
+
+def _prepare(tmp_path, monkeypatch, fake_vision):
+    monkeypatch.setattr(main, "llm", FakeLLM())
+    monkeypatch.setattr(main, "vision", fake_vision)
+    monkeypatch.setattr(main, "memory", Memory(tmp_path / "memory.db"))
+    monkeypatch.setattr(main, "learning", Learning(tmp_path / "learning.db"))
+    monkeypatch.setattr(main, "usage_log", Usage(tmp_path / "usage.db"))
+    monkeypatch.setattr(
+        main,
+        "tts",
+        SimpleNamespace(
+            backend="none",
+            cfg=SimpleNamespace(max_sentences=12, voice="none"),
+        ),
+    )
+    monkeypatch.setattr(main.settings, "offline", Settings().offline)
+    monkeypatch.setattr(main.settings.offline, "force_local", False)
+    monkeypatch.setattr(main.settings.offline, "fallback", True)
+    monkeypatch.setattr(main.settings.vision, "provider", "local")
+
+
+def _until(ws, types):
+    events = []
+    while True:
+        event = ws.receive_json()
+        events.append(event)
+        if event["type"] in types:
+            return events
+
+
+def test_ws_local_vision_sends_caption_without_image(tmp_path, monkeypatch):
+    fake = FakeVision()
+    _prepare(tmp_path, monkeypatch, fake)
+    llm = main.llm
+
+    with TestClient(main.app) as client:
+        with client.websocket_connect("/ws?session=visao-local") as ws:
+            ws.send_json(
+                {"type": "look", "image": IMAGE, "text": "como estou hoje?"}
+            )
+            events = _until(ws, ("done", "error"))
+            assert events[-1]["type"] == "done", events[-1]
+            extra = []
+            for _ in range(4):
+                event = ws.receive_json()
+                extra.append(event)
+                if event["type"] == "engine":
+                    break
+
+    kinds = [event["type"] for event in events]
+    assert "error" not in kinds
+    assert any(event["type"] == "vision_engine" for event in extra)
+    assert any(event["type"] == "usage" for event in extra)
+    assert fake.calls == 1
+    assert llm.called == 1
+    messages, _model = llm.seen[0]
+    joined = str(messages)
+    assert "CAPTION: A person in a blue shirt." in joined
+    assert "image_url" not in joined
+    assert "AAAA" not in joined
+
+
+def test_ws_local_vision_skips_similar_proactive_frame(tmp_path, monkeypatch):
+    fake = FakeVision(similar=True)
+    _prepare(tmp_path, monkeypatch, fake)
+    llm = main.llm
+
+    with TestClient(main.app) as client:
+        with client.websocket_connect("/ws?session=visao-igual") as ws:
+            ws.send_json({"type": "look", "image": IMAGE, "proactive": True})
+            events = [ws.receive_json(), ws.receive_json(), ws.receive_json()]
+
+    kinds = [event["type"] for event in events]
+    assert kinds == ["vision_engine", "vision_skip", "usage"]
+    assert llm.called == 0
+
+
+def test_ws_local_vision_failure_returns_message(tmp_path, monkeypatch):
+    fake = FakeVision(fail=True)
+    _prepare(tmp_path, monkeypatch, fake)
+
+    with TestClient(main.app) as client:
+        with client.websocket_connect("/ws?session=visao-falha") as ws:
+            ws.send_json({"type": "look", "image": IMAGE, "text": "o que é isso?"})
+            events = _until(ws, ("done", "error"))
+            usage = ws.receive_json()
+            while usage["type"] != "usage":
+                usage = ws.receive_json()
+
+    text = "".join(event.get("text", "") for event in events if event["type"] == "token")
+    assert "visão local" in text.lower()
+    assert usage["type"] == "usage"

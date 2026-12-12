@@ -90,7 +90,7 @@ cp .env.example .env        # preencha a chave
   "port": 8780,
   "llm": {
     "provider": "openrouter",          // openrouter | ollama | openai
-    "model": "openrouter/auto",        // ex.: "google/gemini-2.5-flash", "qwen2.5:7b"
+    "model": "openai/gpt-4o-mini",     // ex.: "google/gemini-2.5-flash", "qwen2.5:7b"
     "base_url": "",                    // vazio = padrão do provedor
     "temperature": 0.8,
     "max_tokens": 400
@@ -107,8 +107,16 @@ cp .env.example .env        # preencha a chave
   "stt": { "enabled": true, "model": "small", "language": "pt" },
   "vision": {
     "enabled": true,                   // liga/desliga a câmera e a visão
-    "model": "",                       // vazio = mesmo modelo do chat (precisa aceitar imagens)
-    "interval": 20,                    // segundos entre olhadas no modo tempo real
+    "provider": "auto",                // auto | cloud | local
+    "model": "",                       // nuvem (vazio = mesmo modelo do chat)
+    "local_model": "moondream",        // visão local (Ollama)
+    "local_mode": "describe",          // Moondream descreve; o chat responde
+    "keep_alive": "5m",                // descarrega o Moondream da RAM
+    "max_pixels": 768,
+    "caption_language": "en",          // Moondream entende melhor inglês
+    "similarity": 0.82,                // cena “igual” no modo tempo real
+    "interval": 20,                    // segundos entre olhadas (nuvem)
+    "local_interval": 30,              // intervalo sugerido com visão local
     "min_gap": 8                       // intervalo mínimo entre comentários proativos
   },
   "files": {
@@ -201,7 +209,8 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 `POST /api/learning/forget`; `GET/POST /api/offline`; `GET /api/local/status`,
 `POST /api/local/install`, `GET /api/local/job`, `POST /api/local/job/cancel`,
 `POST /api/local/warmup`, `POST /api/local/remove`; `POST /api/embeddings/rebuild`;
-`GET/PUT /api/style`, `POST /api/style/reset`, `POST /api/style/import`, `POST /api/style/preview`.
+`GET/PUT /api/style`, `POST /api/style/reset`, `POST /api/style/import`, `POST /api/style/preview`;
+`GET /api/vision/status`, `POST /api/vision/provider`, `POST /api/vision/warmup`.
 
 ### Reconhecimento de voz
 
@@ -233,17 +242,53 @@ enviados por WebSocket na hora e **descartados**. O áudio da fala é enviado ap
 (transcrição local) e também é descartado. O Miko não grava imagem nem áudio em disco. A imagem é
 enviada ao provedor do modelo de visão escolhido (OpenRouter/OpenAI/Ollama) para ser analisada.
 
-**Modelo:** se `vision.model` ficar vazio, ela usa o mesmo modelo do chat — ele precisa aceitar
-imagens. Exemplos:
+**Modelo:** se `vision.model` ficar vazio, a nuvem usa o mesmo modelo do chat — ele precisa aceitar
+imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
 
 ```jsonc
-// OpenRouter: modelo barato e multimodal só para visão
-"vision": { "enabled": true, "model": "google/gemini-2.5-flash", "interval": 20, "min_gap": 8 }
+// Nuvem: modelo barato e multimodal só para visão
+"vision": { "enabled": true, "provider": "cloud", "model": "openai/gpt-4o-mini" }
 
-// Ollama local: chat em qwen2.5:7b, visão em qwen2.5vl:3b (~3 GB)
-"llm":    { "provider": "ollama", "model": "qwen2.5:7b" },
-"vision": { "enabled": true, "model": "qwen2.5vl:3b", "interval": 25, "min_gap": 10 }
+// Visão local: Moondream descreve e o chat responde
+"vision": {
+  "enabled": true,
+  "provider": "local",
+  "local_model": "moondream",
+  "local_mode": "describe"
+}
 ```
+
+### Visão local (Moondream)
+
+Instalação (item extra, ~1,7 GB, fora do perfil leve):
+
+```powershell
+.\scripts\setup-local.ps1 -Only vision
+```
+
+Ou **Configurações → Câmera e visão → Instalar visão local**. O status mostra se o modelo está
+instalado e há botão para aquecer.
+
+Como funciona:
+
+1. o Moondream recebe o quadro e um prompt curto em inglês (2K de contexto, sem persona/histórico);
+2. ele devolve uma descrição objetiva da cena;
+3. o cérebro normal (nuvem, Ollama ou modo local) responde em português, com memória e estilo.
+
+O seletor **Visão** tem três modos:
+
+- **Automático**: nuvem primeiro; cai para o Moondream se a nuvem estiver bloqueada/offline.
+- **Nuvem**: só o modelo multimodal remoto.
+- **Local**: só o Moondream; a imagem **nunca** sai da máquina. Se o chat estiver na nuvem, só a
+  legenda é enviada — para 100% local, use também um cérebro local.
+
+No modo tempo real com visão local, o intervalo sobe para ~30 s e a legenda é comparada com a
+anterior; cenas parecidas resultam em `[silêncio]` sem chamar o chat. Latência típica: ~1 s para a
+legenda e o restante depende do cérebro. Em 8 GB, o combo recomendado é **Moondream + chat na
+nuvem**; Moondream + chat local 3B é possível, mas justo.
+
+**Privacidade:** com `provider: local`, a imagem não é enviada a nenhum provedor. A legenda é dado
+derivado da imagem; se o chat for remoto, ela é enviada para gerar a resposta.
 
 Cada olhada consome tokens (imagem + prompt). O modo tempo real foi feito para gastar pouco:
 `interval` evita capturas demais, `min_gap` impede comentários seguidos e quadros praticamente
@@ -350,12 +395,15 @@ importar.
 ### Base local (~5 GB)
 
 Para conversar **sem internet**, a Miko usa modelos pequenos rodando na sua máquina. Tudo é
-opcional e cabe em ~2,6 GB no perfil padrão:
+opcional e cabe em ~2,7 GB no perfil padrão:
 
 | Perfil | Chat (Ollama) | Voz → texto | Voz offline | Busca semântica | Total |
 |---|---|---|---|---|---|
 | **leve** (padrão) | qwen2.5:3b ≈ 1,9 GB | whisper small ≈ 0,48 GB | Helena ≈ 0,09 GB | e5-small ≈ 0,12 GB | **≈ 2,7 GB** |
 | **qualidade** | qwen2.5:7b ≈ 4,7 GB | whisper base ≈ 0,15 GB | Helena ≈ 0,09 GB | e5-small ≈ 0,12 GB | **≈ 5,1 GB** |
+
+Extras opcionais ficam fora do perfil: **visão local** (Moondream, ~1,7 GB) é instalada com
+`.\scripts\setup-local.ps1 -Only vision` ou pelo painel de câmera.
 
 Instalação guiada (também disponível em **Configurações → Base local**):
 
@@ -440,6 +488,8 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ prompt.py   persona + memória + aprendizados + histórico
    │                    ├─ llm.py      streaming (OpenRouter/Ollama/OpenAI)
    │                    ├─ brain.py    cadeia nuvem → Ollama → determinístico
+   │                    ├─ style.py    personalidade (tom, tamanho, emojis, voz)
+   │                    ├─ vision.py   Moondream local → legenda → chat
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
    │                    ├─ tts.py      frase → áudio (edge → Piper offline) → cache
    │                    ├─ memory.py   SQLite + FTS5 + fatos
@@ -474,6 +524,7 @@ app/
   memory.py    SQLite/FTS5, fatos
   learning.py  aprendizados (SQLite/FTS5) e captura heurística
   style.py     personalidade (tom, tamanho, emojis, voz) e prévia
+  vision.py    visão local: Moondream descreve e o cérebro responde
   embeddings.py  busca semântica local (fastembed + SQLite) e recall híbrido
   brain.py     cadeia nuvem → Ollama → determinístico
   local_models.py  status, instalador e remoção da base local
@@ -497,10 +548,10 @@ tests/
 ## Limitações conhecidas (MVP)
 
 - A visão é **amostragem**, não vídeo contínuo: um quadro JPEG a cada `interval` segundos.
-  Precisa de um modelo multimodal (nuvem ou Ollama com modelo de visão); não há modelo de visão
-  local empacotado.
+  A visão local usa o Moondream (~1,7 GB), que é leve e rápido, mas tem contexto de 2K e
+  português limitado — por isso ele só descreve e o chat responde. OCR de imagem não é o foco.
 - Sem Discord/Telegram, sem IoT, sem agentes/MCP (roadmap abaixo).
-- Memória usa busca lexical (FTS5). Embeddings são opcionais e ficam para a v2.
+- Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
 - A Web Speech API depende do navegador/rede; para offline total use faster-whisper.
 - A edição de planilhas no painel cobre até 200 linhas × 30 colunas; acima disso o arquivo abre
@@ -516,8 +567,9 @@ tests/
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido
 - [x] Personalidade adaptativa (tom, tamanho, emojis, apelido e ritmo da voz)
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
+- [x] Visão local com Moondream (descrição → chat), opcional
 - [ ] Controle de casa inteligente local (Wi-Fi/Bluetooth)
-- [ ] Visão 100% local pronta para 8 GB (Moondream ou Qwen2.5-VL 3B)
+- [ ] Visão local em 8 GB com Qwen2.5-VL 3B (opção de qualidade)
 - [ ] Embeddings leves (model2vec/e5-small ONNX) para recall semântico
 - [ ] Resumo rolante da conversa para contextos longos
 - [ ] Desktop pet (janela always-on-top)

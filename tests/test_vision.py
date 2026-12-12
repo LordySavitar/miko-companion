@@ -158,17 +158,20 @@ def test_ws_look_proactive_can_stay_silent(tmp_path, monkeypatch):
     with TestClient(main.app) as client:
         with client.websocket_connect("/ws?session=tempo-real") as ws:
             ws.send_json({"type": "look", "image": IMAGE, "proactive": True})
-            first = ws.receive_json()
-            second = ws.receive_json()
+            events = [ws.receive_json(), ws.receive_json(), ws.receive_json()]
 
-    assert first["type"] == "vision_skip"
-    assert second["type"] == "usage"
-    assert second["data"]["today"]["requests"] == 1
+    kinds = [event["type"] for event in events]
+    skip = next(event for event in events if event["type"] == "vision_skip")
+    usage = next(event for event in events if event["type"] == "usage")
+    assert kinds[0] == "vision_engine"
+    assert kinds[1] == "vision_skip"
+    assert skip["type"] == "vision_skip"
+    assert usage["data"]["today"]["requests"] == 1
     messages, model = fake.seen[0]
     assert model == "fake-vision"
     assert messages[-1]["content"][0]["text"] == main.PROACTIVE_PROMPT
     # nada de "start"/fala quando ela decide ficar em silêncio
-    assert all(event["type"] != "start" for event in (first, second))
+    assert all(event["type"] != "start" for event in events)
 
 
 def test_ws_look_with_text_keeps_the_question(tmp_path, monkeypatch):

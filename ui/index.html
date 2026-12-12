@@ -21,6 +21,7 @@
       <span class="tag camera" id="cameraTag" hidden>ao vivo</span>
       <span class="tag offline" id="localTag" hidden>modo local</span>
       <span class="tag engine" id="engineTag" hidden>—</span>
+      <span class="tag vision-local" id="visionLocalTag" hidden>visão local</span>
       <span class="tag voice-offline" id="voiceOfflineTag" hidden>voz offline</span>
       <span class="tag" id="voiceTag">voz: —</span>
       <button class="icon" id="btnFiles" title="Arquivos e aprendizados" aria-label="Arquivos">📁</button>
@@ -90,7 +91,15 @@
       <h3>Câmera e visão</h3>
       <dl class="info">
         <div><dt>Modelo de visão</dt><dd id="infoVision">—</dd></div>
+        <div><dt>Visão local</dt><dd id="infoVisionLocal">—</dd></div>
       </dl>
+      <label>Provedor de visão
+        <select id="visionProvider">
+          <option value="auto">Automático (nuvem → local)</option>
+          <option value="cloud">Nuvem</option>
+          <option value="local">Local (Moondream)</option>
+        </select>
+      </label>
       <label class="switch-row">
         <input type="checkbox" id="realtimeToggle">
         <span>Assistente em tempo real</span>
@@ -101,6 +110,14 @@
         ela olha a cada <span id="visionInterval">20</span>s, só fala quando algo muda e
         deixa o microfone aberto para você conversar sem segurar o botão.
       </p>
+      <p class="hint">
+        Visão local: o Moondream descreve a cena no seu PC e o cérebro normal responde.
+        A imagem não sai da máquina; no modo automático a nuvem tem prioridade.
+      </p>
+      <div class="settings-actions">
+        <button type="button" id="btnVisionInstall">Instalar visão local</button>
+        <button type="button" id="btnVisionWarm">Aquecer visão</button>
+      </div>
     </div>
 
     <div class="settings-block">

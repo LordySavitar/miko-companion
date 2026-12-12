@@ -30,6 +30,7 @@ from .prompt import build_messages
 from .style import ENUMS, Style
 from .tts import PROFILES, TTS
 from .usage import Usage
+from .vision import Vision, VisionError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -41,6 +42,7 @@ llm = LLM(settings)
 brain = Brain(settings)
 embeddings = Embeddings(settings)
 style = Style(settings)
+vision = Vision(settings)
 tts = TTS(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
 
@@ -136,6 +138,10 @@ class StyleIn(BaseModel):
     avoid: list[str] | None = None
 
 
+class VisionProviderIn(BaseModel):
+    provider: str = "auto"
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     log.info("Miko em http://%s:%s", settings.host, settings.port)
@@ -195,8 +201,16 @@ async def get_config() -> dict[str, object]:
         "stt": {"server": settings.stt.enabled and stt_service.available()},
         "vision": {
             "enabled": settings.vision.enabled,
+            "provider": settings.vision.provider,
             "model": llm.vision_model,
-            "interval": settings.vision.interval,
+            "local_model": settings.vision.local_model,
+            "local_mode": settings.vision.local_mode,
+            "caption_language": settings.vision.caption_language,
+            "interval": (
+                settings.vision.local_interval
+                if settings.vision.provider == "local"
+                else settings.vision.interval
+            ),
             "min_gap": settings.vision.min_gap,
         },
         "avatar": {"mode": settings.avatar.mode, "model": settings.avatar.model},
@@ -358,6 +372,29 @@ async def local_warmup() -> dict[str, object]:
 @app.post("/api/local/remove")
 async def local_remove() -> dict[str, object]:
     return await asyncio.to_thread(local_models.remove, settings)
+
+
+# ------------------------------------------------------------------- visão
+
+
+@app.get("/api/vision/status")
+async def vision_status() -> dict[str, object]:
+    return await vision.status()
+
+
+@app.post("/api/vision/provider")
+async def set_vision_provider(payload: VisionProviderIn) -> dict[str, object]:
+    settings.save_vision_provider(payload.provider)
+    vision._health = None
+    return {"ok": True, **await vision.status()}
+
+
+@app.post("/api/vision/warmup")
+async def vision_warmup() -> dict[str, object]:
+    try:
+        return await vision.warmup()
+    except VisionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/embeddings/rebuild")
@@ -681,6 +718,7 @@ class Connection:
         self.task: asyncio.Task | None = None
         self.worker: asyncio.Task | None = None
         self.closed = False
+        self.last_caption: str | None = None
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -785,16 +823,57 @@ class Connection:
 
         # Modo local forçado: responde sem chamar a LLM.
         if settings.offline.force_local:
+            if image:
+                plan = vision.plan(cloud_blocked=True, offline=True)
+                if plan == "local":
+                    try:
+                        cap = await vision.caption(image)
+                    except VisionError as exc:
+                        if proactive:
+                            await self.send({"type": "vision_skip"})
+                            await self.send(
+                                {"type": "usage", "data": usage_log.snapshot()}
+                            )
+                            return
+                        reply = (
+                            "Estou no modo local e não consegui usar a visão local: "
+                            f"{exc}"
+                        )
+                        await self._deliver(reply)
+                        memory.add_turn(self.session, "assistant", reply)
+                        await self.send({"type": "engine", "name": "local"})
+                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        return
+                    if cap.usage:
+                        usage_log.record(**cap.usage)
+                    await self.send({"type": "vision_engine", "name": "local"})
+                    if proactive:
+                        if vision.is_similar(self.last_caption, cap.text):
+                            await self.send({"type": "vision_skip"})
+                            await self.send(
+                                {"type": "usage", "data": usage_log.snapshot()}
+                            )
+                            return
+                        self.last_caption = cap.text
+                        reply = "Vi uma mudança: " + cap.text
+                    else:
+                        self.last_caption = cap.text
+                        reply = "Pela câmera, vejo: " + cap.text
+                else:
+                    reply = (
+                        "Estou no modo local e não consigo analisar a câmera agora. "
+                        "Instale a visão local (Moondream) ou use um modelo com visão."
+                    )
+                await self._deliver(reply)
+                memory.add_turn(self.session, "assistant", reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
             if proactive:
                 await self.send({"type": "vision_skip"})
                 await self.send({"type": "usage", "data": usage_log.snapshot()})
                 return
-            if image:
-                reply = (
-                    "Estou no modo local e não consigo analisar a câmera agora. "
-                    "Desligue o modo local ou use um modelo com visão para isso."
-                )
-            elif action is not None:
+            if action is not None:
                 reply = action.reply
             else:
                 reply = local_mode.local_reply(
@@ -837,6 +916,61 @@ class Connection:
         else:
             learnings_block = ""
         tool_context = action.context if action is not None else ""
+        vision_engine: str | None = None
+        caption: str | None = None
+        previous_caption: str | None = None
+        if image:
+            plan = vision.plan(
+                cloud_blocked=brain.cloud_blocked(), offline=False
+            )
+            if plan == "off":
+                reply = "A visão está desativada nas configurações."
+                if proactive:
+                    await self.send({"type": "vision_skip"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                await self._deliver(reply)
+                memory.add_turn(self.session, "assistant", reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+            if plan == "local":
+                try:
+                    cap = await vision.caption(image)
+                except VisionError as exc:
+                    log.warning("visão local falhou: %s", exc)
+                    reply = f"Não consegui usar a visão local: {exc}"
+                    if proactive:
+                        await self.send({"type": "vision_skip"})
+                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        return
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                caption = cap.text
+                vision_engine = "local"
+                if cap.usage:
+                    usage_log.record(**cap.usage)
+                if proactive:
+                    if vision.is_similar(self.last_caption, caption):
+                        await self.send({"type": "vision_engine", "name": "local"})
+                        await self.send({"type": "vision_skip"})
+                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        return
+                    previous_caption = self.last_caption
+                    self.last_caption = caption
+                else:
+                    self.last_caption = caption
+                tool_context = (
+                    (tool_context + "\n\n" + vision.context_block(caption))
+                    if tool_context
+                    else vision.context_block(caption)
+                )
+            else:
+                vision_engine = "cloud"
+
         messages = build_messages(
             settings,
             recent,
@@ -846,8 +980,22 @@ class Connection:
             tool_context,
             style.prompt_block(),
         )
-        if image:
+        if image and not caption:
             messages = _with_image(messages, image, proactive)
+        elif proactive and caption:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": vision.proactive_message(previous_caption, caption),
+                }
+            )
+        elif caption:
+            for message in reversed(messages):
+                if message.get("role") == "user":
+                    message["content"] = (
+                        str(message.get("content") or "") + vision.user_note(caption)
+                    )
+                    break
 
         if not proactive:
             await self.send({"type": "start"})
@@ -873,13 +1021,13 @@ class Connection:
             queue.put_nowait(sentence)
 
         try:
-            model = llm.vision_model if image else None
+            model = llm.vision_model if (image and not caption) else None
             async for token in brain.stream(
                 messages,
                 cloud=llm,
                 usage=turn_usage,
                 model=model,
-                image=bool(image),
+                image=bool(image and not caption),
                 max_tokens=style.max_tokens(settings.llm.max_tokens),
             ):
                 pieces.append(token)
@@ -896,6 +1044,8 @@ class Connection:
                     if turn_usage:
                         usage_log.record(**turn_usage)
                         recorded = True
+                    if vision_engine:
+                        await self.send({"type": "vision_engine", "name": vision_engine})
                     await self.send({"type": "vision_skip"})
                     await self.send({"type": "usage", "data": usage_log.snapshot()})
                     return
@@ -921,6 +1071,8 @@ class Connection:
                 await self.send({"type": "done"})
 
             await self.send({"type": "usage", "data": usage_log.snapshot()})
+            if vision_engine:
+                await self.send({"type": "vision_engine", "name": vision_engine})
             await self.send(
                 {"type": "engine", "name": brain.last_used or engine_hint}
             )

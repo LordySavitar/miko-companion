@@ -76,9 +76,19 @@ if ($Only) {
         elseif ($value -eq "stt") { $filters += "whisper" }
         elseif ($value -eq "embeddings") { $filters += "fastembed" }
         elseif ($value -eq "tts") { $filters += "piper" }
+        elseif ($value -eq "vision") { $filters += "vision-moondream" }
         elseif ($value) { $filters += $value }
     }
-    $items = @($items | Where-Object { $filters -contains $_.kind })
+    if ($filters -contains "vision-moondream") {
+        foreach ($extraId in $manifest.extras) {
+            $extra = $manifest.items.$extraId
+            if ($extra) {
+                $extra | Add-Member -NotePropertyName id -NotePropertyValue $extraId -Force
+                $items += $extra
+            }
+        }
+    }
+    $items = @($items | Where-Object { ($filters -contains $_.kind) -or ($filters -contains $_.id) })
 }
 
 $totalGb = 0.0

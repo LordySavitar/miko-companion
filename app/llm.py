@@ -126,6 +126,10 @@ class LLM:
         chars = 0
         for attempt in range(2):
             body = dict(payload)
+            if self.provider == "openrouter":
+                # O openrouter/auto pode escolher um modelo de raciocínio e
+                # gastar todo o max_tokens "pensando", devolvendo texto vazio.
+                body["reasoning"] = {"effort": "low"}
             if attempt == 0:
                 # OpenAI/OpenRouter devolvem o usage no último chunk quando pedimos.
                 body["stream_options"] = {"include_usage": True}

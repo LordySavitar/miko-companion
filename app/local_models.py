@@ -79,6 +79,19 @@ def profile_items(profile: str) -> list[dict[str, Any]]:
     return items
 
 
+def extras_items() -> list[dict[str, Any]]:
+    """Itens opcionais fora dos perfis (ex.: visão local)."""
+    data = manifest()
+    items: list[dict[str, Any]] = []
+    for item_id in data.get("extras", []):
+        item = dict(data["items"].get(item_id) or {})
+        if not item:
+            continue
+        item["id"] = item_id
+        items.append(item)
+    return items
+
+
 def validate_manifest() -> list[str]:
     """Erros de consistência do manifesto (usado nos testes e no status)."""
     errors: list[str] = []
@@ -119,6 +132,9 @@ def validate_manifest() -> list[str]:
             errors.append(
                 f"{profile}: soma {total:.2f} GB muito acima do orçamento {approx:.2f} GB"
             )
+    for item_id in data.get("extras") or []:
+        if item_id not in items:
+            errors.append(f"extra inexistente: {item_id}")
     return errors
 
 
@@ -262,11 +278,30 @@ async def status(
                 "installed": installed,
             }
         )
+    extras: list[dict[str, Any]] = []
+    extra_total = 0.0
+    for item in extras_items():
+        installed = _installed(item, info)
+        size = float(item.get("size_gb", 0))
+        if installed:
+            extra_total += size
+        extras.append(
+            {
+                "id": item["id"],
+                "label": item.get("label", item["id"]),
+                "kind": item.get("kind"),
+                "model": item.get("model"),
+                "size_gb": size,
+                "installed": installed,
+            }
+        )
     result: dict[str, Any] = {
         "profile": profile,
         "profiles": profiles(),
         "items": items,
+        "extras": extras,
         "installed_gb": round(total, 2),
+        "extras_gb": round(extra_total, 2),
         "ollama": info,
         "embeddings": (
             embeddings.status()
@@ -430,10 +465,12 @@ def remove(settings: Settings, profile: str | None = None) -> dict[str, Any]:
     removed: list[str] = []
     exe = ollama_exe()
     if exe:
-        for item in profile_items(profile):
+        for item in profile_items(profile) + extras_items():
             if item.get("kind") != "ollama":
                 continue
             model = str(item.get("model") or "")
+            if model in removed:
+                continue
             try:
                 subprocess.run(
                     [exe, "rm", model],

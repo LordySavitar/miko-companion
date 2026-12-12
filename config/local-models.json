@@ -77,6 +77,17 @@
       "voice_json_url": "https://huggingface.co/brunodbarros/piper-tts-pt_BR-helena-medium/resolve/main/pt_BR-helena-medium.onnx.json",
       "sha256": "4b0c1da4abe96fdecbf3c581d4f14d6411fdc0600838b824453680387b36a5e4",
       "package": "piper-tts>=1.9"
+    },
+    "vision-moondream": {
+      "kind": "ollama",
+      "label": "Visao local (Moondream)",
+      "model": "moondream",
+      "size_gb": 1.7,
+      "license": "Apache-2.0",
+      "num_ctx": 2048
     }
-  }
+  },
+  "extras": [
+    "vision-moondream"
+  ]
 }

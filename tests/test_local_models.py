@@ -52,6 +52,9 @@ def test_status_reports_installed_items(monkeypatch):
     assert chat["installed"] is False
     voice = next(item for item in data["items"] if item["kind"] == "piper")
     assert voice["installed"] is False
+    extras = {item["id"]: item for item in data["extras"]}
+    assert "vision-moondream" in extras
+    assert extras["vision-moondream"]["installed"] is False
     assert data["installed_gb"] == pytest.approx(0.48, abs=0.01)
 
 

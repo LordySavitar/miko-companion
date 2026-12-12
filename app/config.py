@@ -22,7 +22,7 @@ DEFAULTS: dict[str, Any] = {
     "persona": "config/persona.md",
     "llm": {
         "provider": "openrouter",
-        "model": "openrouter/auto",
+        "model": "openai/gpt-4o-mini",
         "base_url": "",
         "api_key_env": "OPENROUTER_API_KEY",
         "temperature": 0.8,
@@ -42,8 +42,16 @@ DEFAULTS: dict[str, Any] = {
     "stt": {"enabled": True, "model": "small", "language": "pt", "compute_type": "int8"},
     "vision": {
         "enabled": True,
+        "provider": "auto",
         "model": "",
+        "local_model": "moondream",
+        "local_mode": "describe",
+        "keep_alive": "5m",
+        "max_pixels": 768,
+        "caption_language": "en",
+        "similarity": 0.82,
         "interval": 20,
+        "local_interval": 30,
         "min_gap": 8,
     },
     "files": {
@@ -112,7 +120,7 @@ def load_dotenv(path: Path | None = None) -> None:
 @dataclass
 class LLMConfig:
     provider: str = "openrouter"
-    model: str = "openrouter/auto"
+    model: str = "openai/gpt-4o-mini"
     base_url: str = ""
     api_key_env: str = "OPENROUTER_API_KEY"
     temperature: float = 0.8
@@ -147,8 +155,16 @@ class STTConfig:
 @dataclass
 class VisionConfig:
     enabled: bool = True
+    provider: str = "auto"  # auto | cloud | local
     model: str = ""  # vazio = usa o mesmo modelo do chat (precisa aceitar imagem)
+    local_model: str = "moondream"
+    local_mode: str = "describe"  # describe | direct (futuro)
+    keep_alive: str = "5m"
+    max_pixels: int = 768
+    caption_language: str = "en"
+    similarity: float = 0.82
     interval: int = 20  # segundos entre capturas no modo tempo real
+    local_interval: int = 30  # intervalo sugerido quando a visão é local
     min_gap: int = 8  # intervalo mínimo entre comentários proativos
 
 
@@ -287,6 +303,25 @@ class Settings:
             block = {}
         block["force_local"] = bool(force_local)
         raw["offline"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_vision_provider(self, provider: str) -> None:
+        """Persiste o provedor de visão (auto/cloud/local) no settings.json."""
+        chosen = provider if provider in ("auto", "cloud", "local") else "auto"
+        self.vision.provider = chosen
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("vision")
+        if not isinstance(block, dict):
+            block = {}
+        block["provider"] = chosen
+        raw["vision"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
