@@ -61,6 +61,15 @@
     "auto_learn": true,
     "max_items": 200
   },
+  "home": {
+    "enabled": true,
+    "allow_private": true,
+    "allowlist": [],
+    "require_confirmation": true,
+    "confirmation_ttl": 60,
+    "timeout": 3.0,
+    "fake_device_url": "http://127.0.0.1:8791"
+  },
   "offline": {
     "fallback": true,
     "force_local": false,

@@ -68,6 +68,15 @@ DEFAULTS: dict[str, Any] = {
         "max_ocr_pages": 8,
     },
     "learning": {"enabled": True, "auto_learn": True, "max_items": 200},
+    "home": {
+        "enabled": True,
+        "allow_private": True,
+        "allowlist": [],
+        "require_confirmation": True,
+        "confirmation_ttl": 60,
+        "timeout": 3.0,
+        "fake_device_url": "http://127.0.0.1:8791",
+    },
     "offline": {
         "fallback": True,
         "force_local": False,
@@ -193,6 +202,17 @@ class LearningConfig:
 
 
 @dataclass
+class HomeConfig:
+    enabled: bool = True
+    allow_private: bool = True
+    allowlist: list[str] = field(default_factory=list)
+    require_confirmation: bool = True
+    confirmation_ttl: int = 60
+    timeout: float = 3.0
+    fake_device_url: str = "http://127.0.0.1:8791"
+
+
+@dataclass
 class OfflineConfig:
     fallback: bool = True
     force_local: bool = False
@@ -238,6 +258,7 @@ class Settings:
     vision: VisionConfig = field(default_factory=VisionConfig)
     files: FilesConfig = field(default_factory=FilesConfig)
     learning: LearningConfig = field(default_factory=LearningConfig)
+    home: HomeConfig = field(default_factory=HomeConfig)
     offline: OfflineConfig = field(default_factory=OfflineConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -281,6 +302,7 @@ class Settings:
             vision=_pick(VisionConfig, merged["vision"]),
             files=_pick(FilesConfig, merged["files"]),
             learning=_pick(LearningConfig, merged["learning"]),
+            home=_pick(HomeConfig, merged["home"]),
             offline=_pick(OfflineConfig, merged["offline"]),
             local=_pick(LocalConfig, merged["local"]),
             memory=_pick(MemoryConfig, merged["memory"]),

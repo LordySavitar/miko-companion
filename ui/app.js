@@ -338,6 +338,9 @@
       case "learning":
         if (window.mikoLibrary) window.mikoLibrary.refreshLearning();
         break;
+      case "home":
+        if (window.mikoHome) window.mikoHome.update(message.data);
+        break;
       case "engine":
         updateEngineTag(message.name);
         break;
@@ -446,21 +449,21 @@
       });
       el.voiceSamples.appendChild(button);
     }
-    if (cfg.sapi_ready) {
-      const sapi = document.createElement("button");
-      sapi.type = "button";
-      sapi.textContent = "▶ Voz offline (Windows)";
-      sapi.title = cfg.sapi_label || "SAPI";
-      sapi.addEventListener("click", () => previewVoice("sapi", sapi));
-      el.voiceSamples.appendChild(sapi);
-    }
     if (cfg.offline_ready) {
       const piper = document.createElement("button");
       piper.type = "button";
-      piper.textContent = "▶ Piper (experimental)";
+      piper.textContent = "▶ Voz offline (Piper)";
       piper.title = cfg.offline_label || "Piper";
       piper.addEventListener("click", () => previewVoice("piper", piper));
       el.voiceSamples.appendChild(piper);
+    }
+    if (cfg.sapi_ready) {
+      const sapi = document.createElement("button");
+      sapi.type = "button";
+      sapi.textContent = "▶ Reserva do Windows (SAPI)";
+      sapi.title = cfg.sapi_label || "SAPI";
+      sapi.addEventListener("click", () => previewVoice("sapi", sapi));
+      el.voiceSamples.appendChild(sapi);
     }
   }
 
@@ -1011,10 +1014,10 @@
     el.infoBrain.textContent = config.llm.provider + " · " + config.llm.model;
     el.infoVoice.textContent = config.tts.enabled
       ? config.tts.backend + " · " + voiceLabel() +
-        (config.tts.sapi_ready
-          ? " · offline: Windows"
-          : config.tts.offline_ready
-            ? " · offline: Piper"
+        (config.tts.offline_ready
+          ? " · offline: Piper"
+          : config.tts.sapi_ready
+            ? " · offline: Windows (SAPI)"
             : "")
       : "só texto";
     el.infoEars.textContent = config.stt.server

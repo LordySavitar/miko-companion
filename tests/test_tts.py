@@ -1,6 +1,7 @@
 import asyncio
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -86,13 +87,13 @@ def test_engine_prefers_edge_online_and_piper_offline(env, monkeypatch):
     assert tts._engine(offline=False) == "piper"
 
 
-def test_engine_order_uses_sapi_before_piper(env, monkeypatch):
+def test_engine_order_prefers_piper_offline(env, monkeypatch):
     tts = TTS(_settings())
     monkeypatch.setattr(tts, "sapi_ready", lambda: True)
     monkeypatch.setattr(tts, "piper_ready", lambda: True)
-    assert tts._engines(offline=True) == ["sapi", "piper"]
+    assert tts._engines(offline=True) == ["piper", "sapi"]
     tts._edge_down_until = 10**12
-    assert tts._engine(offline=False) == "sapi"
+    assert tts._engine(offline=False) == "piper"
 
 
 def test_sapi_voice_preference(env, monkeypatch):
@@ -192,7 +193,7 @@ def test_piper_cli_arguments(env, monkeypatch):
         return SimpleNamespace(returncode=0, stderr=b"")
 
     monkeypatch.setattr(tts_service.subprocess, "run", fake_run)
-    result = tts._piper_synth("oi", 1.18)
+    result = tts._piper_cli_synth("oi", 1.18)
     assert result is not None and result[1] == "audio/wav"
     cmd = captured["cmd"]
     assert str(binary) in cmd
@@ -200,6 +201,58 @@ def test_piper_cli_arguments(env, monkeypatch):
     assert "--length_scale" in cmd
     assert cmd[cmd.index("--length_scale") + 1] == "1.180"
     assert captured["kwargs"]["input"] == b"oi"
+
+
+def test_piper_api_synth_reuses_voice(env, monkeypatch):
+    piper_dir, voice_dir = env
+    (piper_dir / ("piper.exe" if tts_service.sys.platform == "win32" else "piper")).write_bytes(b"exe")
+    (voice_dir / "pt_BR-helena-medium.onnx").write_bytes(b"onnx")
+    tts = TTS(_settings())
+
+    class FakeVoice:
+        def __init__(self):
+            self.calls = []
+
+        def synthesize_wav(self, text, wav_file, syn_config=None):
+            self.calls.append((text, syn_config.length_scale))
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(22050)
+            wav_file.writeframes(b"\x00\x00" * 32)
+
+    voice = FakeVoice()
+    monkeypatch.setattr(tts, "_piper_voice_instance", lambda: voice)
+    fake_piper = ModuleType("piper")
+    fake_piper.SynthesisConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    monkeypatch.setitem(sys.modules, "piper", fake_piper)
+    first = tts._piper_api_synth("oi", 1.18)
+    second = tts._piper_api_synth("tudo bem", 1.0)
+    assert first is not None and first[1] == "audio/wav"
+    assert second is not None and second[1] == "audio/wav"
+    assert voice.calls == [("oi", 1.18), ("tudo bem", 1.0)]
+    assert len(first[0]) > 44
+
+
+def test_ascii_espeak_data_dir_copies_non_ascii_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(tts_service.sys, "platform", "win32")
+    source = tmp_path / "Projeto Padrão" / "espeak-ng-data"
+    source.mkdir(parents=True)
+    (source / "phontab").write_text("ok", encoding="utf-8")
+    local = tmp_path / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("PUBLIC", "")
+    dest = tts_service._ascii_espeak_data_dir(source)
+    assert dest is not None
+    assert str(dest).isascii()
+    assert (dest / "phontab").read_text(encoding="utf-8") == "ok"
+
+
+def test_ascii_espeak_data_dir_keeps_ascii_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(tts_service.sys, "platform", "win32")
+    source = tmp_path / "espeak-ng-data"
+    source.mkdir()
+    (source / "phontab").write_text("ok", encoding="utf-8")
+    assert tts_service._ascii_espeak_data_dir(source) == source
 
 
 def test_preview_offline_forces_piper(env, monkeypatch):

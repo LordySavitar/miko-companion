@@ -1,22 +1,27 @@
-"""Síntese de voz: edge-tts (nuvem), SAPI (Windows) e Piper (offline).
+"""Síntese de voz: edge-tts (nuvem), Piper (offline) e SAPI (reserva Windows).
 
-O modo padrão é `auto`: tenta o edge-tts; se falhar/estiver sem internet, usa a
-voz do Windows (SAPI, acentos corretos) e depois o Piper. O áudio é cacheado por
-motor + voz + ritmo, então mudar a velocidade não reaproveita áudio antigo.
+O modo padrão é `auto`: tenta o edge-tts; se falhar/estiver sem internet, usa o
+Piper e, se ele não estiver disponível, a voz do Windows (SAPI). O áudio é
+cacheado por motor + voz + ritmo, então mudar a velocidade não reaproveita áudio
+antigo.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import wave
 from pathlib import Path
 
 from .config import DATA_DIR, ROOT, Settings
@@ -29,6 +34,8 @@ PIPER_VOICE_DIR = DATA_DIR / "models" / "piper"
 SAPI_SCRIPT = ROOT / "scripts" / "sapi_tts.ps1"
 EDGE_COOLDOWN = 300.0
 SAPI_CACHE_TTL = 300.0
+# Muda quando o phonemizer/motor muda para não reaproveitar áudio antigo.
+PIPER_CACHE_VERSION = "1.8.0"
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 # Perfis de voz (edge-tts). O pitch/rate dão o "tempero" sem exagerar.
@@ -92,6 +99,49 @@ def sapi_rate_for(rate_delta: int) -> str:
     return f"{value:+d}%"
 
 
+def _is_ascii_path(path: Path) -> bool:
+    return all(ord(char) < 128 for char in str(path))
+
+
+def _ascii_espeak_data_dir(source: Path) -> Path | None:
+    """Copia o espeak-ng para um caminho ASCII quando necessário (Windows).
+
+    O `espeakbridge` do piper-tts 1.8.0 não abre o diretório de dados quando o
+    caminho absoluto tem caracteres não-ASCII (ex.: `Projeto Padrão`). Nesses
+    casos, copiamos os dados uma vez para um local ASCII e passamos o caminho
+    explicitamente ao Piper.
+    """
+    if sys.platform != "win32" or _is_ascii_path(source):
+        return source if source.exists() else None
+
+    candidates: list[Path] = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(Path(local) / "Miko" / "espeak-ng-data")
+    public = os.environ.get("PUBLIC")
+    if public:
+        candidates.append(Path(public) / "Miko" / "espeak-ng-data")
+    candidates.append(Path("C:/ProgramData/Miko/espeak-ng-data"))
+    candidates.append(Path(tempfile.gettempdir()) / "miko-espeak-ng-data")
+
+    for dest in candidates:
+        if not _is_ascii_path(dest):
+            continue
+        try:
+            if (dest / "phontab").exists():
+                return dest
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            staging = dest.with_name(dest.name + ".tmp")
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(source, staging)
+            shutil.rmtree(dest, ignore_errors=True)
+            staging.replace(dest)
+            return dest
+        except OSError as exc:
+            log.debug("não consegui preparar espeak-ng em %s: %s", dest, exc)
+    return None
+
+
 class TTS:
     def __init__(self, settings: Settings) -> None:
         self.cfg = settings.tts
@@ -102,6 +152,9 @@ class TTS:
         self._warned: dict[str, bool] = {}
         self._sapi_cache: list[dict[str, str]] | None = None
         self._sapi_cache_at = 0.0
+        self._piper_lock = threading.RLock()
+        self._piper_voice: object | None = None
+        self._piper_voice_key: str | None = None
 
     # ------------------------------------------------------------------ setup
 
@@ -263,10 +316,10 @@ class TTS:
         engines: list[str] = []
         if not offline and time.monotonic() >= self._edge_down_until:
             engines.append("edge")
-        if self.sapi_ready():
-            engines.append("sapi")
         if self.piper_ready():
             engines.append("piper")
+        if self.sapi_ready():
+            engines.append("sapi")
         return engines
 
     def _engine(
@@ -354,8 +407,9 @@ class TTS:
                 length_scale = length_scale_for(rate_delta)
 
             model = str(self.piper_model() or "") if engine == "piper" else ""
+            version = PIPER_CACHE_VERSION if engine == "piper" else ""
             key = hashlib.sha1(
-                f"{engine}|{voice}|{rate}|{pitch}|{volume}|{model}|"
+                f"{engine}|{voice}|{rate}|{pitch}|{volume}|{model}|{version}|"
                 f"{length_scale:.3f}|{sapi_pitch}|{sapi_rate}|{text}".encode()
             ).hexdigest()
             cache = CACHE_DIR / key
@@ -406,11 +460,7 @@ class TTS:
     async def preview(self, profile: str | None = None) -> tuple[bytes, str] | None:
         if profile in ("sapi",):
             return await self.synth(PREVIEW_TEXT, force_sapi=True)
-        if profile in ("offline",):
-            if self.sapi_ready():
-                return await self.synth(PREVIEW_TEXT, force_sapi=True)
-            return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
-        if profile in ("piper",):
+        if profile in ("offline", "piper"):
             return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
         return await self.synth(PREVIEW_TEXT, profile=profile)
 
@@ -487,7 +537,55 @@ class TTS:
             if out is not None:
                 out.unlink(missing_ok=True)
 
-    def _piper_synth(self, text: str, length_scale: float = 1.0) -> tuple[bytes, str] | None:
+    def _piper_voice_instance(self) -> object:
+        """Carrega (e reaproveita) a voz do Piper no processo."""
+        model = self.piper_model()
+        if model is None:
+            raise RuntimeError("voz do Piper não encontrada em data/models/piper")
+        key = str(model.resolve())
+        with self._piper_lock:
+            if self._piper_voice is not None and self._piper_voice_key == key:
+                return self._piper_voice
+            from piper import PiperVoice
+
+            kwargs: dict[str, object] = {}
+            try:
+                from piper.phonemize_espeak import ESPEAK_DATA_DIR
+
+                data_dir = _ascii_espeak_data_dir(Path(ESPEAK_DATA_DIR))
+                if data_dir is not None:
+                    kwargs["espeak_data_dir"] = str(data_dir)
+            except Exception:
+                log.debug("não consegui preparar o espeak-ng do Piper", exc_info=True)
+            voice = PiperVoice.load(str(model), **kwargs)
+            self._piper_voice = voice
+            self._piper_voice_key = key
+            return voice
+
+    def _piper_api_synth(
+        self, text: str, length_scale: float = 1.0
+    ) -> tuple[bytes, str] | None:
+        """Síntese in-process (mais rápida e com acentos corretos no 1.8.0)."""
+        from piper import SynthesisConfig
+
+        voice = self._piper_voice_instance()
+        buffer = io.BytesIO()
+        with self._piper_lock:
+            with wave.open(buffer, "wb") as wav:
+                voice.synthesize_wav(
+                    text,
+                    wav,
+                    syn_config=SynthesisConfig(length_scale=length_scale),
+                )
+        data = buffer.getvalue()
+        if len(data) < 44:  # WAV mínimo (cabeçalho)
+            raise RuntimeError("Piper devolveu um áudio vazio")
+        return data, "audio/wav"
+
+    def _piper_cli_synth(
+        self, text: str, length_scale: float = 1.0
+    ) -> tuple[bytes, str] | None:
+        """Reserva: usa o binário do Piper quando o pacote Python não existe."""
         binary = self.piper_bin()
         model = self.piper_model()
         if binary is None:
@@ -525,3 +623,9 @@ class TTS:
             return data, "audio/wav"
         finally:
             out.unlink(missing_ok=True)
+
+    def _piper_synth(self, text: str, length_scale: float = 1.0) -> tuple[bytes, str] | None:
+        try:
+            return self._piper_api_synth(text, length_scale)
+        except ImportError:
+            return self._piper_cli_synth(text, length_scale)

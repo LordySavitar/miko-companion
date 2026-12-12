@@ -1,0 +1,401 @@
+/* Miko — painel da casa inteligente local. */
+(function () {
+  "use strict";
+
+  const $ = (sel) => document.querySelector(sel);
+  const el = {
+    dialog: $("#homeDialog"),
+    btnHome: $("#btnHome"),
+    addSimulator: $("#homeAddSimulator"),
+    discover: $("#homeDiscover"),
+    refresh: $("#homeRefresh"),
+    pending: $("#homePending"),
+    pendingText: $("#homePendingText"),
+    confirmYes: $("#homeConfirmYes"),
+    confirmNo: $("#homeConfirmNo"),
+    rooms: $("#homeRooms"),
+    devices: $("#homeDevices"),
+    scenes: $("#homeScenes"),
+    sceneForm: $("#homeSceneForm"),
+    sceneName: $("#homeSceneName"),
+    sceneAction: $("#homeSceneAction"),
+    audit: $("#homeAudit"),
+    deviceForm: $("#homeDeviceForm"),
+    name: $("#homeName"),
+    room: $("#homeRoom"),
+    kind: $("#homeKind"),
+    adapter: $("#homeAdapter"),
+    address: $("#homeAddress"),
+    aliases: $("#homeAliases"),
+    config: $("#homeConfig"),
+  };
+
+  const KIND = {
+    light: "Luz",
+    plug: "Tomada",
+    lock: "Fechadura",
+    garage: "Portão",
+    heater: "Aquecedor",
+    sensor: "Sensor",
+    generic: "Aparelho",
+  };
+
+  let snapshot = null;
+
+  function notify(message, kind) {
+    if (window.mikoNotice) window.mikoNotice(message, kind);
+  }
+
+  async function api(path, options) {
+    const response = await fetch(path, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.detail || "HTTP " + response.status);
+    }
+    return data;
+  }
+
+  function node(tag, className, text) {
+    const item = document.createElement(tag);
+    if (className) item.className = className;
+    if (text !== undefined) item.textContent = text;
+    return item;
+  }
+
+  function update(data) {
+    if (!data) return;
+    snapshot = data;
+    render();
+  }
+
+  function render() {
+    if (!snapshot) return;
+    renderRooms();
+    renderDevices();
+    renderScenes();
+    renderAudit();
+    renderPending();
+  }
+
+  function renderRooms() {
+    if (!el.rooms) return;
+    el.rooms.innerHTML = "";
+    const rooms = snapshot.rooms || [];
+    const total = (snapshot.devices || []).length;
+    const summary = node(
+      "span",
+      "home-summary",
+      total
+        ? total + (total === 1 ? " aparelho" : " aparelhos") +
+          (rooms.length ? " em " + rooms.length + (rooms.length === 1 ? " sala" : " salas") : "")
+        : "Nenhum aparelho cadastrado ainda."
+    );
+    el.rooms.appendChild(summary);
+  }
+
+  function renderPending() {
+    if (!el.pending) return;
+    const pending = snapshot.pending;
+    el.pending.hidden = !pending;
+    if (pending) {
+      el.pendingText.textContent = pending.prompt;
+    }
+  }
+
+  function stateText(device) {
+    const state = device.state || {};
+    const feminine = ["light", "plug", "lock"].includes(device.kind);
+    const parts = [];
+    if ("on" in state) {
+      if (state.on) parts.push(feminine ? "ligada" : "ligado");
+      else parts.push(feminine ? "desligada" : "desligado");
+    }
+    if (typeof state.brightness === "number") parts.push(state.brightness + "%");
+    if ("locked" in state) parts.push(state.locked ? "trancada" : "destrancada");
+    if ("open" in state) parts.push(state.open ? "aberto" : "fechado");
+    if (typeof state.temperature === "number") parts.push(state.temperature + " °C");
+    if (state.online === false) parts.push("offline");
+    return parts.join(" · ") || "sem estado";
+  }
+
+  function renderDevices() {
+    if (!el.devices) return;
+    el.devices.innerHTML = "";
+    const devices = snapshot.devices || [];
+    if (!devices.length) {
+      const hint = node(
+        "p",
+        "hint",
+        "Cadastre um aparelho abaixo ou toque em “Adicionar simulador” para testar."
+      );
+      el.devices.appendChild(hint);
+      return;
+    }
+    const groups = new Map();
+    for (const device of devices) {
+      const room = device.room || "Sem sala";
+      if (!groups.has(room)) groups.set(room, []);
+      groups.get(room).push(device);
+    }
+    for (const [room, items] of groups) {
+      const section = node("section", "home-room");
+      section.appendChild(node("h3", "", room));
+      const grid = node("div", "home-grid");
+      for (const device of items) grid.appendChild(deviceCard(device));
+      section.appendChild(grid);
+      el.devices.appendChild(section);
+    }
+  }
+
+  function deviceCard(device) {
+    const card = node("article", "home-card");
+    const head = node("div", "home-card-head");
+    head.appendChild(node("strong", "", device.name));
+    head.appendChild(node("span", "home-kind", KIND[device.kind] || device.kind));
+    card.appendChild(head);
+    card.appendChild(node("p", "home-state", stateText(device)));
+
+    const actions = node("div", "home-card-actions");
+    const caps = device.capabilities || [];
+    const state = device.state || {};
+
+    if (caps.includes("on_off")) {
+      const on = !!state.on;
+      const button = node("button", on ? "" : "primary", on ? "Desligar" : "Ligar");
+      button.type = "button";
+      button.addEventListener("click", () => act(device, on ? "off" : "on"));
+      actions.appendChild(button);
+    }
+    if (caps.includes("lock")) {
+      const locked = state.locked !== false;
+      const button = node("button", locked ? "" : "primary", locked ? "Destrancar" : "Trancar");
+      button.type = "button";
+      button.addEventListener("click", () => act(device, locked ? "unlock" : "lock"));
+      actions.appendChild(button);
+    }
+    if (caps.includes("open_close")) {
+      const open = !!state.open;
+      const button = node("button", open ? "" : "primary", open ? "Fechar" : "Abrir");
+      button.type = "button";
+      button.addEventListener("click", () => act(device, open ? "close" : "open"));
+      actions.appendChild(button);
+    }
+
+    const remove = node("button", "danger", "Remover");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm("Remover “" + device.name + "”?")) return;
+      try {
+        const data = await api("/api/home/devices/" + encodeURIComponent(device.id), {
+          method: "DELETE",
+        });
+        update(data.state);
+        notify("Aparelho removido.");
+      } catch (err) {
+        notify("Não consegui remover: " + err.message, "error");
+      }
+    });
+    actions.appendChild(remove);
+    card.appendChild(actions);
+
+    if (caps.includes("brightness")) {
+      const row = node("label", "home-brightness");
+      row.appendChild(node("span", "", "Brilho"));
+      const range = document.createElement("input");
+      range.type = "range";
+      range.min = "0";
+      range.max = "100";
+      range.step = "5";
+      range.value = String(typeof state.brightness === "number" ? state.brightness : 100);
+      range.addEventListener("change", () => act(device, "brightness", Number(range.value)));
+      row.appendChild(range);
+      card.appendChild(row);
+    }
+    return card;
+  }
+
+  async function act(device, action, value) {
+    try {
+      const data = await api(
+        "/api/home/devices/" + encodeURIComponent(device.id) + "/action",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, value: value === undefined ? null : value }),
+        }
+      );
+      if (data.state) update(data.state);
+      if (data.reply) notify(data.reply, data.kind === "error" ? "error" : undefined);
+    } catch (err) {
+      notify("Não consegui: " + err.message, "error");
+    }
+  }
+
+  function renderScenes() {
+    if (!el.scenes) return;
+    el.scenes.innerHTML = "";
+    const scenes = snapshot.scenes || [];
+    if (!scenes.length) {
+      el.scenes.appendChild(node("li", "hint", "Nenhuma cena criada."));
+      return;
+    }
+    for (const scene of scenes) {
+      const item = node("li", "home-scene");
+      item.appendChild(node("span", "", scene.name));
+      const run = node("button", "", "Executar");
+      run.type = "button";
+      run.addEventListener("click", () => runScene(scene));
+      item.appendChild(run);
+      el.scenes.appendChild(item);
+    }
+  }
+
+  async function runScene(scene) {
+    try {
+      const data = await api(
+        "/api/home/scenes/" + encodeURIComponent(scene.id) + "/run",
+        { method: "POST" }
+      );
+      if (data.state) update(data.state);
+      if (data.reply) notify(data.reply, data.kind === "error" ? "error" : undefined);
+    } catch (err) {
+      notify("Não consegui executar a cena: " + err.message, "error");
+    }
+  }
+
+  function renderAudit() {
+    if (!el.audit) return;
+    el.audit.innerHTML = "";
+    const audit = (snapshot.audit || []).slice(0, 25);
+    if (!audit.length) {
+      el.audit.appendChild(node("li", "hint", "Nada registrado ainda."));
+      return;
+    }
+    const names = new Map((snapshot.devices || []).map((d) => [d.id, d.name]));
+    for (const entry of audit) {
+      const item = node("li", entry.ok ? "home-audit-ok" : "home-audit-error");
+      const when = String(entry.at || "").replace("T", " ").slice(0, 16);
+      const who = names.get(entry.device_id) || "casa";
+      const detail = entry.ok ? entry.detail : entry.error || entry.detail;
+      item.textContent = when + " · " + who + " · " + detail;
+      el.audit.appendChild(item);
+    }
+  }
+
+  async function confirmAction(accept) {
+    try {
+      const data = await api("/api/home/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accept: !!accept }),
+      });
+      if (data.state) update(data.state);
+      if (data.reply) notify(data.reply, data.kind === "error" ? "error" : undefined);
+    } catch (err) {
+      notify("Não consegui confirmar: " + err.message, "error");
+    }
+  }
+
+  async function addSimulator() {
+    try {
+      const data = await api("/api/home/simulator", { method: "POST" });
+      if (data.state) update(data.state);
+      notify(
+        "Simulador adicionado. Rode “python scripts/fake_device.py” se ainda não estiver rodando."
+      );
+    } catch (err) {
+      notify("Não consegui adicionar o simulador: " + err.message, "error");
+    }
+  }
+
+  async function discover() {
+    try {
+      const data = await api("/api/home/discover", { method: "POST" });
+      notify(data.message || "Descoberta indisponível nesta versão.", "notice");
+    } catch (err) {
+      notify("Não consegui procurar: " + err.message, "error");
+    }
+  }
+
+  async function addDevice(event) {
+    event.preventDefault();
+    let config = {};
+    const rawConfig = (el.config.value || "").trim();
+    if (rawConfig) {
+      try {
+        config = JSON.parse(rawConfig);
+      } catch (_) {
+        notify("A configuração JSON está inválida.", "error");
+        return;
+      }
+    }
+    const aliases = (el.aliases.value || "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    try {
+      const data = await api("/api/home/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: el.name.value.trim(),
+          room: el.room.value.trim(),
+          kind: el.kind.value,
+          adapter: el.adapter.value,
+          address: el.address.value.trim(),
+          aliases,
+          config,
+        }),
+      });
+      if (data.state) update(data.state);
+      el.deviceForm.reset();
+      notify("Aparelho adicionado.");
+    } catch (err) {
+      notify("Não consegui adicionar: " + err.message, "error");
+    }
+  }
+
+  async function createScene(event) {
+    event.preventDefault();
+    const name = (el.sceneName.value || "").trim();
+    if (!name) return;
+    const action = el.sceneAction.value === "all_on" ? "on" : "off";
+    try {
+      const data = await api("/api/home/scenes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, actions: [{ all: action }] }),
+      });
+      if (data.state) update(data.state);
+      el.sceneForm.reset();
+      notify("Cena criada.");
+    } catch (err) {
+      notify("Não consegui criar a cena: " + err.message, "error");
+    }
+  }
+
+  async function refresh() {
+    try {
+      update(await api("/api/home"));
+    } catch (err) {
+      notify("Não consegui carregar a casa: " + err.message, "error");
+    }
+  }
+
+  function open() {
+    if (!el.dialog) return;
+    if (!el.dialog.open) el.dialog.showModal();
+    refresh();
+  }
+
+  if (el.btnHome) el.btnHome.addEventListener("click", open);
+  if (el.addSimulator) el.addSimulator.addEventListener("click", addSimulator);
+  if (el.discover) el.discover.addEventListener("click", discover);
+  if (el.refresh) el.refresh.addEventListener("click", refresh);
+  if (el.confirmYes) el.confirmYes.addEventListener("click", () => confirmAction(true));
+  if (el.confirmNo) el.confirmNo.addEventListener("click", () => confirmAction(false));
+  if (el.deviceForm) el.deviceForm.addEventListener("submit", addDevice);
+  if (el.sceneForm) el.sceneForm.addEventListener("submit", createScene);
+
+  window.mikoHome = { open, update, refresh };
+})();

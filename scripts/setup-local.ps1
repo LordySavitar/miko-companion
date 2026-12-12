@@ -292,13 +292,23 @@ if ($piperItem) {
     $exePath = Join-Path $piperDir $exeName
 
     if ($piperItem.package) {
+        $wanted = $null
+        if ($piperItem.package -match "==") {
+            $wanted = ($piperItem.package -split "==")[1].Trim()
+        }
+        $current = $null
         $previous = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        & $python -c "import piper" *> $null
-        $hasPiper = ($LASTEXITCODE -eq 0)
+        if ($wanted) {
+            $current = (& $python -c "import importlib.metadata as m; print(m.version('piper-tts'))" 2>$null)
+        } else {
+            & $python -c "import piper" *> $null
+            if ($LASTEXITCODE -eq 0) { $current = "ok" }
+        }
         $ErrorActionPreference = $previous
-        if (-not $hasPiper) {
-            Step "instalando Piper (pacote piper-tts)..."
+        $needsPiper = (-not $current) -or ($wanted -and $current.ToString().Trim() -ne $wanted)
+        if ($needsPiper) {
+            Step "instalando Piper ($($piperItem.package))..."
             Invoke-Native $python @("-m", "pip", "install", $piperItem.package, "--quiet")
         }
         $candidate = Join-Path $root ".venv\Scripts\piper.exe"
@@ -349,21 +359,29 @@ if ($piperItem) {
         if ($found) { $exePath = $found.FullName }
     }
 
-    if ((Test-Path $exePath) -and (Test-Path $onnx) -and (Test-Path $json)) {
-        $probe = Join-Path $env:TEMP ("miko-piper-test-" + [guid]::NewGuid().ToString() + ".wav")
+    if ((Test-Path $onnx) -and (Test-Path $json)) {
+        $probeScript = Join-Path $env:TEMP ("miko-piper-probe-" + [guid]::NewGuid().ToString() + ".py")
+        @'
+from app.config import Settings
+from app.tts import TTS
+
+result = TTS(Settings())._piper_synth("Ola, eu sou a Miko.")
+raise SystemExit(0 if result and len(result[0]) > 1000 else 1)
+'@ | Set-Content -Path $probeScript -Encoding utf8
         $previous = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            "Ola, eu sou a Miko." | & $exePath --model $onnx --output_file $probe 2>&1 | Out-Null
+            & $python $probeScript *> $null
+            $probeOk = ($LASTEXITCODE -eq 0)
         } finally {
             $ErrorActionPreference = $previous
+            Remove-Item $probeScript -Force -ErrorAction SilentlyContinue
         }
-        if ((Test-Path $probe) -and ((Get-Item $probe).Length -gt 1000)) {
+        if ($probeOk) {
             Step "voz offline pronta"
         } else {
             Warn "Piper instalado, mas o teste de voz falhou"
         }
-        Remove-Item $probe -Force -ErrorAction SilentlyContinue
     } else {
         Warn "voz offline incompleta; confira vendor\piper e data\models\piper"
     }

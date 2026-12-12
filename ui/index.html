@@ -24,6 +24,7 @@
       <span class="tag vision-local" id="visionLocalTag" hidden>visão local</span>
       <span class="tag voice-offline" id="voiceOfflineTag" hidden>voz offline</span>
       <span class="tag" id="voiceTag">voz: —</span>
+      <button class="icon" id="btnHome" title="Casa inteligente" aria-label="Casa">🏠</button>
       <button class="icon" id="btnFiles" title="Arquivos e aprendizados" aria-label="Arquivos">📁</button>
       <button class="icon" id="btnLook" title="Olhar pela câmera" aria-label="Olhar pela câmera">👁</button>
       <button class="icon" id="btnCamera" title="Ligar/desligar câmera" aria-label="Câmera">📷</button>
@@ -347,6 +348,84 @@
   </div>
 </dialog>
 
+<dialog id="homeDialog" class="library home-dialog">
+  <form method="dialog" class="settings-head">
+    <h2>Casa</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="home-body">
+    <p class="hint">
+      Controle luzes, tomadas e fechaduras direto na rede local. Nada sai da sua casa;
+      ações críticas pedem confirmação. Para testar sem aparelho, rode
+      <code>python scripts/fake_device.py</code> e toque em “Adicionar simulador”.
+    </p>
+    <div class="home-toolbar">
+      <button type="button" class="primary" id="homeAddSimulator">Adicionar simulador</button>
+      <button type="button" id="homeDiscover">Procurar dispositivos</button>
+      <button type="button" id="homeRefresh">Atualizar</button>
+    </div>
+    <div id="homePending" class="home-pending" hidden>
+      <span id="homePendingText"></span>
+      <button type="button" class="primary" id="homeConfirmYes">Sim</button>
+      <button type="button" class="danger" id="homeConfirmNo">Não</button>
+    </div>
+    <div id="homeRooms" class="home-rooms"></div>
+    <div id="homeDevices" class="home-devices"></div>
+    <div class="home-columns">
+      <section>
+        <h3>Cenas</h3>
+        <ul id="homeScenes" class="home-scenes"></ul>
+        <form id="homeSceneForm" class="home-inline-form">
+          <input id="homeSceneName" placeholder="Nova cena" maxlength="40" required>
+          <select id="homeSceneAction">
+            <option value="all_off">desligar tudo</option>
+            <option value="all_on">ligar tudo</option>
+          </select>
+          <button type="submit">Criar</button>
+        </form>
+      </section>
+      <section>
+        <h3>Histórico</h3>
+        <ul id="homeAudit" class="home-audit"></ul>
+      </section>
+    </div>
+    <details class="home-add">
+      <summary>Adicionar aparelho manualmente</summary>
+      <form id="homeDeviceForm" class="home-device-form">
+        <label>Nome <input id="homeName" required maxlength="60" placeholder="Luz da sala"></label>
+        <label>Sala <input id="homeRoom" maxlength="40" placeholder="Sala"></label>
+        <label>Tipo
+          <select id="homeKind">
+            <option value="plug">Tomada</option>
+            <option value="light">Luz</option>
+            <option value="lock">Fechadura</option>
+            <option value="garage">Portão</option>
+            <option value="heater">Aquecedor</option>
+            <option value="sensor">Sensor</option>
+            <option value="generic">Genérico</option>
+          </select>
+        </label>
+        <label>Adaptador
+          <select id="homeAdapter">
+            <option value="fake">Simulador (fake)</option>
+            <option value="shelly">Shelly</option>
+            <option value="tasmota">Tasmota</option>
+            <option value="http">HTTP genérico</option>
+          </select>
+        </label>
+        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50"></label>
+        <label>Apelidos <input id="homeAliases" placeholder="luz da sala, abajur"></label>
+        <label class="home-config-label">Configuração JSON (HTTP genérico)
+          <textarea id="homeConfig" rows="3" spellcheck="false"
+            placeholder='{"status_path":"/status","state_map":{"on":"relay.ison"}}'></textarea>
+        </label>
+        <button type="submit" class="primary">Adicionar</button>
+      </form>
+    </details>
+  </div>
+</dialog>
+
+<script src="/static/home.js"></script>
 <script src="/static/avatar.js"></script>
 <script src="/static/live2d.js"></script>
 <script src="/static/camera.js"></script>

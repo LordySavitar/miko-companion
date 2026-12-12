@@ -35,6 +35,8 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
   adapta o jeito de responder; tudo pode ser visto, ensinado ou apagado na interface.
 - **Modo local**: com um clique (ou sem internet), ela continua respondendo com o que aprendeu,
   com a memória e com as ferramentas de arquivo. Para conversas ricas offline, use Ollama.
+- **Casa inteligente local (MVP)**: controla luzes, tomadas e fechaduras Wi-Fi por voz ou pelo
+  painel 🏠, com confirmação para ações críticas, auditoria e um simulador para testar sem aparelho.
 
 ## Requisitos
 
@@ -42,7 +44,8 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 - **Python 3.11–3.13** (recomendado 3.13). No 3.14+ o chat e a voz funcionam, mas o STT local
   (`faster-whisper`) ainda não tem wheels de onnxruntime/ctranslate2.
 - Navegador moderno (Chrome/Edge recomendados para voz)
-- Conexão com a internet se usar edge-tts e/ou OpenRouter. Com SAPI (Windows) ou Piper + Ollama tudo roda offline.
+- Conexão com a internet se usar edge-tts e/ou OpenRouter. Com Piper + Ollama tudo roda offline
+  (no Windows, o SAPI fica como reserva).
 
 ## Início rápido (Windows)
 
@@ -137,6 +140,15 @@ cp .env.example .env        # preencha a chave
     "auto_learn": true,                // captura preferências sozinha na conversa
     "max_items": 200
   },
+  "home": {
+    "enabled": true,                   // painel 🏠 e comandos de casa
+    "allow_private": true,             // aceita IPs da rede privada (192.168/10/172.16)
+    "allowlist": [],                   // CIDRs extras, se precisar
+    "require_confirmation": true,      // fechadura/portão/aquecedor pedem “sim”
+    "confirmation_ttl": 60,            // segundos para confirmar
+    "timeout": 3.0,                    // timeout de rede por aparelho
+    "fake_device_url": "http://127.0.0.1:8791"
+  },
   "offline": {
     "fallback": true,                  // se a LLM falhar, responde localmente
     "force_local": false,              // modo local sempre ligado
@@ -173,31 +185,33 @@ OPENROUTER_API_KEY=sk-or-v1-...
   Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
 - Perfis prontos na aba **Configurações → Voz**: toque para ouvir e usar; a escolha é salva
   automaticamente no `settings.json`, sem reiniciar.
-- **SAPI** (offline no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
-  com acentos corretos e pitch natural. Não baixa modelo.
-- **Piper** (offline opcional): modelo neural leve; no Windows tem um bug conhecido de acentos
-  (veja abaixo). No Linux/macOS é o motor offline principal.
+- **Piper** (offline, prioridade): modelo neural leve e natural. É o motor offline principal,
+  no Windows e no Linux/macOS.
+- **SAPI** (reserva no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
+  usada se o Piper não estiver disponível ou falhar. Não baixa modelo.
 - **none**: só texto.
 
-#### Voz offline (Windows SAPI e Piper)
+#### Voz offline (Piper e SAPI)
 
-A cadeia `auto` é: **edge-tts → SAPI (Windows) → Piper → só texto**. Se o edge falhar ou estiver
-offline, a voz do Windows assume; o Piper só entra se o SAPI não existir ou falhar.
+A cadeia `auto` é: **edge-tts → Piper → SAPI (Windows) → só texto**. Se o edge falhar ou estiver
+offline, o Piper assume; o SAPI entra só se o Piper não estiver instalado ou falhar.
 
-**SAPI (Windows):**
+**Piper (padrão offline):**
+- Voz padrão: **Helena** (`pt_BR-helena-medium`, 22 kHz, MIT), em `data/models/piper/`.
+- O projeto fixa **`piper-tts==1.8.0`**: a 1.9.x troca letras acentuadas por `?` no phonemizer
+  embutido (`café` → `caf?`). A 1.8.0 pronuncia “café, pão, coração, avô, avó, três” corretamente.
+- Em caminhos com caracteres não-ASCII (ex.: `Projeto Padrão`), a Miko copia o `espeak-ng-data`
+  para um diretório ASCII e passa o caminho explicitamente ao Piper.
+- O ritmo da personalidade vira `length_scale` (devagar 1,18 · normal 1,0 · rápido 0,89), com
+  cache separado por variante. O cache também inclui a versão do motor para não reaproveitar
+  áudio antigo após upgrade.
+- **Configurações → Voz → ▶ Voz offline (Piper)** testa a voz; o selo `voz offline` aparece no topo.
+
+**SAPI (reserva no Windows):**
 - Voz detectada automaticamente (`Microsoft Maria Desktop`); dá para fixar outra em `tts.sapi_voice`.
 - Acentos e pontuação são resolvidos pelo próprio Windows; nada de phonemizer externo.
 - Pitch via SSML (`tts.sapi_pitch`, padrão `0%`) e ritmo pela personalidade (devagar/rápido).
-- **Configurações → Voz → ▶ Voz offline (Windows)** testa a voz; o selo `voz offline` aparece no topo.
-
-**Piper (experimental no Windows):**
-- Voz padrão: **Helena** (`pt_BR-helena-medium`, 22 kHz, MIT), em `data/models/piper/`.
-- No Windows, o `piper-tts` atual troca letras acentuadas por `?` no phonemizer
-  (`café` → `caf?`), então a pronúncia fica errada. Por isso o SAPI é o padrão offline.
-- No Linux/macOS o mesmo código usa Piper normalmente; a correção via espeak-ng externo está
-  no roadmap.
-- O ritmo da personalidade vira `length_scale` (devagar 1,18 · normal 1,0 · rápido 0,89), com
-  cache separado por variante.
+- **Configurações → Voz → ▶ Reserva do Windows (SAPI)** testa a voz.
 
 ### Consumo de tokens
 
@@ -219,7 +233,10 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 `POST /api/local/warmup`, `POST /api/local/remove`; `POST /api/embeddings/rebuild`;
 `GET/PUT /api/style`, `POST /api/style/reset`, `POST /api/style/import`, `POST /api/style/preview`;
 `GET /api/vision/status`, `POST /api/vision/provider`, `POST /api/vision/warmup`;
-`POST /api/tts/profile`.
+`POST /api/tts/profile`; `GET /api/home`, `GET/POST /api/home/devices`,
+`POST /api/home/devices/{id}/action`, `POST /api/home/confirm`, `GET/POST /api/home/scenes`,
+`POST /api/home/scenes/{id}/run`, `GET /api/home/audit`, `POST /api/home/discover`,
+`POST /api/home/simulator`.
 
 ### Reconhecimento de voz
 
@@ -401,6 +418,45 @@ usam o apelido. O ritmo entra na chave do cache de áudio, então o áudio antig
 com a velocidade errada. Nada é inferido de conversa aleatória: só comandos claros e o botão de
 importar.
 
+### Casa inteligente local (Wi-Fi)
+
+O painel 🏠 controla aparelhos **na sua rede local**, sem nuvem e sem conta de fabricante.
+Esta primeira entrega cobre **HTTP local**: Shelly, Tasmota, HTTP genérico e um simulador.
+Kasa/Tapo, MQTT e Bluetooth LE entram nas próximas fases.
+
+**Como testar sem hardware**
+
+```powershell
+python scripts\fake_device.py --port 8791 --name "Tomada do café" --kind plug
+python scripts\fake_device.py --port 8793 --name "Luz da sala" --kind light
+python scripts\fake_device.py --port 8792 --name "Porta da frente" --kind lock
+```
+
+Abra **🏠 Casa → Adicionar simulador** (ou cadastre manualmente em “Adicionar aparelho”) e
+experimente:
+
+```
+acenda a tomada do café          a tomada do café está ligada?
+deixa a luz da sala em 30%       aumenta a luz da sala em 20
+destranque a porta da frente     sim
+boa noite                        apague tudo
+```
+
+- **Ações críticas** (fechadura, portão, aquecedor) pedem confirmação explícita (`sim`/`não`),
+  com timeout de 60 s. O executor valida capacidades e permissões; a LLM não escolhe URLs.
+- **Auditoria local**: cada comando e resultado fica em `data/home.db` e aparece no painel.
+- **Segurança**: só `localhost` ou IP privado/allowlist; sem redirects, com timeout curto.
+  Credenciais e configuração ficam no SQLite local, nunca no repositório.
+- **Cenas**: “boa noite” vem pronta (desliga tudo); crie outras no painel escolhendo ligar ou
+  desligar todos os aparelhos compatíveis.
+
+Rotas: `GET /api/home`, `GET/POST /api/home/devices`, `DELETE /api/home/devices/{id}`,
+`POST /api/home/devices/{id}/action`, `POST /api/home/confirm`, `GET/POST /api/home/scenes`,
+`POST /api/home/scenes/{id}/run`, `GET /api/home/audit`, `POST /api/home/discover`,
+`POST /api/home/simulator`.
+
+A descoberta automática (mDNS/SSDP/Kasa) ainda é um stub nesta versão: cadastre o IP manualmente.
+
 ### Base local (~5 GB)
 
 Para conversar **sem internet**, a Miko usa modelos pequenos rodando na sua máquina. Tudo é
@@ -429,7 +485,7 @@ O instalador:
   interface), tenta instalar via `winget`. Sem winget, mostra o link oficial e **continua** baixando
   a voz e os embeddings;
 - inicia o Ollama em segundo plano e baixa o modelo do perfil;
-- instala o Piper (`piper-tts`) e a voz offline Helena (pt-BR, MIT);
+- instala o Piper (`piper-tts==1.8.0`) e a voz offline Helena (pt-BR, MIT);
 - deixa o log em `data/local-setup.log`.
 
 Na interface, o painel mostra modelos instalados, tamanho, progresso, botão **Aquecer modelo**
@@ -500,7 +556,7 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ style.py    personalidade (tom, tamanho, emojis, voz)
    │                    ├─ vision.py   Moondream local → legenda → chat
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
-   │                    ├─ tts.py      frase → áudio (edge → SAPI → Piper) → cache
+   │                    ├─ tts.py      frase → áudio (edge → Piper → SAPI) → cache
    │                    ├─ memory.py   SQLite + FTS5 + fatos
    │                    ├─ learning.py SQLite + FTS5 de preferências/estilo
    │                    ├─ embeddings.py  vetores ONNX + recall híbrido
@@ -539,6 +595,11 @@ app/
   local_models.py  status, instalador e remoção da base local
   files.py     leitura/escrita sandbox de texto, CSV, XLSX, PDF, DOCX e áudio
   local_mode.py  intenções locais e respostas sem LLM
+  home/        casa inteligente local
+    registry.py  SQLite: aparelhos, apelidos, cenas e auditoria
+    adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
+    intents.py   comandos em português (determinísticos)
+    service.py   permissões, confirmação, execução e auditoria
   prompt.py    montagem do prompt
   tts.py       síntese de voz + cache
   usage.py     contador de tokens e custo
@@ -546,11 +607,12 @@ app/
   audio.py     limpeza de texto e divisão em frases
 ui/
   index.html, app.js, avatar.js, camera.js, handsfree.js, library.js,
-  style.js, style.css, live2d.js
+  home.js, style.js, style.css, live2d.js
 config/
   settings.example.json, local-models.json, persona.md
 scripts/
-  setup.ps1, setup-local.ps1, sapi_tts.ps1, start.ps1, start-background.ps1, stop.ps1
+  setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py,
+  start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
 
@@ -559,12 +621,16 @@ tests/
 - A visão é **amostragem**, não vídeo contínuo: um quadro JPEG a cada `interval` segundos.
   A visão local usa o Moondream (~1,7 GB), que é leve e rápido, mas tem contexto de 2K e
   português limitado — por isso ele só descreve e o chat responde. OCR de imagem não é o foco.
-- Sem Discord/Telegram, sem IoT, sem agentes/MCP (roadmap abaixo).
+- Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico) e simulador. Kasa/Tapo, MQTT,
+  descoberta automática e Bluetooth LE ficam para as próximas fases.
+- Sem Discord/Telegram, sem agentes/MCP (roadmap abaixo).
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
 - A Web Speech API depende do navegador/rede; para offline total use faster-whisper.
-- No Windows, o Piper atual troca letras acentuadas por `?` no phonemizer; use o SAPI (padrão)
-  ou aguarde a correção via espeak-ng externo. No Linux/macOS o Piper funciona normalmente.
+- Voz offline: o projeto fixa **piper-tts 1.8.0**, a última versão com acentos corretos no
+  Windows. O 1.9.x troca letras acentuadas por `?` no phonemizer embutido. Se o caminho do
+  projeto tiver caracteres não-ASCII (ex.: `Projeto Padrão`), a Miko copia o espeak-ng para um
+  diretório ASCII automaticamente. O SAPI fica como reserva.
 - A edição de planilhas no painel cobre até 200 linhas × 30 colunas; acima disso o arquivo abre
   só para leitura. Fórmulas são salvas como valores e macros `.xlsm` não são editáveis.
 - O OCR roda em CPU e é limitado a `files.max_ocr_pages` páginas por PDF (padrão 8).
@@ -580,7 +646,10 @@ tests/
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
-- [ ] Controle de casa inteligente local (Wi-Fi/Bluetooth)
+- [x] Casa inteligente local — MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
+- [ ] Casa: Kasa/Tapo, MQTT e descoberta automática (mDNS/SSDP)
+- [ ] Casa: Bluetooth LE (bleak/GATT) com allowlist e perfis por UUID
+- [ ] Casa: cenas avançadas, sensores e automações
 - [ ] Visão local em 8 GB com Qwen2.5-VL 3B (opção de qualidade)
 - [ ] Embeddings leves (model2vec/e5-small ONNX) para recall semântico
 - [ ] Resumo rolante da conversa para contextos longos

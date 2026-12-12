@@ -14,7 +14,7 @@ import uvicorn
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import files as files_service
 from . import local_mode, local_models
@@ -23,6 +23,7 @@ from .audio import SentenceBuffer, clean_for_speech
 from .brain import Brain
 from .config import DATA_DIR, UI_DIR, settings
 from .embeddings import Embeddings, rrf
+from .home import HomeService
 from .learning import Learning
 from .llm import LLM, LLMError, estimate_usage
 from .memory import Memory
@@ -44,7 +45,18 @@ embeddings = Embeddings(settings)
 style = Style(settings)
 vision = Vision(settings)
 tts = TTS(settings)
+home = HomeService(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
+CONNECTIONS: set[object] = set()
+
+
+async def _broadcast_home() -> None:
+    payload = {"type": "home", "data": home.snapshot()}
+    for conn in list(CONNECTIONS):
+        try:
+            await conn.send(payload)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - conexão pode ter caído
+            CONNECTIONS.discard(conn)
 
 EXTRACT_SYSTEM = """Você mantém a memória de longo prazo de uma companheira virtual.
 Receba uma troca de mensagens e extraia apenas FATOS duráveis e úteis sobre o usuário
@@ -146,6 +158,33 @@ class TTSProfileIn(BaseModel):
     profile: str
 
 
+class HomeDeviceIn(BaseModel):
+    name: str
+    room: str = ""
+    kind: str = "plug"
+    adapter: str = "http"
+    address: str = ""
+    capabilities: list[str] | None = None
+    config: dict[str, object] | None = None
+    aliases: list[str] | None = None
+    trusted: bool = True
+
+
+class HomeActionIn(BaseModel):
+    action: str
+    value: int | None = None
+
+
+class HomeConfirmIn(BaseModel):
+    accept: bool = True
+
+
+class HomeSceneIn(BaseModel):
+    name: str
+    actions: list[dict[str, object]] = Field(default_factory=list)
+    aliases: list[str] | None = None
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     log.info("Miko em http://%s:%s", settings.host, settings.port)
@@ -225,6 +264,7 @@ async def get_config() -> dict[str, object]:
             "roots": roots,
         },
         "learning": {"enabled": settings.learning.enabled, **learning.stats()},
+        "home": home.describe(),
         "offline": {
             "force_local": settings.offline.force_local,
             "fallback": settings.offline.fallback,
@@ -712,6 +752,130 @@ async def set_tts_profile(payload: TTSProfileIn) -> dict[str, object]:
     return {"ok": True, **tts.describe()}
 
 
+@app.get("/api/home")
+async def get_home() -> dict[str, object]:
+    return home.snapshot()
+
+
+@app.get("/api/home/devices")
+async def get_home_devices() -> dict[str, object]:
+    snapshot = home.snapshot()
+    return {"devices": snapshot["devices"], "rooms": snapshot["rooms"]}
+
+
+@app.post("/api/home/devices")
+async def add_home_device(payload: HomeDeviceIn) -> dict[str, object]:
+    try:
+        device = await home.add_device(
+            name=payload.name,
+            room=payload.room,
+            kind=payload.kind,
+            adapter=payload.adapter,
+            address=payload.address,
+            capabilities=payload.capabilities,
+            config=payload.config,
+            aliases=payload.aliases,
+            trusted=payload.trusted,
+        )
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _broadcast_home()
+    return {"ok": True, "device": device.public(), "state": home.snapshot()}
+
+
+@app.delete("/api/home/devices/{device_id}")
+async def delete_home_device(device_id: str) -> dict[str, object]:
+    removed = await home.remove_device(device_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Dispositivo não encontrado.")
+    await _broadcast_home()
+    return {"ok": True, "state": home.snapshot()}
+
+
+@app.post("/api/home/devices/{device_id}/action")
+async def home_device_action(
+    device_id: str, payload: HomeActionIn
+) -> dict[str, object]:
+    result = await home.action(device_id, payload.action, payload.value)
+    await _broadcast_home()
+    return {
+        "ok": result.kind not in ("error",),
+        "reply": result.reply,
+        "kind": result.kind,
+        "needs_confirmation": result.needs_confirmation,
+        "prompt": result.prompt,
+        "state": result.state or home.snapshot(),
+    }
+
+
+@app.post("/api/home/confirm")
+async def home_confirm(payload: HomeConfirmIn) -> dict[str, object]:
+    result = await home.confirm(payload.accept)
+    await _broadcast_home()
+    return {
+        "ok": result.kind not in ("error",),
+        "reply": result.reply,
+        "kind": result.kind,
+        "state": result.state or home.snapshot(),
+    }
+
+
+@app.get("/api/home/scenes")
+async def get_home_scenes() -> dict[str, object]:
+    return {"scenes": home.registry.list_scenes()}
+
+
+@app.post("/api/home/scenes")
+async def add_home_scene(payload: HomeSceneIn) -> dict[str, object]:
+    scene = home.registry.add_scene(payload.name, payload.actions, payload.aliases)
+    await _broadcast_home()
+    return {"ok": True, "scene": scene, "state": home.snapshot()}
+
+
+@app.post("/api/home/scenes/{scene_id}/run")
+async def run_home_scene(scene_id: str) -> dict[str, object]:
+    result = await home.run_scene(scene_id)
+    await _broadcast_home()
+    return {
+        "ok": result.kind not in ("error",),
+        "reply": result.reply,
+        "kind": result.kind,
+        "needs_confirmation": result.needs_confirmation,
+        "prompt": result.prompt,
+        "state": result.state or home.snapshot(),
+    }
+
+
+@app.get("/api/home/audit")
+async def get_home_audit(limit: int = Query(50, ge=1, le=200)) -> dict[str, object]:
+    return {"audit": home.audit(limit)}
+
+
+@app.post("/api/home/discover")
+async def discover_home() -> dict[str, object]:
+    return await home.discover()
+
+
+@app.post("/api/home/simulator")
+async def add_home_simulator(payload: HomeDeviceIn | None = None) -> dict[str, object]:
+    data = payload or HomeDeviceIn(
+        name="Tomada do café",
+        room="Cozinha",
+        kind="plug",
+        adapter="fake",
+        address=settings.home.fake_device_url,
+        capabilities=["on_off"],
+        aliases=["tomada do café", "café", "tomada da cozinha"],
+    )
+    data = data.model_copy(
+        update={
+            "adapter": "fake",
+            "address": data.address or settings.home.fake_device_url,
+        }
+    )
+    return await add_home_device(data)
+
+
 @app.post("/api/stt")
 async def transcribe(file: UploadFile = File(...)) -> JSONResponse:
     if not settings.stt.enabled or not stt_service.available():
@@ -794,6 +958,23 @@ class Connection:
                 await self.send({"type": "style", "changed": changed})
                 await self._deliver(reply)
                 memory.add_turn(self.session, "assistant", reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+
+        # Casa inteligente: comandos em português são determinísticos e não
+        # dependem da LLM (funciona online e offline).
+        if text and not proactive and settings.home.enabled:
+            try:
+                home_result = await home.handle(text)
+            except Exception:
+                log.exception("comando da casa falhou")
+                home_result = None
+            if home_result is not None:
+                if home_result.state is not None:
+                    await _broadcast_home()
+                await self._deliver(home_result.reply)
+                memory.add_turn(self.session, "assistant", home_result.reply)
                 await self.send({"type": "engine", "name": "local"})
                 await self.send({"type": "usage", "data": usage_log.snapshot()})
                 return
@@ -1307,6 +1488,7 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
     await ws.accept()
     session = re.sub(r"[^\w-]", "", session)[:64] or "default"
     conn = Connection(ws, session)
+    CONNECTIONS.add(conn)
     log.info("conexão %s (sessão %s)", ws.client, session)
     try:
         while True:
@@ -1356,6 +1538,7 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
         pass
     finally:
         conn.closed = True
+        CONNECTIONS.discard(conn)
         conn.cancel()
 
 
