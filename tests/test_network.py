@@ -83,6 +83,28 @@ def test_qr_svg(tmp_path):
     assert b"<svg" in svg
 
 
+def test_urls_use_ip_only(tmp_path):
+    manager = _manager(tmp_path, hostname="miko.local")
+    manager._ip_cache = (time.monotonic(), "192.168.0.50")
+    assert manager.urls() == ["http://192.168.0.50:8780"]
+    assert manager.host_allowed("miko.local")
+
+
+def test_revoke_all_invalidates_cookies(tmp_path):
+    manager = _manager(tmp_path)
+    pairing = manager.start_pairing()
+    result, _, status = manager.pair(
+        code=pairing["code"], name="Celular", client_host="192.168.0.50"
+    )
+    assert status == 200 and result is not None
+    assert manager.valid_cookie(result["cookie"]) is not None
+
+    manager.revoke_all()
+
+    assert manager.devices() == []
+    assert manager.valid_cookie(result["cookie"]) is None
+
+
 def test_api_requires_pairing_and_revocation(monkeypatch, tmp_path):
     settings = main.settings
     monkeypatch.setattr(settings.network, "enabled", True)

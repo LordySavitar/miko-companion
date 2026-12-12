@@ -165,14 +165,10 @@ class NetworkManager:
         if not self.enabled:
             return [f"http://127.0.0.1:{port}"]
         scheme = "https" if self.is_https else "http"
-        hosts: list[str] = []
         ip = self.lan_ip()
-        if ip:
-            hosts.append(ip)
-        hostname = (self.cfg.hostname or "").strip()
-        if hostname and hostname not in hosts:
-            hosts.append(hostname)
-        return [f"{scheme}://{host}:{port}" for host in hosts]
+        # O hostname fica no certificado e no allowlist, mas não é anunciado:
+        # sem mDNS ele não resolve no celular. O IP é o endereço confiável.
+        return [f"{scheme}://{ip}:{port}"] if ip else []
 
     def allowed_hosts(self) -> set[str]:
         hosts = {"localhost", "127.0.0.1", "::1"}

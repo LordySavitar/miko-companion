@@ -487,13 +487,17 @@ powershell -ExecutionPolicy Bypass -File scripts\network-setup.ps1
 
 O script:
 
-1. detecta o IP da LAN;
+1. detecta o IP da LAN (ou usa `-Ip 192.168.x.x`);
 2. verifica/instala o **mkcert**;
 3. gera o certificado para o IP, `miko.local`, `localhost` e `127.0.0.1`;
 4. copia o `rootCA.pem` para `data\certs\`;
 5. ativa `network.enabled` e `network.https` no `settings.json`;
-6. libera a porta 8780 no firewall **somente no perfil Private**;
-7. mostra o endereço e as instruções de instalação no Android/iPhone.
+6. libera a porta 8780 no firewall conforme o perfil da rede (`Private`/`Domain`);
+7. em rede **Public**, avisa e **não** cria a regra sem `-AllowPublic`;
+8. mostra o endereço e as instruções de instalação no Android/iPhone.
+
+O painel mostra **só o IP** (ex.: `https://192.168.0.11:8780`). `miko.local` continua no
+certificado para uso futuro, mas ainda não é anunciado por mDNS — use o IP no celular.
 
 Depois:
 
@@ -502,6 +506,17 @@ Depois:
 2. reinicie o servidor (`scripts\stop.ps1` e `scripts\start-background.ps1`);
 3. abra `https://<ip-do-pc>:8780` (ou escaneie o QR em **Configurações → Rede local**);
 4. toque em **Parear aparelho** no PC e digite o código de 6 dígitos no celular.
+
+Validado em **Android e iPhone/iPad**: HTTPS, pareamento, texto, TTS, voz, câmera, painel 🏠
+e instalação como PWA.
+
+Se a rede estiver como **Pública** e você aceitar o risco, rode:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\network-setup.ps1 -AllowPublic
+```
+
+O mais seguro é mudar a rede para **Privada** no Windows e rodar o script sem esse parâmetro.
 
 **Por que HTTPS?** O navegador só libera microfone e câmera em “contexto seguro”.
 Em HTTP na LAN, texto, TTS e o painel 🏠 funcionam, mas voz/câmera ao vivo ficam bloqueados;
@@ -514,6 +529,7 @@ a Miko mostra um aviso e oferece enviar áudio/foto pelo gravador/câmera do sis
 - Código de 6 dígitos com validade de 5 min e limite de 5 tentativas por 5 min.
 - Validação de `Host`/`Origin` e bloqueio de requisições entre sites.
 - `localhost` continua sem login; alterações de rede e revogação só pelo PC.
+- `scripts\network-off.ps1` revoga todos os aparelhos e rotaciona o segredo ao desativar.
 - **Nunca** faça port-forward da 8780 no roteador. Para acesso fora de casa, use Tailscale/WireGuard.
 
 **PWA:** com HTTPS, a interface pode ser instalada na tela de início (Android/iPhone). O service
@@ -521,11 +537,12 @@ worker guarda só o shell (HTML/CSS/JS); API, áudio e WebSocket nunca entram no
 
 **Solução de problemas**
 
-- Celular não abre: confira o IP, o firewall (perfil Private) e se o servidor está em `0.0.0.0`.
+- Celular não abre: confira o IP, o perfil da rede e o firewall; o servidor precisa estar em `0.0.0.0`.
+- Rede **Pública**: o setup não cria a regra sem `-AllowPublic`; o ideal é mudar para Privada.
 - Aviso de certificado: instale o `rootCA.pem` e confirme a confiança no Android/iPhone.
 - Voz/câmera não aparecem: confira se está em `https://`, não `http://`.
-- IP mudou: rode `scripts\network-setup.ps1` de novo ou use reserva DHCP.
-- Para desligar: `scripts\network-off.ps1` e reinicie o servidor.
+- IP mudou: rode `scripts\network-setup.ps1` de novo (ou `-Ip novo.ip`) ou use reserva DHCP.
+- Para desligar: `scripts\network-off.ps1` (revoga os aparelhos) e reinicie o servidor.
 
 Rotas novas: `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/logout`,
 `GET /api/network`, `POST /api/network/pairing`, `GET /api/network/qr`,
@@ -703,8 +720,9 @@ tests/
   descoberta automática e Bluetooth LE ficam para as próximas fases.
 - Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
   texto/TTS/casa funcionam, mas o app oferece apenas envio de áudio/foto pelo sistema.
-- O certificado inclui o IP atual; se o IP mudar, rode `scripts\network-setup.ps1` de novo ou
-  configure reserva DHCP. `miko.local` depende de mDNS e pode não resolver em todos os Windows.
+- O certificado inclui o IP atual; se o IP mudar, rode `scripts\network-setup.ps1` de novo
+  (ou `-Ip novo.ip`) ou configure reserva DHCP. `miko.local` fica no certificado, mas o painel
+  mostra só o IP porque o mDNS ainda não é anunciado.
 - Sem Discord/Telegram, sem agentes/MCP (roadmap abaixo).
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.

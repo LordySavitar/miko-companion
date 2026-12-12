@@ -1,6 +1,7 @@
 ﻿param(
     [switch]$SkipFirewall,
-    [switch]$Force
+    [switch]$AllowPublic,
+    [string]$Ip = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,14 +29,16 @@ function Find-Mkcert {
 }
 
 # ---------------------------------------------------------------- IP da LAN
-$ip = $null
-try {
-    $cfg = Get-NetIPConfiguration | Where-Object {
-        $_.IPv4DefaultGateway -ne $null -and $_.IPv4Address.IPAddress -notlike "169.254.*"
-    } | Select-Object -First 1
-    if ($cfg) { $ip = @($cfg.IPv4Address)[0].IPAddress }
-} catch {
-    $ip = $null
+$ip = $Ip
+if (-not $ip) {
+    try {
+        $cfg = Get-NetIPConfiguration | Where-Object {
+            $_.IPv4DefaultGateway -ne $null -and $_.IPv4Address.IPAddress -notlike "169.254.*"
+        } | Select-Object -First 1
+        if ($cfg) { $ip = @($cfg.IPv4Address)[0].IPAddress }
+    } catch {
+        $ip = $null
+    }
 }
 if (-not $ip) {
     try {
@@ -47,10 +50,31 @@ if (-not $ip) {
     }
 }
 if (-not $ip) {
-    Write-Host "Nao consegui detectar o IP da rede. Confira se o Wi-Fi/cabo esta conectado." -ForegroundColor Red
+    Write-Host "Nao consegui detectar o IP da rede. Use -Ip 192.168.x.x ou confira o Wi-Fi/cabo." -ForegroundColor Red
+    exit 1
+}
+$parsed = $null
+if (-not [System.Net.IPAddress]::TryParse($ip, [ref]$parsed)) {
+    Write-Host "IP invalido: $ip" -ForegroundColor Red
     exit 1
 }
 Write-Host "IP detectado: $ip" -ForegroundColor Cyan
+
+# ------------------------------------------------------------- perfil de rede
+$networkCategory = "Public"
+try {
+    $conn = Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -eq "Internet" } |
+        Select-Object -First 1
+    if ($conn) { $networkCategory = $conn.NetworkCategory.ToString() }
+} catch {
+    $networkCategory = "Public"
+}
+$firewallProfile = switch ($networkCategory) {
+    "Private" { "Private" }
+    "DomainAuthenticated" { "Domain" }
+    default { "Public" }
+}
+Write-Host "Perfil de rede: $networkCategory (firewall: $firewallProfile)" -ForegroundColor DarkCyan
 
 # ------------------------------------------------------------------- mkcert
 $mkcert = Find-Mkcert
@@ -80,7 +104,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-Write-Host "Gerando certificado para $ip, miko.local, localhost..." -ForegroundColor Cyan
+Write-Host "Gerando certificado para $ip (e miko.local opcional)..." -ForegroundColor Cyan
 & $mkcert -cert-file $cert -key-file $key $ip "miko.local" "localhost" "127.0.0.1"
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $cert) -or -not (Test-Path $key)) {
     Write-Host "Nao consegui gerar o certificado." -ForegroundColor Red
@@ -100,7 +124,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "Aviso: nao consegui instalar o segno (QR). O codigo de 6 digitos continua funcionando." -ForegroundColor Yellow
 }
 
-# --------------------------------------------------------------- configuraÃ§Ã£o
+# --------------------------------------------------------------- configuracao
 & $python -c "from app.config import Settings; s=Settings.load(); s.save_network(enabled=True, https=True, certfile='data/certs/miko.pem', keyfile='data/certs/miko-key.pem', hostname='miko.local'); print('config ok')"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Nao consegui salvar a configuracao." -ForegroundColor Red
@@ -110,23 +134,41 @@ $port = (& $python -c "from app.config import Settings; print(Settings.load().po
 if (-not $port) { $port = "8780" }
 
 # ------------------------------------------------------------------ firewall
+$firewallStatus = "nao alterado"
 if (-not $SkipFirewall) {
-    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator
-    )
-    if ($isAdmin) {
-        Remove-NetFirewallRule -DisplayName "Miko (LAN)" -ErrorAction SilentlyContinue
-        New-NetFirewallRule -DisplayName "Miko (LAN)" -Direction Inbound -Action Allow `
-            -Protocol TCP -LocalPort $port -Profile Private | Out-Null
-        Write-Host "Firewall liberado na rede privada." -ForegroundColor Green
+    $targetProfile = $firewallProfile
+    $shouldConfigure = $true
+    if ($firewallProfile -eq "Public" -and -not $AllowPublic) {
+        $shouldConfigure = $false
+        $firewallStatus = "nao configurado (rede Publica)"
+        Write-Host "Rede Publica detectada. Por seguranca, a regra nao sera criada automaticamente." -ForegroundColor Yellow
+        Write-Host "Recomendo mudar a rede para Privada nas configuracoes do Windows." -ForegroundColor Yellow
+    }
+    if ($shouldConfigure) {
+        $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator
+        )
+        if ($isAdmin) {
+            Remove-NetFirewallRule -DisplayName "Miko (LAN)" -ErrorAction SilentlyContinue
+            New-NetFirewallRule -DisplayName "Miko (LAN)" -Direction Inbound -Action Allow `
+                -Protocol TCP -LocalPort $port -Profile $targetProfile | Out-Null
+            $firewallStatus = "liberado no perfil $targetProfile"
+            Write-Host "Firewall liberado no perfil $targetProfile." -ForegroundColor Green
+        } else {
+            $firewallStatus = "pendente (precisa de admin)"
+            Write-Host "Firewall nao alterado (precisa de admin). Rode no PowerShell admin:" -ForegroundColor Yellow
+            Write-Host "  New-NetFirewallRule -DisplayName ""Miko (LAN)"" -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile $targetProfile" -ForegroundColor DarkGray
+        }
     } else {
-        Write-Host "Firewall nao alterado (precisa de admin). Rode no PowerShell admin:" -ForegroundColor Yellow
-        Write-Host "  New-NetFirewallRule -DisplayName ""Miko (LAN)"" -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Private" -ForegroundColor DarkGray
+        Write-Host "Se aceitar o risco em rede Publica, rode como admin:" -ForegroundColor Yellow
+        Write-Host "  New-NetFirewallRule -DisplayName ""Miko (LAN)"" -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Public" -ForegroundColor DarkGray
+        Write-Host "Ou rode este script com -AllowPublic." -ForegroundColor DarkGray
     }
 }
 
 Write-Host ""
 Write-Host "Rede local configurada." -ForegroundColor Green
+Write-Host "Perfil de rede: $networkCategory | Firewall: $firewallStatus" -ForegroundColor DarkCyan
 Write-Host "No PC:      https://127.0.0.1:$port"
 Write-Host "No celular: https://${ip}:$port"
 Write-Host ""
@@ -138,6 +180,6 @@ Write-Host "2) Reinicie o servidor: scripts\stop.ps1 ; scripts\start-background.
 Write-Host "3) Abra https://${ip}:$port no celular e gere o codigo em Configuracoes > Rede local."
 Write-Host ""
 Write-Host "Dica: rode scripts\serve-ca.ps1 para baixar a CA pelo celular na rede local." -ForegroundColor DarkGray
-
+Write-Host "Observacao: miko.local nao e anunciado por mDNS; use o IP no celular." -ForegroundColor DarkGray
 
 exit 0

@@ -7,7 +7,7 @@ if (-not (Test-Path $python)) {
     exit 1
 }
 
-& $python -c "from app.config import Settings; s=Settings.load(); s.save_network(enabled=False, https=False, certfile=s.network.certfile, keyfile=s.network.keyfile, hostname=s.network.hostname); print('rede desativada')"
+& $python -c "from app.config import Settings; from app.network import NetworkManager; s=Settings.load(); n=NetworkManager(s); n.revoke_all(); s.save_network(enabled=False, https=False, certfile=s.network.certfile, keyfile=s.network.keyfile, hostname=s.network.hostname); print('rede desativada e aparelhos revogados')"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
