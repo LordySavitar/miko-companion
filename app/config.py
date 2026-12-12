@@ -48,6 +48,10 @@ DEFAULTS: dict[str, Any] = {
         "model": "",
         "local_model": "moondream",
         "local_mode": "describe",
+        "mode": "auto",
+        "realtime_mode": "describe",
+        "ocr_lang": "pt",
+        "objects_max": 8,
         "keep_alive": "5m",
         "max_pixels": 768,
         "caption_language": "en",
@@ -185,6 +189,10 @@ class VisionConfig:
     model: str = ""  # vazio = usa o mesmo modelo do chat (precisa aceitar imagem)
     local_model: str = "moondream"
     local_mode: str = "describe"  # describe | direct (futuro)
+    mode: str = "auto"  # auto | describe | read | objects
+    realtime_mode: str = "describe"
+    ocr_lang: str = "pt"
+    objects_max: int = 8
     keep_alive: str = "5m"
     max_pixels: int = 768
     caption_language: str = "en"
@@ -363,10 +371,26 @@ class Settings:
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
 
-    def save_vision_provider(self, provider: str) -> None:
-        """Persiste o provedor de visão (auto/cloud/local) no settings.json."""
-        chosen = provider if provider in ("auto", "cloud", "local") else "auto"
-        self.vision.provider = chosen
+    def save_vision(
+        self,
+        *,
+        provider: str | None = None,
+        mode: str | None = None,
+        ocr_lang: str | None = None,
+    ) -> None:
+        """Persiste provedor, modo da câmera e idioma do OCR."""
+        updates: dict[str, Any] = {}
+        if provider in ("auto", "cloud", "local"):
+            self.vision.provider = provider
+            updates["provider"] = provider
+        if mode in ("auto", "describe", "read", "objects"):
+            self.vision.mode = mode
+            updates["mode"] = mode
+        if ocr_lang in ("pt", "en"):
+            self.vision.ocr_lang = ocr_lang
+            updates["ocr_lang"] = ocr_lang
+        if not updates:
+            return
         raw: dict[str, Any] = {}
         if SETTINGS_FILE.exists():
             try:
@@ -376,11 +400,16 @@ class Settings:
         block = raw.get("vision")
         if not isinstance(block, dict):
             block = {}
-        block["provider"] = chosen
+        block.update(updates)
         raw["vision"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+
+    def save_vision_provider(self, provider: str) -> None:
+        """Persiste o provedor de visão (auto/cloud/local) no settings.json."""
+        chosen = provider if provider in ("auto", "cloud", "local") else "auto"
+        self.save_vision(provider=chosen)
 
     def save_tts(
         self, voice: str, rate: str, pitch: str, volume: str

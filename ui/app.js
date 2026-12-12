@@ -24,9 +24,22 @@
     cameraPip: $("#cameraPip"),
     cameraVideo: $("#cameraVideo"),
     btnLook: $("#btnLook"),
+    btnReadText: $("#btnReadText"),
+    btnObjects: $("#btnObjects"),
     btnCamera: $("#btnCamera"),
     realtimeToggle: $("#realtimeToggle"),
     visionInterval: $("#visionInterval"),
+    visionMode: $("#visionMode"),
+    visionOcrLang: $("#visionOcrLang"),
+    visionPanel: $("#visionPanel"),
+    visionPanelTitle: $("#visionPanelTitle"),
+    visionPanelClose: $("#visionPanelClose"),
+    visionText: $("#visionText"),
+    visionObjects: $("#visionObjects"),
+    visionCaption: $("#visionCaption"),
+    visionCopy: $("#visionCopy"),
+    visionSave: $("#visionSave"),
+    visionAsk: $("#visionAsk"),
     dialog: $("#settingsDialog"),
     btnSettings: $("#btnSettings"),
     btnFiles: $("#btnFiles"),
@@ -355,6 +368,12 @@
           el.visionLocalTag.hidden = message.name !== "local";
         }
         break;
+      case "vision_text":
+        showVisionText(message.text || "", message.mode || "read");
+        break;
+      case "vision_objects":
+        showVisionObjects(message.objects || [], message.caption || "", message.mode || "objects");
+        break;
       case "style":
         refreshConfig().catch(() => {});
         if (window.mikoStyle) window.mikoStyle.refresh();
@@ -509,6 +528,117 @@
       button.classList.remove("playing");
       addNotice("O navegador bloqueou o áudio; clique de novo.", "error");
     });
+  }
+
+  let lastVisionText = "";
+  let lastVisionObjects = [];
+  let lastVisionCaption = "";
+
+  function showVisionPanel(title) {
+    if (!el.visionPanel) return;
+    el.visionPanel.hidden = false;
+    if (el.visionPanelTitle) el.visionPanelTitle.textContent = title;
+  }
+
+  function hideVisionPanel() {
+    if (el.visionPanel) el.visionPanel.hidden = true;
+  }
+
+  function showVisionText(text, mode) {
+    lastVisionText = text || "";
+    lastVisionObjects = [];
+    lastVisionCaption = "";
+    showVisionPanel(mode === "auto" ? "Texto lido" : "Texto lido pela câmera");
+    if (el.visionText) {
+      el.visionText.hidden = false;
+      el.visionText.textContent = lastVisionText;
+    }
+    if (el.visionObjects) el.visionObjects.hidden = true;
+    if (el.visionCaption) el.visionCaption.hidden = true;
+  }
+
+  function showVisionObjects(objects, caption, mode) {
+    lastVisionText = "";
+    lastVisionObjects = Array.isArray(objects) ? objects : [];
+    lastVisionCaption = caption || "";
+    showVisionPanel("Objetos reconhecidos");
+    if (el.visionText) el.visionText.hidden = true;
+    if (el.visionObjects) {
+      el.visionObjects.hidden = false;
+      el.visionObjects.innerHTML = "";
+      for (const label of lastVisionObjects) {
+        const chip = document.createElement("span");
+        chip.className = "vision-chip";
+        chip.textContent = label;
+        el.visionObjects.appendChild(chip);
+      }
+      if (!lastVisionObjects.length) {
+        const empty = document.createElement("span");
+        empty.className = "hint";
+        empty.textContent = "Nenhum objeto reconhecido.";
+        el.visionObjects.appendChild(empty);
+      }
+    }
+    if (el.visionCaption) {
+      el.visionCaption.hidden = !lastVisionCaption;
+      el.visionCaption.textContent = lastVisionCaption;
+    }
+  }
+
+  function visionClipboardText() {
+    if (lastVisionText) return lastVisionText;
+    const parts = [];
+    if (lastVisionObjects.length) parts.push(lastVisionObjects.join(", "));
+    if (lastVisionCaption) parts.push(lastVisionCaption);
+    return parts.join("\n");
+  }
+
+  function copyVision() {
+    const text = visionClipboardText();
+    if (!text) return;
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(
+        () => addNotice("Texto da câmera copiado."),
+        () => addNotice("Não consegui copiar o texto.", "error")
+      );
+      return;
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    try {
+      document.execCommand("copy");
+      addNotice("Texto da câmera copiado.");
+    } catch (_) {
+      addNotice("Copie manualmente o texto da câmera.", "notice");
+    }
+    area.remove();
+  }
+
+  function saveVision() {
+    const text = visionClipboardText();
+    if (!text) return;
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "miko-camera.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    addNotice("Texto da câmera salvo em .txt.");
+  }
+
+  function askVision() {
+    const text = visionClipboardText();
+    if (!text) return;
+    hideVisionPanel();
+    submit(
+      "Sobre o que a câmera acabou de ler:\n" +
+        text +
+        "\n\nO que você acha?"
+    );
   }
 
   function submit(text) {
@@ -977,7 +1107,7 @@
     startRealtime();
   }
 
-  async function manualLook() {
+  async function manualLook(mode = "") {
     if (!window.isSecureContext) {
       addNotice("Câmera ao vivo precisa de HTTPS; escolha uma foto.", "notice");
       pickPhoto();
@@ -987,16 +1117,17 @@
       const ok = await enableCamera();
       if (!ok) return;
     }
-    await shotAndLook(false, el.input.value.trim());
+    await shotAndLook(false, el.input.value.trim(), mode);
   }
 
-  async function shotAndLook(proactive, text = "") {
+  async function shotAndLook(proactive, text = "", mode = "") {
     if (!camera || !camera.active) return false;
     const shot = await waitForShot();
     if (!shot) {
       if (!proactive) addNotice("A câmera ainda não entregou um quadro.", "error");
       return false;
     }
+    if (!proactive) hideVisionPanel();
 
     const minGap = Math.max(4, Number(visionCfg().min_gap) || 8) * 1000;
     if (proactive) {
@@ -1020,15 +1151,25 @@
     player.stop();
     lastLookHash = shot.hash;
     lastLookAt = Date.now();
-    addMessage("user", text ? "👁 " + text : "👁 mostrando a câmera");
+    const labels = {
+      read: "📖 lendo texto",
+      objects: "🔎 procurando objetos",
+      auto: "👁 olhando e lendo",
+    };
+    addMessage(
+      "user",
+      (labels[mode] || "👁 mostrando a câmera") + (text ? ": " + text : "")
+    );
     if (text) {
       el.input.value = "";
       autoresize();
     }
     state.busy = true;
     if (avatar) avatar.setMood("thinking");
-    setState("olhando…");
-    if (!send({ type: "look", image: shot.data, text, proactive: false })) {
+    setState(
+      mode === "read" ? "lendo…" : mode === "objects" ? "reconhecendo…" : "olhando…"
+    );
+    if (!send({ type: "look", image: shot.data, text, proactive: false, mode })) {
       state.busy = false;
       setState("pronta");
       addNotice("Sem conexão com o servidor.", "error");
@@ -1107,11 +1248,15 @@
       ? (vision.model || config.llm.model) + (vision.model ? "" : " (mesmo do chat)")
       : "desativada";
     el.visionProvider.value = vision.provider || "auto";
+    if (el.visionMode) el.visionMode.value = vision.mode || "auto";
+    if (el.visionOcrLang) el.visionOcrLang.value = vision.ocr_lang || "pt";
     el.visionInterval.textContent = Math.max(5, Number(vision.interval) || 20);
     el.realtimeToggle.disabled = !visionOn;
     el.realtimeToggle.checked = realtime;
     el.btnCamera.hidden = !visionOn;
     el.btnLook.hidden = !visionOn;
+    if (el.btnReadText) el.btnReadText.hidden = !visionOn;
+    if (el.btnObjects) el.btnObjects.hidden = !visionOn;
     el.infoMemory.textContent = config.memory
       ? config.memory.facts + " fatos · " + config.memory.turns + " falas"
       : "—";
@@ -1339,6 +1484,8 @@
   function renderVisionStatus(data) {
     if (!data) return;
     el.visionProvider.value = data.provider || "auto";
+    if (el.visionMode && data.mode) el.visionMode.value = data.mode;
+    if (el.visionOcrLang && data.ocr_lang) el.visionOcrLang.value = data.ocr_lang;
     const parts = [];
     if (data.installed) parts.push("Moondream instalada");
     else parts.push("não instalada (~1,7 GB)");
@@ -1381,6 +1528,26 @@
       await refreshConfig();
     } catch (err) {
       addNotice("Não consegui mudar a visão: " + err.message, "error");
+    }
+  }
+
+  async function setVisionConfig() {
+    try {
+      const response = await fetch("/api/vision/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: el.visionMode.value,
+          ocr_lang: el.visionOcrLang.value,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
+      renderVisionStatus(payload);
+      addNotice("Modo da câmera atualizado.");
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui mudar o modo da câmera: " + err.message, "error");
     }
   }
 
@@ -1527,8 +1694,14 @@
     el.btnWipe.addEventListener("click", wipeMemory);
     el.btnResetUsage.addEventListener("click", resetUsage);
     el.btnCamera.addEventListener("click", toggleCamera);
-    el.btnLook.addEventListener("click", manualLook);
+    el.btnLook.addEventListener("click", () => manualLook(""));
+    if (el.btnReadText) el.btnReadText.addEventListener("click", () => manualLook("read"));
+    if (el.btnObjects) el.btnObjects.addEventListener("click", () => manualLook("objects"));
     el.realtimeToggle.addEventListener("change", onRealtimeChange);
+    if (el.visionPanelClose) el.visionPanelClose.addEventListener("click", hideVisionPanel);
+    if (el.visionCopy) el.visionCopy.addEventListener("click", copyVision);
+    if (el.visionSave) el.visionSave.addEventListener("click", saveVision);
+    if (el.visionAsk) el.visionAsk.addEventListener("click", askVision);
     el.btnFiles.addEventListener("click", () => openLibrary("files"));
     el.btnFilesSettings.addEventListener("click", () => {
       el.dialog.close();
@@ -1547,6 +1720,8 @@
     el.btnLocalWarm.addEventListener("click", warmLocal);
     el.btnLocalRemove.addEventListener("click", removeLocal);
     el.visionProvider.addEventListener("change", setVisionProvider);
+    if (el.visionMode) el.visionMode.addEventListener("change", setVisionConfig);
+    if (el.visionOcrLang) el.visionOcrLang.addEventListener("change", setVisionConfig);
     el.btnVisionInstall.addEventListener("click", installVision);
     el.btnVisionWarm.addEventListener("click", warmVision);
     window.addEventListener("pagehide", () => {

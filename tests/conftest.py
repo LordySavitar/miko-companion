@@ -40,6 +40,10 @@ def _offline_defaults(monkeypatch, tmp_path):
     # embeddings exigem modelo baixado; os testes ligam quando querem testá-los
     monkeypatch.setattr(main.settings.local, "embeddings", False)
     monkeypatch.setattr(main.settings.vision, "provider", "auto")
+    # os testes antigos de câmera esperam o modo de descrição; os novos ligam
+    # read/objects/auto explicitamente.
+    monkeypatch.setattr(main.settings.vision, "mode", "describe")
+    monkeypatch.setattr(main.settings.vision, "realtime_mode", "describe")
     # a rede local é uma escolha do usuário; os testes rodam sem ela por padrão
     monkeypatch.setattr(main.settings.network, "enabled", False)
     monkeypatch.setattr(main.settings.network, "https", False)

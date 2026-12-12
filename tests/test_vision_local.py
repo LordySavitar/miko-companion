@@ -135,13 +135,13 @@ class FakeVision:
     def is_similar(self, previous, current):
         return self.similar
 
-    def context_block(self, caption):
+    def context_block(self, caption="", text="", objects=None):
         return "CAPTION: " + caption
 
-    def user_note(self, caption):
+    def user_note(self, caption="", text="", objects=None):
         return "\n\n[Visão local] " + caption
 
-    def proactive_message(self, previous, caption):
+    def proactive_message(self, previous, caption="", text="", objects=None):
         return "PROACTIVE " + caption
 
     async def status(self):

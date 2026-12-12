@@ -32,6 +32,8 @@
       <button class="icon" id="btnHome" title="Casa inteligente" aria-label="Casa">🏠</button>
       <button class="icon" id="btnFiles" title="Arquivos e aprendizados" aria-label="Arquivos">📁</button>
       <button class="icon" id="btnLook" title="Olhar pela câmera" aria-label="Olhar pela câmera">👁</button>
+      <button class="icon" id="btnReadText" title="Ler texto pela câmera" aria-label="Ler texto pela câmera">📖</button>
+      <button class="icon" id="btnObjects" title="Reconhecer objetos pela câmera" aria-label="Reconhecer objetos">🔎</button>
       <button class="icon" id="btnCamera" title="Ligar/desligar câmera" aria-label="Câmera">📷</button>
       <button class="icon" id="btnSettings" title="Configurações" aria-label="Configurações">⚙</button>
     </div>
@@ -43,6 +45,20 @@
       <div class="camera-pip" id="cameraPip" hidden>
         <video id="cameraVideo" autoplay muted playsinline></video>
         <span class="camera-rec">câmera</span>
+      </div>
+      <div id="visionPanel" class="vision-panel" hidden>
+        <div class="vision-panel-head">
+          <strong id="visionPanelTitle">Leitura da câmera</strong>
+          <button type="button" class="icon" id="visionPanelClose" aria-label="Fechar">✕</button>
+        </div>
+        <pre id="visionText" class="vision-text" hidden></pre>
+        <div id="visionObjects" class="vision-objects" hidden></div>
+        <div id="visionCaption" class="vision-caption hint" hidden></div>
+        <div class="vision-actions">
+          <button type="button" id="visionCopy">Copiar</button>
+          <button type="button" id="visionSave">Salvar .txt</button>
+          <button type="button" id="visionAsk">Perguntar</button>
+        </div>
       </div>
       <div class="stage-foot">
         <span id="stateLabel">conectando…</span>
@@ -168,6 +184,20 @@
           <option value="auto">Automático (nuvem → local)</option>
           <option value="cloud">Nuvem</option>
           <option value="local">Local (Moondream)</option>
+        </select>
+      </label>
+      <label>Modo padrão da câmera
+        <select id="visionMode">
+          <option value="auto">Automático (texto → descrição)</option>
+          <option value="describe">Descrever cena</option>
+          <option value="read">Ler texto</option>
+          <option value="objects">Reconhecer objetos</option>
+        </select>
+      </label>
+      <label>Idioma do OCR
+        <select id="visionOcrLang">
+          <option value="pt">Português</option>
+          <option value="en">Inglês</option>
         </select>
       </label>
       <label class="switch-row">

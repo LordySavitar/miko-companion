@@ -28,6 +28,7 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
   com boca/expressão reagindo ao áudio.
 - **Câmera opcional**: mostre um objeto, um corte de cabelo ou sua expressão e ela comenta; no modo
   **Assistente em tempo real** ela olha sozinha de tempos em tempos e só fala quando algo muda.
+  Também lê texto (OCR local) e lista objetos da cena.
 - **Cérebro híbrido**: OpenRouter, Ollama local ou qualquer API OpenAI-compatível, trocável por config.
 - **Ferramentas locais de arquivo**: lê e edita texto/CSV, planilhas XLSX, PDF e DOCX, lista e
   pesquisa pastas e transcreve áudios — usando Python local, sem depender da LLM.
@@ -120,6 +121,10 @@ cp .env.example .env        # preencha a chave
     "model": "",                       // nuvem (vazio = mesmo modelo do chat)
     "local_model": "moondream",        // visão local (Ollama)
     "local_mode": "describe",          // Moondream descreve; o chat responde
+    "mode": "auto",                    // auto | describe | read | objects
+    "realtime_mode": "describe",       // modo usado no assistente em tempo real
+    "ocr_lang": "pt",                  // OCR local (RapidOCR)
+    "objects_max": 8,                  // máximo de objetos na lista
     "keep_alive": "5m",                // descarrega o Moondream da RAM
     "max_pixels": 768,
     "caption_language": "en",          // Moondream entende melhor inglês
@@ -249,7 +254,8 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 `POST /api/local/install`, `GET /api/local/job`, `POST /api/local/job/cancel`,
 `POST /api/local/warmup`, `POST /api/local/remove`; `POST /api/embeddings/rebuild`;
 `GET/PUT /api/style`, `POST /api/style/reset`, `POST /api/style/import`, `POST /api/style/preview`;
-`GET /api/vision/status`, `POST /api/vision/provider`, `POST /api/vision/warmup`;
+`GET /api/vision/status`, `POST /api/vision/provider`, `POST /api/vision/config`,
+`POST /api/vision/warmup`;
 `POST /api/tts/profile`; `GET /api/home`, `GET/POST /api/home/devices`,
 `POST /api/home/devices/{id}/action`, `POST /api/home/confirm`, `GET/POST /api/home/scenes`,
 `POST /api/home/scenes/{id}/run`, `GET /api/home/audit`, `POST /api/home/discover`,
@@ -274,6 +280,8 @@ A câmera é **desligada por padrão** e só funciona depois de um clique seu. N
 - **📷** liga/desliga a câmera (o quadro aparece em um PiP no canto do avatar).
 - **👁** tira uma foto na hora e pergunta a opinião dela — bom para mostrar um objeto, uma roupa
   ou perguntar "como ficou meu cabelo?".
+- **📖** lê o texto visível (placas, papéis, telas) com OCR local e mostra no painel.
+- **🔎** lista os principais objetos da cena e comenta.
 - **Configurações → Assistente em tempo real** liga o modo contínuo: a cada `vision.interval`
   segundos ela tira um quadro, compara com o anterior e só comenta se a cena mudou. Se achar que
   não vale interromper, responde `[silêncio]` e não fala nada.
@@ -285,8 +293,9 @@ Enquanto a Miko está pensando ou falando, o microfone é pausado para ela não 
 
 **Privacidade:** os quadros são capturados no navegador, reduzidos para no máximo 768 px (JPEG),
 enviados por WebSocket na hora e **descartados**. O áudio da fala é enviado apenas para `/api/stt`
-(transcrição local) e também é descartado. O Miko não grava imagem nem áudio em disco. A imagem é
-enviada ao provedor do modelo de visão escolhido (OpenRouter/OpenAI/Ollama) para ser analisada.
+(transcrição local) e também é descartado. O Miko não grava imagem nem áudio em disco. No modo
+`describe`, a imagem é enviada ao provedor de visão escolhido (OpenRouter/OpenAI/Ollama). Nos
+modos `read`/`objects`, OCR e lista de objetos rodam localmente e a imagem não sai da máquina.
 
 **Modelo:** se `vision.model` ficar vazio, a nuvem usa o mesmo modelo do chat — ele precisa aceitar
 imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
@@ -303,6 +312,24 @@ imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
   "local_mode": "describe"
 }
 ```
+
+### Ler texto e reconhecer objetos (local)
+
+- **OCR:** o RapidOCR já instalado para PDFs também lê quadros da câmera. O padrão é `pt`
+  (também há `en`); o texto aparece em um painel com **Copiar**, **Salvar .txt** e **Perguntar**.
+- **Objetos:** o Moondream devolve uma lista curta de objetos (em inglês) e a Miko traduz os
+  nomes mais comuns para português. Sem detector de caixas nesta versão.
+- **Modos:**
+  - `auto` — tenta OCR; se houver texto, usa o texto; se não, descreve e lista objetos;
+  - `read` — só OCR;
+  - `objects` — descrição + lista de objetos;
+  - `describe` — só a descrição atual.
+- **Tudo local:** OCR, lista de objetos e Moondream rodam no PC. Nos modos `read` e `objects`, a
+  imagem **não** é enviada para a nuvem; o chat recebe apenas o texto/objetos.
+- **Tempo real:** continua em `describe` por padrão. OCR a cada quadro seria pesado e repetitivo;
+  use os botões 📖/🔎 ou aumente o intervalo.
+- **Limites:** letra pequena, foto torta, reflexo ou baixa luz podem atrapalhar o OCR; a lista de
+  objetos é aproximada e não substitui um detector dedicado.
 
 ### Visão local (Moondream)
 
@@ -321,7 +348,7 @@ Como funciona:
 2. ele devolve uma descrição objetiva da cena;
 3. o cérebro normal (nuvem, Ollama ou modo local) responde em português, com memória e estilo.
 
-O seletor **Visão** tem três modos:
+O seletor **Provedor de visão** tem três modos:
 
 - **Automático**: nuvem primeiro; cai para o Moondream se a nuvem estiver bloqueada/offline.
 - **Nuvem**: só o modelo multimodal remoto.
@@ -681,7 +708,8 @@ app/
   memory.py    SQLite/FTS5, fatos
   learning.py  aprendizados (SQLite/FTS5) e captura heurística
   style.py     personalidade (tom, tamanho, emojis, voz) e prévia
-  vision.py    visão local: Moondream descreve e o cérebro responde
+  vision.py    visão local: Moondream descreve/lista objetos; OCR e modos da câmera
+  ocr.py       RapidOCR compartilhado (PDFs, arquivos e câmera)
   embeddings.py  busca semântica local (fastembed + SQLite) e recall híbrido
   brain.py     cadeia nuvem → Ollama → determinístico
   local_models.py  status, instalador e remoção da base local
@@ -715,7 +743,9 @@ tests/
 
 - A visão é **amostragem**, não vídeo contínuo: um quadro JPEG a cada `interval` segundos.
   A visão local usa o Moondream (~1,7 GB), que é leve e rápido, mas tem contexto de 2K e
-  português limitado — por isso ele só descreve e o chat responde. OCR de imagem não é o foco.
+  português limitado — por isso ele descreve/listas objetos em inglês e o chat responde em
+  português. O OCR é local (RapidOCR) e funciona melhor em texto impresso nítido; manuscrito,
+  reflexo e baixa luz ainda erram. A lista de objetos é aproximada e ainda não tem caixas.
 - Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico) e simulador. Kasa/Tapo, MQTT,
   descoberta automática e Bluetooth LE ficam para as próximas fases.
 - Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
@@ -746,6 +776,7 @@ tests/
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
+- [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [ ] Casa: Kasa/Tapo, MQTT e descoberta automática (mDNS/SSDP)

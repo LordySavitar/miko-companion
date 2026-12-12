@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import ocr as ocr_service
 from . import stt as stt_service
 from .config import ROOT, Settings
 
@@ -252,40 +253,22 @@ def _read_spreadsheet(path: Path, max_rows: int, max_cols: int) -> tuple[str, di
     return "\n\n".join(parts), {"sheets": sheets}
 
 
-_ocr_engine_instance: Any = None
-_ocr_error: str | None = None
-
-
 def ocr_available() -> bool:
     """OCR local (rapidocr + pypdfium2) opcional, sem PyTorch."""
+    if not ocr_service.available():
+        return False
     try:
         import pypdfium2  # noqa: F401
-        import rapidocr  # noqa: F401
     except ImportError:
         return False
     return True
 
 
-def _ocr_engine():
-    global _ocr_engine_instance, _ocr_error
-    if _ocr_engine_instance is not None:
-        return _ocr_engine_instance
-    try:
-        from rapidocr import RapidOCR
-
-        _ocr_engine_instance = RapidOCR()
-    except Exception as exc:
-        _ocr_error = str(exc)
-        raise FileError(f"OCR indisponível: {exc}") from exc
-    return _ocr_engine_instance
-
-
 def _ocr_image(image: Any) -> str:
-    import numpy as np
-
-    result = _ocr_engine()(np.asarray(image))
-    texts = getattr(result, "txts", None) or ()
-    return "\n".join(str(text).strip() for text in texts if str(text).strip())
+    try:
+        return ocr_service.ocr_image(image).text
+    except ocr_service.OcrError as exc:
+        raise FileError(str(exc)) from exc
 
 
 def _ocr_pdf(path: Path, max_pages: int) -> tuple[str, int]:

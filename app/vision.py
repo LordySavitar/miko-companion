@@ -7,6 +7,8 @@ normal do chat, que mantém persona, memória e português.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 import time
@@ -15,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from . import ocr
 from .config import Settings
 
 log = logging.getLogger("miko.vision")
@@ -29,6 +32,79 @@ CAPTION_PROMPT_PT = (
     "Describe this image briefly in Portuguese. "
     "Mention people, objects, clothing, setting and facial expression if visible."
 )
+OBJECTS_PROMPT = (
+    "List the main objects in this image as a comma-separated list in English. "
+    "Use short names, up to 8 items. Do not describe. "
+    "Example: person, table, cup, laptop, chair."
+)
+
+# Moondream responde melhor em inglês; traduzimos os rótulos mais comuns.
+OBJECTS_PT = {
+    "person": "pessoa",
+    "people": "pessoas",
+    "man": "homem",
+    "woman": "mulher",
+    "child": "criança",
+    "face": "rosto",
+    "hand": "mão",
+    "dog": "cachorro",
+    "cat": "gato",
+    "bird": "pássaro",
+    "cup": "xícara",
+    "urn": "xícara",
+    "mug": "caneca",
+    "glass": "copo",
+    "bottle": "garrafa",
+    "spoon": "colher",
+    "fork": "garfo",
+    "knife": "faca",
+    "plate": "prato",
+    "bowl": "tigela",
+    "saucer": "pires",
+    "table": "mesa",
+    "chair": "cadeira",
+    "sofa": "sofá",
+    "couch": "sofá",
+    "bed": "cama",
+    "door": "porta",
+    "window": "janela",
+    "laptop": "notebook",
+    "computer": "computador",
+    "keyboard": "teclado",
+    "mouse": "mouse",
+    "phone": "celular",
+    "tv": "televisão",
+    "book": "livro",
+    "paper": "papel",
+    "pen": "caneta",
+    "pencil": "lápis",
+    "bag": "bolsa",
+    "backpack": "mochila",
+    "car": "carro",
+    "bicycle": "bicicleta",
+    "bike": "bicicleta",
+    "food": "comida",
+    "cake": "bolo",
+    "bread": "pão",
+    "apple": "maçã",
+    "banana": "banana",
+    "coffee": "café",
+    "tea": "chá",
+    "water": "água",
+    "plant": "planta",
+    "flower": "flor",
+    "tree": "árvore",
+    "sky": "céu",
+    "building": "prédio",
+    "street": "rua",
+    "sign": "placa",
+    "text": "texto",
+    "screen": "tela",
+    "wall": "parede",
+    "floor": "chão",
+    "urn of coffee": "xícara de café",
+    "cup of coffee": "xícara de café",
+}
 
 STOPWORDS = {
     "a", "o", "as", "os", "de", "do", "da", "dos", "das", "um", "uma", "uns", "umas",
@@ -48,6 +124,22 @@ class Caption:
     engine: str
     model: str
     usage: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class VisionResult:
+    caption: str = ""
+    text: str = ""
+    objects: list[str] = field(default_factory=list)
+    engine: str = "local"
+    model: str = ""
+    mode: str = "describe"
+    usage: dict[str, Any] = field(default_factory=dict)
+    elapsed: float = 0.0
+
+    def signature(self) -> str:
+        parts = [self.caption, self.text, " ".join(self.objects)]
+        return " | ".join(part for part in parts if part).strip()
 
 
 class Vision:
@@ -126,6 +218,10 @@ class Vision:
             "local_mode": self.cfg.local_mode,
             "caption_language": self.cfg.caption_language,
             "similarity": self.cfg.similarity,
+            "mode": self.cfg.mode,
+            "realtime_mode": self.cfg.realtime_mode,
+            "ocr_lang": self.cfg.ocr_lang,
+            "ocr_available": ocr.available(),
             "interval": (
                 self.cfg.local_interval if self.provider == "local" else self.cfg.interval
             ),
@@ -197,6 +293,210 @@ class Vision:
             usage = {}
         return Caption(text=text, engine="local", model=self.cfg.local_model, usage=usage)
 
+    @staticmethod
+    def _translate_object(label: str) -> str:
+        clean = " ".join((label or "").strip().strip(".,;:!?").split()).lower()
+        if not clean:
+            return ""
+        if clean in OBJECTS_PT:
+            return OBJECTS_PT[clean]
+        # "urn of coffee" / "cup of coffee"
+        if "coffee" in clean and ("cup" in clean or "urn" in clean):
+            return OBJECTS_PT["cup of coffee"]
+        words = [OBJECTS_PT.get(word, word) for word in clean.split()]
+        return " ".join(words)
+
+    def _objects_from_text(self, raw: str) -> tuple[str, list[str]]:
+        text = (raw or "").strip()
+        if not text:
+            return "", []
+        caption = ""
+        values: list[str] = []
+        data: Any = None
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            match = re.search(r"\{.*\}", text, re.DOTALL)
+            if match:
+                try:
+                    data = json.loads(match.group(0))
+                except json.JSONDecodeError:
+                    data = None
+        if isinstance(data, dict):
+            caption = str(data.get("caption") or "").strip()
+            raw_values = data.get("objects") or []
+            values = [str(item) for item in raw_values] if isinstance(raw_values, list) else []
+        elif isinstance(data, list):
+            values = [str(item) for item in data]
+        else:
+            # Lista simples: "cup, saucer, spoon." ou uma por linha.
+            for line in re.split(r"[\n;]+", text):
+                for item in line.split(","):
+                    value = item.strip()
+                    if value:
+                        values.append(value)
+        objects: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            label = self._translate_object(value)
+            if not label:
+                continue
+            key = label.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            objects.append(label[:40])
+        limit = max(1, int(self.cfg.objects_max or 8))
+        return caption or (text if not objects else ""), objects[:limit]
+
+    async def _list_objects(self, image: str) -> tuple[list[str], dict[str, Any]]:
+        payload = {
+            "model": self.cfg.local_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": OBJECTS_PROMPT,
+                    "images": [self._image_base64(image)],
+                }
+            ],
+            "stream": False,
+            "keep_alive": self.cfg.keep_alive or "5m",
+            "options": {
+                "temperature": 0.1,
+                "num_predict": 100,
+                "num_ctx": 2048,
+            },
+        }
+        data = await self._post_chat(payload)
+        raw = str((data.get("message") or {}).get("content") or "").strip()
+        _, objects = self._objects_from_text(raw)
+        usage = {
+            "prompt": int(data.get("prompt_eval_count") or 0),
+            "completion": int(data.get("eval_count") or 0),
+            "cost": None,
+            "estimated": False,
+        }
+        if not usage["prompt"] and not usage["completion"]:
+            usage = {}
+        return objects, usage
+
+    async def read_text(self, image: str) -> ocr.OcrResult:
+        if not ocr.available():
+            raise VisionError("OCR local indisponível; instale rapidocr.")
+        language = (self.cfg.ocr_lang or "pt").strip().lower()
+        try:
+            return await asyncio.to_thread(ocr.ocr_data_url, image, language)
+        except ocr.OcrError as exc:
+            raise VisionError(str(exc)) from exc
+
+    async def caption_objects(self, image: str) -> tuple[Caption, list[str]]:
+        info = await self.local_status()
+        if not info["running"]:
+            raise VisionError("O Ollama não está rodando para a visão local.")
+        if not info["installed"]:
+            raise VisionError(
+                f"O modelo de visão '{self.cfg.local_model}' não está instalado."
+            )
+        caption_result: Caption | None = None
+        caption_error: VisionError | None = None
+        objects: list[str] = []
+        object_usage: dict[str, Any] = {}
+        results = await asyncio.gather(
+            self.caption(image),
+            self._list_objects(image),
+            return_exceptions=True,
+        )
+        caption_value, object_value = results
+        if isinstance(caption_value, Caption):
+            caption_result = caption_value
+        elif isinstance(caption_value, VisionError):
+            caption_error = caption_value
+        if isinstance(object_value, tuple) and len(object_value) == 2:
+            objects = list(object_value[0])
+            object_usage = dict(object_value[1])
+        if caption_result is None:
+            if not objects:
+                raise caption_error or VisionError("A visão local não respondeu.")
+            caption_result = Caption(
+                text=", ".join(objects),
+                engine="local",
+                model=self.cfg.local_model,
+                usage=object_usage,
+            )
+        else:
+            usage = dict(caption_result.usage or {})
+            for key in ("prompt", "completion"):
+                usage[key] = int(usage.get(key) or 0) + int(object_usage.get(key) or 0)
+            if usage["prompt"] or usage["completion"]:
+                usage["cost"] = None
+                usage["estimated"] = False
+            caption_result.usage = usage
+        return caption_result, objects
+
+    async def analyze(self, image: str, mode: str | None = None) -> VisionResult:
+        started = time.monotonic()
+        chosen = (mode or self.cfg.mode or "describe").strip().lower()
+        if chosen not in ("describe", "read", "objects", "auto"):
+            chosen = "describe"
+
+        if chosen == "describe":
+            caption = await self.caption(image)
+            return VisionResult(
+                caption=caption.text,
+                engine=caption.engine,
+                model=caption.model,
+                mode=chosen,
+                usage=caption.usage,
+                elapsed=round(time.monotonic() - started, 2),
+            )
+
+        if chosen == "read":
+            result = await self.read_text(image)
+            return VisionResult(
+                text=result.text,
+                engine="ocr",
+                model="rapidocr",
+                mode=chosen,
+                elapsed=round(time.monotonic() - started, 2),
+            )
+
+        if chosen == "objects":
+            caption, objects = await self.caption_objects(image)
+            return VisionResult(
+                caption=caption.text,
+                objects=objects,
+                engine="local",
+                model=caption.model,
+                mode=chosen,
+                usage=caption.usage,
+                elapsed=round(time.monotonic() - started, 2),
+            )
+
+        # auto: tenta OCR primeiro; se houver texto, não gasta o Moondream.
+        result = None
+        try:
+            result = await self.read_text(image)
+        except VisionError as exc:
+            log.debug("OCR indisponível no modo auto: %s", exc)
+        if result is not None and result.text.strip():
+            return VisionResult(
+                text=result.text,
+                engine="ocr",
+                model="rapidocr",
+                mode=chosen,
+                elapsed=round(time.monotonic() - started, 2),
+            )
+        caption, objects = await self.caption_objects(image)
+        return VisionResult(
+            caption=caption.text,
+            objects=objects,
+            engine="local",
+            model=caption.model,
+            mode=chosen,
+            usage=caption.usage,
+            elapsed=round(time.monotonic() - started, 2),
+        )
+
     async def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = (self.settings.local.ollama_url or "http://127.0.0.1:11434").rstrip("/")
         try:
@@ -236,10 +536,18 @@ class Vision:
         except httpx.HTTPError as exc:
             raise VisionError(f"Falha ao aquecer a visão local: {exc}") from exc
         self._health = None
+        ocr_info: dict[str, Any]
+        try:
+            ocr_info = await asyncio.to_thread(
+                ocr.warmup, (self.cfg.ocr_lang or "pt").lower()
+            )
+        except Exception as exc:  # noqa: BLE001 - OCR é um extra
+            ocr_info = {"ok": False, "error": str(exc)}
         return {
             "ok": True,
             "model": self.cfg.local_model,
             "seconds": round(time.monotonic() - started, 1),
+            "ocr": ocr_info,
         }
 
     # ----------------------------------------------------------- comparação
@@ -265,31 +573,65 @@ class Vision:
 
     # ------------------------------------------------------------- contexto
 
-    def context_block(self, caption: str) -> str:
+    def _vision_sections(
+        self, caption: str = "", text: str = "", objects: list[str] | None = None
+    ) -> str:
+        parts: list[str] = []
+        if caption:
+            parts.append(f"[Descrição da câmera]\n{caption}")
+        if text:
+            parts.append(f"[Texto lido pela câmera]\n{text}")
+        if objects:
+            parts.append("[Objetos reconhecidos: " + ", ".join(objects) + "]")
+        return "\n\n".join(parts)
+
+    def context_block(
+        self,
+        caption: str = "",
+        text: str = "",
+        objects: list[str] | None = None,
+    ) -> str:
+        body = self._vision_sections(caption, text, objects)
+        if not body:
+            return ""
         return (
-            "[Visão local — descrição objetiva da câmera]\n"
-            f"{caption}\n"
-            "[Fim da descrição]\n"
-            "Use a descrição para responder como Miko; se ele mostrou um objeto, roupa ou "
-            "expressão, opine de forma natural e carinhosa. Não invente além dela e nunca "
-            "diga que não consegue ver quando a descrição estiver presente."
+            "[Visão local — informação objetiva da câmera]\n"
+            f"{body}\n"
+            "[Fim da visão]\n"
+            "Use essas informações para responder como Miko; se ele mostrou um objeto, roupa, "
+            "texto ou expressão, opine de forma natural e carinhosa. Não invente além delas e "
+            "nunca diga que não consegue ver quando houver informação presente."
         )
 
-    def user_note(self, caption: str) -> str:
+    def user_note(
+        self,
+        caption: str = "",
+        text: str = "",
+        objects: list[str] | None = None,
+    ) -> str:
+        body = self._vision_sections(caption, text, objects)
         return (
             "\n\n[Visão local — você acabou de olhar pela câmera]\n"
-            f"{caption}\n"
-            "Responda à pergunta usando essa descrição. Se ele mostrou um objeto, roupa ou "
-            "expressão, comente de forma natural e carinhosa. Não diga que não vê nada."
+            f"{body}\n"
+            "Responda à pergunta usando essas informações. Se houver texto, leia/responda "
+            "com base nele; se houver objetos, comente de forma natural e carinhosa. "
+            "Não diga que não vê nada."
         )
 
-    def proactive_message(self, previous: str | None, caption: str) -> str:
+    def proactive_message(
+        self,
+        previous: str | None,
+        caption: str,
+        text: str = "",
+        objects: list[str] | None = None,
+    ) -> str:
         before = previous or "(primeira olhada)"
+        body = self._vision_sections(caption, text, objects)
         return (
             "[Modo tempo real — visão local]\n"
-            f"Descrição anterior: {before}\n"
-            f"Descrição atual: {caption}\n"
-            "Se houver algo novo, uma mudança de expressão ou emoção que valha um comentário, "
-            "diga UMA frase curta e natural, em português, como Miko. "
+            f"Informação anterior: {before}\n"
+            f"Informação atual:\n{body}\n"
+            "Se houver algo novo, uma mudança de expressão, texto ou objeto que valha um "
+            "comentário, diga UMA frase curta e natural, em português, como Miko. "
             "Se nada mudou ou não vale a pena interromper, responda exatamente [silêncio]."
         )

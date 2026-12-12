@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from . import files as files_service
 from . import local_mode, local_models
+from . import ocr as ocr_service
 from . import stt as stt_service
 from .audio import SentenceBuffer, clean_for_speech
 from .brain import Brain
@@ -41,7 +42,7 @@ from .prompt import build_messages
 from .style import ENUMS, Style
 from .tts import PROFILES, TTS
 from .usage import Usage
-from .vision import Vision, VisionError
+from .vision import Vision, VisionError, VisionResult
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -167,6 +168,12 @@ class VisionProviderIn(BaseModel):
 
 class TTSProfileIn(BaseModel):
     profile: str
+
+
+class VisionConfigIn(BaseModel):
+    provider: str | None = None
+    mode: str | None = None
+    ocr_lang: str | None = None
 
 
 class HomeDeviceIn(BaseModel):
@@ -417,6 +424,11 @@ async def get_config() -> dict[str, object]:
             "model": llm.vision_model,
             "local_model": settings.vision.local_model,
             "local_mode": settings.vision.local_mode,
+            "mode": settings.vision.mode,
+            "realtime_mode": settings.vision.realtime_mode,
+            "ocr_lang": settings.vision.ocr_lang,
+            "ocr_available": ocr_service.available(),
+            "objects_max": settings.vision.objects_max,
             "caption_language": settings.vision.caption_language,
             "interval": (
                 settings.vision.local_interval
@@ -599,6 +611,17 @@ async def vision_status() -> dict[str, object]:
 @app.post("/api/vision/provider")
 async def set_vision_provider(payload: VisionProviderIn) -> dict[str, object]:
     settings.save_vision_provider(payload.provider)
+    vision._health = None
+    return {"ok": True, **await vision.status()}
+
+
+@app.post("/api/vision/config")
+async def set_vision_config(payload: VisionConfigIn) -> dict[str, object]:
+    settings.save_vision(
+        provider=payload.provider,
+        mode=payload.mode,
+        ocr_lang=payload.ocr_lang,
+    )
     vision._health = None
     return {"ok": True, **await vision.status()}
 
@@ -1087,27 +1110,90 @@ class Connection:
             if task and not task.done():
                 task.cancel()
 
+    async def _send_vision_events(self, result: VisionResult) -> None:
+        if result.text:
+            await self.send(
+                {
+                    "type": "vision_text",
+                    "text": result.text,
+                    "engine": result.engine,
+                    "mode": result.mode,
+                }
+            )
+        if result.objects:
+            await self.send(
+                {
+                    "type": "vision_objects",
+                    "objects": result.objects,
+                    "caption": result.caption,
+                    "engine": result.engine,
+                    "mode": result.mode,
+                }
+            )
+
+    @staticmethod
+    def _vision_reply(result: VisionResult) -> str:
+        if result.text:
+            return "Pela câmera, li:\n" + result.text
+        if result.objects:
+            extra = (". " + result.caption) if result.caption else ""
+            return "Pela câmera, vi: " + ", ".join(result.objects) + extra
+        if result.caption:
+            return "Pela câmera, vejo: " + result.caption
+        return "Não consegui extrair nada da imagem."
+
     # ------------------------------------------------------------------ turno
 
-    async def handle(self, text: str, image: str | None = None) -> None:
+    async def _analyze_image(self, image: str, mode: str) -> VisionResult:
+        if mode == "describe":
+            cap = await vision.caption(image)
+            return VisionResult(
+                caption=cap.text,
+                engine=cap.engine,
+                model=cap.model,
+                usage=cap.usage,
+                mode=mode,
+            )
+        return await vision.analyze(image, mode=mode)
+
+    async def handle(
+        self, text: str, image: str | None = None, mode: str | None = None
+    ) -> None:
         text = text.strip()
         if not text and not image:
             return
         self.cancel()
-        self.task = asyncio.create_task(self._turn(text, image=image))
+        self.task = asyncio.create_task(self._turn(text, image=image, mode=mode))
 
-    async def look(self, text: str, image: str, proactive: bool = False) -> None:
+    async def look(
+        self,
+        text: str,
+        image: str,
+        proactive: bool = False,
+        mode: str | None = None,
+    ) -> None:
         self.cancel()
         self.task = asyncio.create_task(
-            self._turn(text, image=image, proactive=proactive)
+            self._turn(text, image=image, proactive=proactive, mode=mode)
         )
 
     async def _turn(
-        self, text: str, image: str | None = None, proactive: bool = False
+        self,
+        text: str,
+        image: str | None = None,
+        proactive: bool = False,
+        mode: str | None = None,
     ) -> None:
         text = text.strip()
         if proactive and not image:
             return
+        requested_mode = (mode or "").strip().lower()
+        if not requested_mode:
+            requested_mode = (
+                settings.vision.realtime_mode if proactive else settings.vision.mode
+            )
+        if requested_mode not in ("describe", "read", "objects", "auto"):
+            requested_mode = "describe"
         user_text = text or ("[mostrou a câmera]" if image else "")
         if not user_text:
             return
@@ -1196,9 +1282,9 @@ class Connection:
         if settings.offline.force_local:
             if image:
                 plan = vision.plan(cloud_blocked=True, offline=True)
-                if plan == "local":
+                if plan == "local" or requested_mode in ("read", "objects", "auto"):
                     try:
-                        cap = await vision.caption(image)
+                        result = await self._analyze_image(image, requested_mode)
                     except VisionError as exc:
                         if proactive:
                             await self.send({"type": "vision_skip"})
@@ -1215,21 +1301,25 @@ class Connection:
                         await self.send({"type": "engine", "name": "local"})
                         await self.send({"type": "usage", "data": usage_log.snapshot()})
                         return
-                    if cap.usage:
-                        usage_log.record(**cap.usage)
+                    if result.usage:
+                        usage_log.record(**result.usage)
+                    await self._send_vision_events(result)
                     await self.send({"type": "vision_engine", "name": "local"})
+                    signature = result.signature()
                     if proactive:
-                        if vision.is_similar(self.last_caption, cap.text):
+                        if vision.is_similar(self.last_caption, signature):
                             await self.send({"type": "vision_skip"})
                             await self.send(
                                 {"type": "usage", "data": usage_log.snapshot()}
                             )
                             return
-                        self.last_caption = cap.text
-                        reply = "Vi uma mudança: " + cap.text
+                        self.last_caption = signature
+                        reply = "Vi uma mudança: " + (
+                            result.caption or result.text or ", ".join(result.objects)
+                        )
                     else:
-                        self.last_caption = cap.text
-                        reply = "Pela câmera, vejo: " + cap.text
+                        self.last_caption = signature
+                        reply = self._vision_reply(result)
                 else:
                     reply = (
                         "Estou no modo local e não consigo analisar a câmera agora. "
@@ -1289,6 +1379,8 @@ class Connection:
         tool_context = action.context if action is not None else ""
         vision_engine: str | None = None
         caption: str | None = None
+        read_text: str | None = None
+        objects: list[str] = []
         previous_caption: str | None = None
         if image:
             plan = vision.plan(
@@ -1305,9 +1397,14 @@ class Connection:
                 await self.send({"type": "engine", "name": "local"})
                 await self.send({"type": "usage", "data": usage_log.snapshot()})
                 return
-            if plan == "local":
+            local_needed = plan == "local" or requested_mode in (
+                "read",
+                "objects",
+                "auto",
+            )
+            if local_needed:
                 try:
-                    cap = await vision.caption(image)
+                    result = await self._analyze_image(image, requested_mode)
                 except VisionError as exc:
                     log.warning("visão local falhou: %s", exc)
                     reply = f"Não consegui usar a visão local: {exc}"
@@ -1320,24 +1417,55 @@ class Connection:
                     await self.send({"type": "engine", "name": "local"})
                     await self.send({"type": "usage", "data": usage_log.snapshot()})
                     return
-                caption = cap.text
+                caption = result.caption or None
+                read_text = result.text or None
+                objects = result.objects
                 vision_engine = "local"
-                if cap.usage:
-                    usage_log.record(**cap.usage)
+                if result.usage:
+                    usage_log.record(**result.usage)
+                await self._send_vision_events(result)
+
+                if requested_mode == "read" and not read_text:
+                    reply = "Não encontrei texto legível na imagem."
+                    if proactive:
+                        await self.send({"type": "vision_engine", "name": "local"})
+                        await self.send({"type": "vision_skip"})
+                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        return
+                    await self.send({"type": "vision_engine", "name": "local"})
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                if requested_mode == "objects" and not objects and not caption:
+                    reply = "Não consegui reconhecer objetos na imagem."
+                    if proactive:
+                        await self.send({"type": "vision_engine", "name": "local"})
+                        await self.send({"type": "vision_skip"})
+                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        return
+                    await self.send({"type": "vision_engine", "name": "local"})
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+
+                signature = result.signature()
                 if proactive:
-                    if vision.is_similar(self.last_caption, caption):
+                    if vision.is_similar(self.last_caption, signature):
                         await self.send({"type": "vision_engine", "name": "local"})
                         await self.send({"type": "vision_skip"})
                         await self.send({"type": "usage", "data": usage_log.snapshot()})
                         return
                     previous_caption = self.last_caption
-                    self.last_caption = caption
+                    self.last_caption = signature
                 else:
-                    self.last_caption = caption
+                    self.last_caption = signature
+                block = vision.context_block(caption or "", read_text or "", objects)
                 tool_context = (
-                    (tool_context + "\n\n" + vision.context_block(caption))
-                    if tool_context
-                    else vision.context_block(caption)
+                    (tool_context + "\n\n" + block) if tool_context else block
                 )
             else:
                 vision_engine = "cloud"
@@ -1351,20 +1479,27 @@ class Connection:
             tool_context,
             style.prompt_block(),
         )
-        if image and not caption:
+        has_vision = bool(caption or read_text or objects)
+        if image and not has_vision:
             messages = _with_image(messages, image, proactive)
-        elif proactive and caption:
+        elif proactive and has_vision:
             messages.append(
                 {
                     "role": "user",
-                    "content": vision.proactive_message(previous_caption, caption),
+                    "content": vision.proactive_message(
+                        previous_caption,
+                        caption or "",
+                        read_text or "",
+                        objects,
+                    ),
                 }
             )
-        elif caption:
+        elif has_vision:
             for message in reversed(messages):
                 if message.get("role") == "user":
                     message["content"] = (
-                        str(message.get("content") or "") + vision.user_note(caption)
+                        str(message.get("content") or "")
+                        + vision.user_note(caption or "", read_text or "", objects)
                     )
                     break
 
@@ -1392,13 +1527,14 @@ class Connection:
             queue.put_nowait(sentence)
 
         try:
-            model = llm.vision_model if (image and not caption) else None
+            needs_image = bool(image and not has_vision)
+            model = llm.vision_model if needs_image else None
             async for token in brain.stream(
                 messages,
                 cloud=llm,
                 usage=turn_usage,
                 model=model,
-                image=bool(image and not caption),
+                image=needs_image,
                 max_tokens=style.max_tokens(settings.llm.max_tokens),
             ):
                 pieces.append(token)
@@ -1685,7 +1821,11 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
                         {"type": "error", "message": "Imagem inválida ou grande demais."}
                     )
                     continue
-                await conn.handle(str(message.get("text", "")), image=image)
+                await conn.handle(
+                    str(message.get("text", "")),
+                    image=image,
+                    mode=message.get("mode"),
+                )
             elif kind == "look":
                 if not settings.vision.enabled:
                     await conn.send(
@@ -1702,6 +1842,7 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
                     str(message.get("text", "")),
                     image,
                     proactive=bool(message.get("proactive")),
+                    mode=message.get("mode"),
                 )
             elif kind == "stop":
                 conn.cancel()
