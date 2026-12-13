@@ -239,6 +239,30 @@ def test_offline_forces_local_with_edge_backend(env, monkeypatch):
     assert tts._engines(offline=False) == ["edge"]
 
 
+def test_warmup_edge_and_cooldown(env, monkeypatch):
+    tts = TTS(_settings())
+    calls = []
+
+    async def fake_edge_synth(text, voice, rate, pitch, volume):
+        calls.append(text)
+        return b"RIFF" + b"\x00" * 40, "audio/wav"
+
+    monkeypatch.setattr(tts, "_edge_synth", fake_edge_synth)
+
+    first = asyncio.run(tts.warmup(force=True))
+    second = asyncio.run(tts.warmup())
+
+    assert first["ok"] is True
+    assert second.get("cached") is True
+    assert calls == ["Oi"]
+
+
+def test_warmup_skips_offline(env):
+    tts = TTS(_settings())
+    result = asyncio.run(tts.warmup(force=True, offline=True))
+    assert result["ok"] is False
+
+
 def test_backend_piper_without_files(env):
     tts = TTS(_settings(backend="piper"))
     assert tts._engine(offline=False) is None

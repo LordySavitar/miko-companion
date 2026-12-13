@@ -233,6 +233,13 @@ OPENROUTER_API_KEY=sk-or-v1-...
   usada se o Piper não estiver disponível ou falhar. Não baixa modelo.
 - **none**: só texto.
 
+**Continuidade:** o cliente corta o silêncio artificial que o edge-tts coloca no fim de frases
+curtas (ex.: `Claro!` vinha com ~1,3 s de cauda; fica ~0,18 s). Frases curtas iniciais também
+esperam até 1,5 s pelo próximo áudio antes de começar, para não abrir um buraco no meio da fala.
+O servidor aquece a conexão do edge-tts no startup/reconexão. Ainda assim, o edge pode ficar
+mais lento que o tempo real em alguns momentos; para conversa contínua e 100% local, use
+**Piper** no seletor de motor.
+
 #### Voz offline (Piper e SAPI)
 
 A cadeia `auto` é: **edge-tts → Piper → SAPI (Windows) → só texto**. Se o edge falhar ou estiver

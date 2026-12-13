@@ -166,6 +166,8 @@ class TTS:
         self._piper_lock = threading.RLock()
         self._piper_voice: object | None = None
         self._piper_voice_key: str | None = None
+        self._last_warmup = 0.0
+        self._warmup_ok: bool | None = None
 
     # ------------------------------------------------------------------ setup
 
@@ -526,6 +528,31 @@ class TTS:
         if profile in ("offline", "piper"):
             return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
         return await self.synth(PREVIEW_TEXT, profile=profile)
+
+    async def warmup(self, *, force: bool = False, offline: bool = False) -> dict[str, object]:
+        """Aquece a conexão do edge-tts; a primeira síntese pode levar segundos."""
+        now = time.monotonic()
+        if not force and now - self._last_warmup < 60:
+            return {"ok": self._warmup_ok, "cached": True}
+        self._last_warmup = now
+        if offline or not self.edge_enabled:
+            self._warmup_ok = False
+            return {"ok": False, "reason": "edge desativado"}
+        try:
+            result = await self._edge_synth(
+                "Oi",
+                self.cfg.voice,
+                self.cfg.rate,
+                self.cfg.pitch,
+                self.cfg.volume,
+            )
+        except Exception as exc:  # noqa: BLE001 - aquecimento é opcional
+            log.debug("aquecimento do edge falhou: %s", exc)
+            self._warmup_ok = False
+            return {"ok": False, "error": str(exc)}
+        self._warmup_ok = bool(result)
+        log.info("edge-tts aquecido (%s)", self.cfg.voice)
+        return {"ok": self._warmup_ok}
 
     async def _edge_synth(
         self, text: str, voice: str, rate: str, pitch: str, volume: str

@@ -170,26 +170,55 @@
         console.warn("não decodifiquei o áudio", mime, err);
         return;
       }
-      this.queue.push(audio);
+      const duration = this.trimmedDuration(audio);
+      if (duration < 0.05) return;
+      this.queue.push({ buffer: audio, duration });
       if (!this.current) this.next();
     }
 
+    // O edge-tts preenche frases curtas ("Claro!") com ~1 s de silêncio no fim.
+    // Mantemos só uma cauda curta para a próxima frase começar naturalmente.
+    trimmedDuration(audio) {
+      const threshold = 0.004;
+      const tail = 0.18;
+      const channels = [];
+      for (let ch = 0; ch < audio.numberOfChannels; ch += 1) {
+        channels.push(audio.getChannelData(ch));
+      }
+      let last = audio.length - 1;
+      for (; last >= 0; last -= 1) {
+        let loud = false;
+        for (const data of channels) {
+          if (Math.abs(data[last]) > threshold) {
+            loud = true;
+            break;
+          }
+        }
+        if (loud) break;
+      }
+      if (last < 0) return 0;
+      return Math.min(
+        audio.duration,
+        (last + 1) / audio.sampleRate + tail
+      );
+    }
+
     next() {
-      const buffer = this.queue.shift();
-      if (!buffer) {
+      const item = this.queue.shift();
+      if (!item) {
         this.current = null;
         if (this.onstate) this.onstate(false);
         return;
       }
       const source = this.ctx.createBufferSource();
-      source.buffer = buffer;
+      source.buffer = item.buffer;
       source.connect(this.analyser);
       source.onended = () => {
         if (this.current === source) this.current = null;
         this.next();
       };
       this.current = source;
-      source.start();
+      source.start(0, 0, item.duration);
       if (this.onstate) this.onstate(true);
     }
 

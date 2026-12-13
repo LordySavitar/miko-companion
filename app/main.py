@@ -267,11 +267,19 @@ async def lifespan(_app: FastAPI):
             )
     log.info("cérebro: %s / %s", llm.provider, llm.cfg.model)
     log.info("voz: %s (%s)", tts.backend, tts.cfg.voice)
+    warmup_task: asyncio.Task | None = None
+    warmup = getattr(tts, "warmup", None)
+    if warmup is not None and getattr(tts, "edge_enabled", False):
+        warmup_task = asyncio.create_task(
+            warmup(offline=settings.offline.force_local)
+        )
     if llm.provider != "ollama" and not llm.cfg.api_key:
         log.warning("sem chave em %s: o chat vai falhar até configurar o .env", llm.cfg.api_key_env)
     try:
         yield
     finally:
+        if warmup_task is not None and not warmup_task.done():
+            warmup_task.cancel()
         if advertiser is not None:
             advertiser.stop()
             network.mdns_active = False
@@ -1788,24 +1796,110 @@ class Connection:
                 speaker.cancel()
 
     async def _speaker(self, queue: asyncio.Queue[str | None]) -> None:
-        while True:
-            sentence = await queue.get()
-            if sentence is None:
-                await self.send({"type": "done"})
-                return
-            spoken = clean_for_speech(sentence)
-            if not spoken:
-                continue
-            result = await tts.synth(
-                spoken,
-                rate_delta=style.rate_delta(),
-                offline=settings.offline.force_local,
-            )
-            if result:
-                data, mime = result
-                await self.send(
-                    {"type": "audio", "mime": mime, "data": base64.b64encode(data).decode("ascii")}
+        # Edge aceita conexões concorrentes; sintetizamos duas frases à frente
+        # para a próxima já estar pronta quando a atual terminar. Piper/SAPI
+        # usam um worker só (voz/lock compartilhados).
+        workers = 1
+        work: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
+        condition = asyncio.Condition()
+        results: dict[int, tuple[tuple[bytes, str] | None, str]] = {}
+        state = {"next_seq": 0, "queued": 0, "producer_done": False}
+        first_buffer = 1.5
+
+        async def producer() -> None:
+            while True:
+                sentence = await queue.get()
+                if sentence is None:
+                    async with condition:
+                        state["producer_done"] = True
+                        condition.notify_all()
+                    work.put_nowait(None)
+                    return
+                spoken = clean_for_speech(sentence)
+                if not spoken:
+                    continue
+                async with condition:
+                    seq = state["next_seq"]
+                    state["next_seq"] += 1
+                    state["queued"] += 1
+                work.put_nowait((seq, spoken))
+
+        async def worker() -> None:
+            while True:
+                item = await work.get()
+                if item is None:
+                    return
+                seq, spoken = item
+                result: tuple[bytes, str] | None = None
+                try:
+                    result = await tts.synth(
+                        spoken,
+                        rate_delta=style.rate_delta(),
+                        offline=settings.offline.force_local,
+                    )
+                except Exception:
+                    log.exception("TTS falhou para uma frase")
+                async with condition:
+                    state["queued"] -= 1
+                    results[seq] = (result, spoken)
+                    condition.notify_all()
+
+        producer_task = asyncio.create_task(producer())
+        worker_tasks = [asyncio.create_task(worker()) for _ in range(workers)]
+        next_send = 0
+        try:
+            while True:
+                async with condition:
+                    while next_send not in results:
+                        if state["producer_done"] and state["queued"] == 0:
+                            break
+                        await condition.wait()
+                    if next_send not in results:
+                        if state["producer_done"] and state["queued"] == 0:
+                            break
+                        continue
+                    if next_send == 0:
+                        # Frases curtas ("Claro!", "Sério?") costumam terminar
+                        # antes da próxima síntese. Segura a primeira por até
+                        # 2 s para a seguinte já estar pronta (buffer inicial).
+                        first_text = results[next_send][1]
+                        if len(first_text) <= 45:
+                            deadline = asyncio.get_running_loop().time() + first_buffer
+                            while (
+                                next_send + 1 not in results
+                                and not (state["producer_done"] and state["queued"] == 0)
+                            ):
+                                remaining = deadline - asyncio.get_running_loop().time()
+                                if remaining <= 0:
+                                    break
+                                try:
+                                    await asyncio.wait_for(
+                                        condition.wait(), timeout=remaining
+                                    )
+                                except TimeoutError:
+                                    break
+                    result, _ = results.pop(next_send)
+                if result:
+                    data, mime = result
+                    await self.send(
+                        {
+                            "type": "audio",
+                            "mime": mime,
+                            "data": base64.b64encode(data).decode("ascii"),
+                        }
+                    )
+                next_send += 1
+            await self.send({"type": "done"})
+        finally:
+            for task in (producer_task, *worker_tasks):
+                if not task.done():
+                    task.cancel()
+            try:
+                await asyncio.gather(
+                    producer_task, *worker_tasks, return_exceptions=True
                 )
+            except asyncio.CancelledError:
+                pass
 
     async def _maybe_extract(self, user_id: int, user_text: str, answer: str) -> None:
         every = max(1, settings.memory.extract_every)
@@ -1923,6 +2017,9 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
     session = re.sub(r"[^\w-]", "", session)[:64] or "default"
     conn = Connection(ws, session)
     CONNECTIONS.add(conn)
+    warmup = getattr(tts, "warmup", None)
+    if warmup is not None and getattr(tts, "edge_enabled", False):
+        asyncio.create_task(warmup(offline=settings.offline.force_local))
     log.info("conexão %s (sessão %s)", ws.client, session)
     try:
         while True:
