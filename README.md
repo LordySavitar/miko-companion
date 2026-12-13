@@ -240,6 +240,23 @@ O servidor aquece a conexão do edge-tts no startup/reconexão. Ainda assim, o e
 mais lento que o tempo real em alguns momentos; para conversa contínua e 100% local, use
 **Piper** no seletor de motor.
 
+### Kokoro pt-BR (benchmark opcional)
+
+O **Kokoro-82M** é o candidato local para uma voz mais expressiva que o Piper. Ele roda em
+ONNX/CPU, sem PyTorch, com a voz feminina `pf_dora`. Ainda **não está integrado** ao seletor;
+por enquanto há um benchmark isolado:
+
+```powershell
+pip install -r requirements-kokoro.txt
+# baixe kokoro-v1.0.onnx e voices-v1.0.bin em data/models/kokoro/
+python scripts\bench_kokoro.py
+```
+
+No PC atual o resultado foi: carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido que o
+tempo real), RAM de pico ~565 MB. Os WAVs de comparação ficam em
+`data/models/kokoro/samples/`; o relatório em `benchmark.json`. Isso permite comparar
+Kokoro, Piper e Edge antes de decidir a integração.
+
 #### Voz offline (Piper e SAPI)
 
 A cadeia `auto` é: **edge-tts → Piper → SAPI (Windows) → só texto**. Se o edge falhar ou estiver

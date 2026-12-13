@@ -1,0 +1,6 @@
+# Runtime opcional para testar/integrar o Kokoro-82M local (ONNX, CPU).
+# Requer o modelo em data/models/kokoro/ (fora do git).
+kokoro-onnx==0.6.1
+soundfile>=0.12
+misaki>=0.7.4
+psutil>=5.9
