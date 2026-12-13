@@ -198,25 +198,26 @@ def test_save_tts_backend_persists(monkeypatch, tmp_path):
     monkeypatch.setattr(config_module, "SETTINGS_FILE", settings_file)
 
     settings = Settings()
-    settings.save_tts_backend("piper")
+    settings.save_tts_backend("kokoro")
 
     data = json.loads(settings_file.read_text(encoding="utf-8"))
-    assert data["tts"]["backend"] == "piper"
+    assert data["tts"]["backend"] == "kokoro"
     assert data["tts"]["voice"] == "pt-BR-ThalitaNeural"
     assert data["tts"]["rate"] == "+4%"
     assert data["llm"]["model"] == "teste"
-    assert settings.tts.backend == "piper"
+    assert settings.tts.backend == "kokoro"
 
 
 def test_describe_lists_backends(env, monkeypatch):
     tts = TTS(_settings())
     monkeypatch.setattr(tts, "piper_ready", lambda: True)
     monkeypatch.setattr(tts, "sapi_ready", lambda: True)
+    monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
 
     info = tts.describe()
 
     ids = [item["id"] for item in info["backends"]]
-    assert ids == ["auto", "edge", "piper", "sapi", "none"]
+    assert ids == ["auto", "edge", "piper", "kokoro", "sapi", "none"]
     assert all(item["available"] for item in info["backends"])
 
 
@@ -228,6 +229,82 @@ def test_describe_uses_sapi_voice(env, monkeypatch):
     info = tts.describe()
 
     assert info["voice"] == "Microsoft Maria Desktop"
+
+
+def test_kokoro_engine_order_and_cache(env, monkeypatch):
+    tts = TTS(_settings(backend="kokoro"))
+    monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
+    calls = []
+
+    def fake_synth(text, speed):
+        calls.append((text, round(speed, 2)))
+        return b"RIFF" + b"\x00" * 40, "audio/wav"
+
+    monkeypatch.setattr(tts._kokoro, "synthesize", fake_synth)
+
+    assert tts._engines(offline=False) == ["kokoro"]
+    result = asyncio.run(tts.synth("oi", rate_delta=10))
+    cached = asyncio.run(tts.synth("oi", rate_delta=10))
+
+    assert result is not None and result[1] == "audio/wav"
+    assert cached is not None
+    assert calls == [("oi", 1.1)]
+    assert tts.last_engine == "kokoro"
+
+
+def test_describe_kokoro(env, monkeypatch):
+    tts = TTS(_settings(backend="kokoro"))
+    monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
+    monkeypatch.setattr(tts, "kokoro_label", lambda: "Kokoro · pf_dora")
+
+    info = tts.describe()
+
+    assert info["voice"] == "pf_dora"
+    assert info["kokoro_ready"] is True
+    assert info["kokoro_label"] == "Kokoro · pf_dora"
+    assert next(item for item in info["backends"] if item["id"] == "kokoro")[
+        "available"
+    ] is True
+
+
+def test_tts_kokoro_backend_api(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(
+        main.settings,
+        "save_tts_backend",
+        lambda backend: saved.update(backend=backend),
+    )
+    monkeypatch.setattr(
+        main.tts,
+        "set_backend",
+        lambda backend: {"backend": backend, "backends": []},
+    )
+    monkeypatch.setattr(main.tts, "kokoro_ready", lambda: True)
+
+    with TestClient(main.app) as client:
+        good = client.post("/api/tts/backend", json={"backend": "kokoro"})
+        assert good.status_code == 200
+        assert good.json()["backend"] == "kokoro"
+        assert saved["backend"] == "kokoro"
+
+    monkeypatch.setattr(main.tts, "kokoro_ready", lambda: False)
+    monkeypatch.setattr(main.tts, "kokoro_reason", lambda: "modelo ausente")
+    with TestClient(main.app) as client:
+        bad = client.post("/api/tts/backend", json={"backend": "kokoro"})
+        assert bad.status_code == 400
+        assert "Kokoro indisponível" in bad.json()["detail"]
+
+
+def test_preview_accepts_kokoro(monkeypatch):
+    async def fake_preview(profile=None):
+        assert profile == "kokoro"
+        return b"RIFF" + b"\x00" * 40, "audio/wav"
+
+    monkeypatch.setattr(main.tts, "preview", fake_preview)
+    with TestClient(main.app) as client:
+        response = client.get("/api/tts/preview?profile=kokoro")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "audio/wav"
 
 
 def test_offline_forces_local_with_edge_backend(env, monkeypatch):

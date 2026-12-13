@@ -14,7 +14,7 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 | Instalação | 30–60 min, ~16 GB de download | **2–5 min** || GPU | NVIDIA RTX 20xx+, 8 GB VRAM | **nenhuma** |
 | Processos | 5–6 (5 ambientes Python) | **1** |
 | STT | SenseVoice + torch | Web Speech API (navegador) ou faster-whisper (opcional) |
-| TTS | GPT-SoVITS + torch | edge-tts (grátis), SAPI (Windows) ou Piper (offline) |
+| TTS | GPT-SoVITS + torch | edge-tts (grátis), SAPI (Windows), Piper ou Kokoro (offline) |
 | Memória | bge-m3 + torch | SQLite FTS5 + fatos extraídos pelo LLM |
 | Cérebro | 3 modelos + 4 papéis | 1 modelo, streaming (nuvem ou Ollama) |
 | Avatar | Live2D | catálogo, close no rosto, boca e expressões + canvas embutido |
@@ -214,12 +214,13 @@ OPENROUTER_API_KEY=sk-or-v1-...
 ### Voz
 
 - **Motor de voz** em **Configurações → Voz**:
-  - **Automático**: Edge → Piper → SAPI;
+  - **Automático**: Edge → Piper → Kokoro → SAPI;
   - **Edge**: só nuvem (precisa de internet; o texto vai para a Microsoft);
   - **Piper**: só local (CPU, sem internet);
+  - **Kokoro**: local, ONNX, mais expressivo que o Piper (`pf_dora`);
   - **Windows SAPI**: só a voz do Windows;
   - **Nenhum**: só texto.
-  O **Modo local** força Piper/SAPI mesmo que o motor esteja em Edge/Automático.
+  O **Modo local** força Piper/Kokoro/SAPI mesmo que o motor esteja em Edge/Automático.
 - **edge-tts** (padrão online): vozes neurais da Microsoft, grátis e sem chave, mas exige internet.
   O padrão é a **Thalita natural** (`+4%` de velocidade, `+8Hz` de pitch). O perfil
   **Thalita fofa** (`+8%`, `+25Hz`) continua disponível para quem prefere um tom mais agudo.
@@ -229,6 +230,8 @@ OPENROUTER_API_KEY=sk-or-v1-...
   Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
 - **Piper** (offline, prioridade local): modelo neural leve e natural. É o motor local
   principal, no Windows e no Linux/macOS. Na sua instalação: `pt_BR-helena-medium`.
+- **Kokoro** (offline, opcional): Kokoro-82M em ONNX/CPU, sem PyTorch. Voz `pf_dora`;
+  mais entonação que o Piper, com ~350 MB de modelo e ~565 MB de RAM quando carregado.
 - **SAPI** (reserva no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
   usada se o Piper não estiver disponível ou falhar. Não baixa modelo.
 - **none**: só texto.
@@ -240,27 +243,34 @@ O servidor aquece a conexão do edge-tts no startup/reconexão. Ainda assim, o e
 mais lento que o tempo real em alguns momentos; para conversa contínua e 100% local, use
 **Piper** no seletor de motor.
 
-### Kokoro pt-BR (benchmark opcional)
+### Kokoro pt-BR (local, opcional)
 
-O **Kokoro-82M** é o candidato local para uma voz mais expressiva que o Piper. Ele roda em
-ONNX/CPU, sem PyTorch, com a voz feminina `pf_dora`. Ainda **não está integrado** ao seletor;
-por enquanto há um benchmark isolado:
+O **Kokoro-82M** roda em ONNX/CPU, sem PyTorch, com a voz feminina `pf_dora`. Ele fica no meio
+entre o Piper (mais rápido, mais neutro) e o edge (mais natural, mas lento/variável).
+
+Para instalar/rodar:
 
 ```powershell
 pip install -r requirements-kokoro.txt
 # baixe kokoro-v1.0.onnx e voices-v1.0.bin em data/models/kokoro/
-python scripts\bench_kokoro.py
+python scripts\bench_kokoro.py   # opcional: benchmark e WAVs de amostra
 ```
 
-No PC atual o resultado foi: carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido que o
-tempo real), RAM de pico ~565 MB. Os WAVs de comparação ficam em
-`data/models/kokoro/samples/`; o relatório em `benchmark.json`. Isso permite comparar
-Kokoro, Piper e Edge antes de decidir a integração.
+- **Configurações → Voz → Motor de voz → Kokoro**: ativa a voz local.
+- **▶ Kokoro (pf_dora)**: ouve/ativa sem sair da tela.
+- Cache separado por motor/voz/velocidade; o ritmo da personalidade vira `speed`.
+- 100% local, sem tokens e sem internet.
+- Carregamento sob demanda: o modelo só entra na RAM quando Kokoro é usado.
+- Ao trocar para outro motor, o Kokoro é descarregado da RAM.
+
+No PC atual: carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido que o tempo real),
+RAM de pico ~565 MB. Os WAVs de comparação ficam em `data/models/kokoro/samples/`.
+Licenças: Kokoro-82M/vozes Apache-2.0; `kokoro-onnx` MIT.
 
 #### Voz offline (Piper e SAPI)
 
-A cadeia `auto` é: **edge-tts → Piper → SAPI (Windows) → só texto**. Se o edge falhar ou estiver
-offline, o Piper assume; o SAPI entra só se o Piper não estiver instalado ou falhar.
+A cadeia `auto` é: **edge-tts → Piper → Kokoro → SAPI (Windows) → só texto**. Se o edge falhar
+ou estiver offline, o Piper assume; o Kokoro entra depois do Piper e o SAPI por último.
 
 **Piper (padrão offline):**
 - Voz padrão: **Helena** (`pt_BR-helena-medium`, 22 kHz, MIT), em `data/models/piper/`.
@@ -791,7 +801,7 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ style.py    personalidade (tom, tamanho, emojis, voz)
    │                    ├─ vision.py   Moondream local → legenda → chat
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
-   │                    ├─ tts.py      frase → áudio (edge → Piper → SAPI) → cache
+   │                    ├─ tts.py      frase → áudio (edge → Piper → Kokoro → SAPI) → cache
    │                    ├─ memory.py   SQLite + FTS5 + fatos
    │                    ├─ learning.py SQLite + FTS5 de preferências/estilo
    │                    ├─ embeddings.py  vetores ONNX + recall híbrido
@@ -896,6 +906,7 @@ tests/
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido
 - [x] Personalidade adaptativa (tom, tamanho, emojis, apelido e ritmo da voz)
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
+- [x] Voz local expressiva (Kokoro/pf_dora) opcional
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
 - [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
@@ -911,7 +922,7 @@ tests/
 - [ ] Resumo rolante da conversa para contextos longos
 - [ ] Desktop pet (janela always-on-top)
 - [ ] Discord/Telegram
-- [ ] Voz clonada local (Piper treinado ou Kokoro)
+- [ ] Voz clonada local (Piper treinado ou XTTS)
 
 ## Como contribuir
 

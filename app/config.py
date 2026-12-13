@@ -42,6 +42,8 @@ DEFAULTS: dict[str, Any] = {
         "volume": "+0%",
         "piper_bin": "",
         "piper_model": "",
+        "kokoro_voice": "pf_dora",
+        "kokoro_speed": 1.0,
         "sapi_voice": "",
         "sapi_pitch": "0%",
         "max_sentences": 12,
@@ -187,6 +189,8 @@ class TTSConfig:
     volume: str = "+0%"
     piper_bin: str = ""
     piper_model: str = ""
+    kokoro_voice: str = "pf_dora"
+    kokoro_speed: float = 1.0
     sapi_voice: str = ""
     sapi_pitch: str = "0%"
     max_sentences: int = 12
@@ -514,7 +518,11 @@ class Settings:
 
     def save_tts_backend(self, backend: str) -> None:
         """Persiste o motor de voz sem perder as outras chaves de tts."""
-        chosen = backend if backend in ("auto", "edge", "piper", "sapi", "none") else "auto"
+        chosen = (
+            backend
+            if backend in ("auto", "edge", "piper", "kokoro", "sapi", "none")
+            else "auto"
+        )
         self.tts.backend = chosen
         raw: dict[str, Any] = {}
         if SETTINGS_FILE.exists():

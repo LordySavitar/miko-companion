@@ -601,6 +601,18 @@
       });
       el.voiceSamples.appendChild(piper);
     }
+    if (cfg.kokoro_ready) {
+      const kokoro = document.createElement("button");
+      kokoro.type = "button";
+      kokoro.textContent = "▶ Kokoro (" + (cfg.kokoro_voice || "pf_dora") + ")";
+      kokoro.title = "Local, expressivo; ~565 MB de RAM";
+      if (cfg.backend === "kokoro") kokoro.classList.add("active");
+      kokoro.addEventListener("click", () => {
+        previewVoice("kokoro", kokoro);
+        selectTtsBackend("kokoro");
+      });
+      el.voiceSamples.appendChild(kokoro);
+    }
     if (cfg.sapi_ready) {
       const sapi = document.createElement("button");
       sapi.type = "button";
@@ -1816,6 +1828,7 @@
     const cfg = (config && config.tts) || {};
     if (!cfg.enabled) return "só texto";
     if (cfg.backend === "piper") return cfg.voice || "Piper";
+    if (cfg.backend === "kokoro") return cfg.kokoro_voice || cfg.voice || "pf_dora";
     if (cfg.backend === "sapi") return cfg.sapi_voice || cfg.voice || "SAPI";
     const match = (cfg.profiles || []).find((p) => p.id === cfg.profile);
     if (match) return match.label;

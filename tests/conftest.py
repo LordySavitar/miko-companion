@@ -57,5 +57,12 @@ def _offline_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(main.vision, "local_status", _no_vision)
     monkeypatch.setattr(main.tts, "sapi_ready", lambda: False)
     monkeypatch.setattr(main.tts, "sapi_voices", lambda force=False: [])
+    # Kokoro é opcional e o modelo não deve influenciar os testes.
+    monkeypatch.setattr(
+        "app.tts_kokoro.KokoroEngine.available", lambda self: False
+    )
+    monkeypatch.setattr(
+        "app.tts_kokoro.KokoroEngine.reason_unavailable", lambda self: "teste"
+    )
     main.brain.reset_cooldowns()
     main.brain.last_used = None

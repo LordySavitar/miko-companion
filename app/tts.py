@@ -25,6 +25,7 @@ import wave
 from pathlib import Path
 
 from .config import DATA_DIR, ROOT, Settings
+from .tts_kokoro import KokoroEngine
 
 log = logging.getLogger("miko.tts")
 
@@ -79,6 +80,7 @@ BACKENDS: dict[str, str] = {
     "auto": "Automático (nuvem → local)",
     "edge": "Edge (nuvem)",
     "piper": "Piper (local)",
+    "kokoro": "Kokoro (local, expressivo)",
     "sapi": "Windows SAPI (local)",
     "none": "Nenhum (só texto)",
 }
@@ -166,6 +168,7 @@ class TTS:
         self._piper_lock = threading.RLock()
         self._piper_voice: object | None = None
         self._piper_voice_key: str | None = None
+        self._kokoro = KokoroEngine(self.cfg.kokoro_voice)
         self._last_warmup = 0.0
         self._warmup_ok: bool | None = None
 
@@ -223,6 +226,15 @@ class TTS:
         if self.piper_bin() is None or model is None:
             return "Piper não instalado"
         return "Piper · " + model.stem
+
+    def kokoro_ready(self) -> bool:
+        return self._kokoro.available()
+
+    def kokoro_label(self) -> str:
+        return self._kokoro.label()
+
+    def kokoro_reason(self) -> str:
+        return self._kokoro.reason_unavailable() or "disponível"
 
     # ------------------------------------------------------------------- SAPI
 
@@ -312,15 +324,20 @@ class TTS:
         offline: bool,
         force_piper: bool = False,
         force_sapi: bool = False,
+        force_kokoro: bool = False,
     ) -> list[str]:
         if force_piper:
             return ["piper"] if self.piper_ready() else []
         if force_sapi:
             return ["sapi"] if self.sapi_ready() else []
+        if force_kokoro:
+            return ["kokoro"] if self.kokoro_ready() else []
         if self.backend == "none":
             return []
         if self.backend == "piper":
             return ["piper"] if self.piper_ready() else []
+        if self.backend == "kokoro":
+            return ["kokoro"] if self.kokoro_ready() else []
         if self.backend == "sapi":
             return ["sapi"] if self.sapi_ready() else []
         if offline:
@@ -328,6 +345,8 @@ class TTS:
             engines: list[str] = []
             if self.piper_ready():
                 engines.append("piper")
+            if self.kokoro_ready():
+                engines.append("kokoro")
             if self.sapi_ready():
                 engines.append("sapi")
             return engines
@@ -339,6 +358,8 @@ class TTS:
             engines.append("edge")
         if self.piper_ready():
             engines.append("piper")
+        if self.kokoro_ready():
+            engines.append("kokoro")
         if self.sapi_ready():
             engines.append("sapi")
         return engines
@@ -348,8 +369,14 @@ class TTS:
         offline: bool,
         force_piper: bool = False,
         force_sapi: bool = False,
+        force_kokoro: bool = False,
     ) -> str | None:
-        engines = self._engines(offline, force_piper=force_piper, force_sapi=force_sapi)
+        engines = self._engines(
+            offline,
+            force_piper=force_piper,
+            force_sapi=force_sapi,
+            force_kokoro=force_kokoro,
+        )
         return engines[0] if engines else None
 
     def backend_available(self, backend: str) -> bool:
@@ -357,17 +384,21 @@ class TTS:
             return True
         if backend == "piper":
             return self.piper_ready()
+        if backend == "kokoro":
+            return self.kokoro_ready()
         if backend == "sapi":
             return self.sapi_ready()
         return False
 
     def backend_detail(self, backend: str) -> str:
         if backend == "auto":
-            return "Edge → Piper → SAPI"
+            return "Edge → Piper → Kokoro → SAPI"
         if backend == "edge":
             return "Precisa de internet; o texto vai para a Microsoft"
         if backend == "piper":
             return self.offline_label()
+        if backend == "kokoro":
+            return self.kokoro_label() if self.kokoro_ready() else self.kokoro_reason()
         if backend == "sapi":
             return self.sapi_label()
         return "Sem áudio"
@@ -380,6 +411,8 @@ class TTS:
             voice = self.sapi_voice() or ""
         elif self.backend == "piper":
             voice = model.stem if model else ""
+        elif self.backend == "kokoro":
+            voice = self.cfg.kokoro_voice
         else:
             voice = ""
         return {
@@ -408,6 +441,10 @@ class TTS:
             "last_engine": self.last_engine,
             "offline_ready": self.piper_ready(),
             "offline_label": self.offline_label(),
+            "kokoro_ready": self.kokoro_ready(),
+            "kokoro_label": self.kokoro_label(),
+            "kokoro_voice": self.cfg.kokoro_voice,
+            "kokoro_reason": self.kokoro_reason(),
             "sapi_ready": self.sapi_ready(),
             "sapi_voice": self.sapi_voice(),
             "sapi_label": self.sapi_label(),
@@ -416,7 +453,10 @@ class TTS:
 
     def set_backend(self, backend: str) -> dict[str, object]:
         """Troca o motor em memória; o settings.json é salvo pelo chamador."""
+        previous = self.backend
         self.backend = backend if backend in BACKENDS else "auto"
+        if previous == "kokoro" and self.backend != "kokoro":
+            self._kokoro.unload()
         self._edge_down_until = 0.0
         self.last_error = None
         self._warned.clear()
@@ -448,22 +488,30 @@ class TTS:
         offline: bool = False,
         force_piper: bool = False,
         force_sapi: bool = False,
+        force_kokoro: bool = False,
     ) -> tuple[bytes, str] | None:
         text = text.strip()
         if not text or self.backend == "none":
             return None
 
         for engine in self._engines(
-            offline, force_piper=force_piper, force_sapi=force_sapi
+            offline,
+            force_piper=force_piper,
+            force_sapi=force_sapi,
+            force_kokoro=force_kokoro,
         ):
             voice = rate = pitch = volume = ""
             length_scale = 1.0
             sapi_rate = "0%"
             sapi_pitch = "0%"
+            speed = float(self.cfg.kokoro_speed or 1.0)
             if engine == "edge":
                 voice, rate, pitch, volume = self._params(profile)
                 if rate_delta:
                     rate = shift_rate(rate, rate_delta)
+            elif engine == "kokoro":
+                voice = self.cfg.kokoro_voice or "pf_dora"
+                speed = max(0.8, min(1.2, speed * (1 + rate_delta / 100.0)))
             elif engine == "sapi":
                 voice = self.sapi_voice() or ""
                 sapi_pitch = self.cfg.sapi_pitch or "0%"
@@ -471,11 +519,17 @@ class TTS:
             else:
                 length_scale = length_scale_for(rate_delta)
 
-            model = str(self.piper_model() or "") if engine == "piper" else ""
-            version = PIPER_CACHE_VERSION if engine == "piper" else ""
+            model = ""
+            version = ""
+            if engine == "piper":
+                model = str(self.piper_model() or "")
+                version = PIPER_CACHE_VERSION
+            elif engine == "kokoro":
+                model = str(self._kokoro.model_path)
+                version = "kokoro-v1"
             key = hashlib.sha1(
                 f"{engine}|{voice}|{rate}|{pitch}|{volume}|{model}|{version}|"
-                f"{length_scale:.3f}|{sapi_pitch}|{sapi_rate}|{text}".encode()
+                f"{length_scale:.3f}|{speed:.3f}|{sapi_pitch}|{sapi_rate}|{text}".encode()
             ).hexdigest()
             cache = CACHE_DIR / key
             meta = cache.with_suffix(".mime")
@@ -486,6 +540,10 @@ class TTS:
             try:
                 if engine == "edge":
                     result = await self._edge_synth(text, voice, rate, pitch, volume)
+                elif engine == "kokoro":
+                    result = await asyncio.to_thread(
+                        self._kokoro.synthesize, text, speed
+                    )
                 elif engine == "sapi":
                     result = await asyncio.to_thread(
                         self._sapi_synth, text, sapi_rate, sapi_pitch
@@ -525,6 +583,8 @@ class TTS:
     async def preview(self, profile: str | None = None) -> tuple[bytes, str] | None:
         if profile in ("sapi",):
             return await self.synth(PREVIEW_TEXT, force_sapi=True)
+        if profile in ("kokoro",):
+            return await self.synth(PREVIEW_TEXT, force_kokoro=True)
         if profile in ("offline", "piper"):
             return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
         return await self.synth(PREVIEW_TEXT, profile=profile)

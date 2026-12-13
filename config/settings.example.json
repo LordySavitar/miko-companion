@@ -19,6 +19,8 @@
     "volume": "+0%",
     "piper_bin": "",
     "piper_model": "",
+    "kokoro_voice": "pf_dora",
+    "kokoro_speed": 1.0,
     "max_sentences": 12,
     "sapi_voice": "",
     "sapi_pitch": "0%"

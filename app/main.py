@@ -1035,6 +1035,7 @@ async def preview_voice(profile: str = Query("current")) -> Response:
     if chosen and chosen not in PROFILES and chosen not in (
         "offline",
         "piper",
+        "kokoro",
         "sapi",
     ):
         raise HTTPException(status_code=404, detail="Perfil de voz desconhecido.")
@@ -1066,6 +1067,15 @@ async def set_tts_backend(payload: TTSBackendIn) -> dict[str, object]:
         raise HTTPException(
             status_code=400,
             detail="Piper não instalado. Rode a instalação da base local.",
+        )
+    if backend == "kokoro" and not tts.kokoro_ready():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Kokoro indisponível: "
+                + tts.kokoro_reason()
+                + ". Instale requirements-kokoro.txt e baixe o modelo."
+            ),
         )
     if backend == "sapi" and not tts.sapi_ready():
         raise HTTPException(
