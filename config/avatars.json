@@ -1,0 +1,38 @@
+{
+  "_readme": "Catálogo de modelos Live2D. Os arquivos NÃO ficam no git: baixe nas fontes oficiais e coloque em ui/models/<pasta>. O scanner usa a pasta para casar com este catálogo; modelos fora do catálogo também aparecem.",
+  "models": {
+    "haru": {
+      "name": "Haru",
+      "folder": "Haru",
+      "license": "Live2D Cubism Sample Data",
+      "source": "https://www.live2d.com/en/learn/sample/",
+      "note": "Demo já incluída localmente (fora do git).",
+      "focus": { "zoom": 2.1, "offset_x": 0.0, "offset_y": 0.86 },
+      "expressions": {
+        "happy": "f01",
+        "sad": "f03",
+        "angry": "f04",
+        "surprised": "f05",
+        "thinking": "f06",
+        "listening": "f00",
+        "relaxed": "f07"
+      }
+    },
+    "hiyori": {
+      "name": "Hiyori Momose",
+      "folder": "Hiyori",
+      "license": "Live2D Cubism Sample Data",
+      "source": "https://www.live2d.com/en/learn/sample/momose-hiyori/",
+      "note": "Amostra oficial; baixe manualmente e coloque em ui/models/Hiyori.",
+      "focus": { "zoom": 1.8, "offset_x": 0.0, "offset_y": 0.7 }
+    },
+    "mao": {
+      "name": "Niziiro Mao",
+      "folder": "Mao",
+      "license": "Live2D Cubism Sample Data",
+      "source": "https://www.live2d.com/en/learn/sample/niziiro-mao/",
+      "note": "Amostra oficial; baixe manualmente e coloque em ui/models/Mao.",
+      "focus": { "zoom": 1.8, "offset_x": 0.0, "offset_y": 0.7 }
+    }
+  }
+}

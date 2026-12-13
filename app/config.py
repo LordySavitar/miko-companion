@@ -116,7 +116,16 @@ DEFAULTS: dict[str, Any] = {
         "embedding_model": "intfloat/multilingual-e5-small",
     },
     "memory": {"extract_every": 4, "recall_turns": 6, "recall_facts": 8, "recent_turns": 12},
-    "avatar": {"mode": "auto", "model": ""},
+    "avatar": {
+        "mode": "auto",
+        "model": "",
+        "zoom": 1.0,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "focus": "face",
+        "mouth_gain": 1.7,
+        "expressions": {},
+    },
 }
 
 
@@ -287,8 +296,14 @@ class MemoryConfig:
 
 @dataclass
 class AvatarConfig:
-    mode: str = "auto"
+    mode: str = "auto"  # auto | live2d | doll
     model: str = ""
+    zoom: float = 1.0
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    focus: str = "face"  # face | full
+    mouth_gain: float = 1.7
+    expressions: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -418,6 +433,50 @@ class Settings:
         """Persiste o provedor de visão (auto/cloud/local) no settings.json."""
         chosen = provider if provider in ("auto", "cloud", "local") else "auto"
         self.save_vision(provider=chosen)
+
+    def save_avatar(
+        self,
+        *,
+        mode: str,
+        model: str,
+        zoom: float,
+        offset_x: float,
+        offset_y: float,
+        focus: str,
+        mouth_gain: float,
+        expressions: dict[str, str] | None = None,
+    ) -> None:
+        """Persiste o avatar e o enquadramento sem perder as outras chaves."""
+        self.avatar.mode = mode if mode in ("auto", "live2d", "doll") else "auto"
+        self.avatar.model = model.strip()
+        self.avatar.zoom = round(min(3.0, max(1.0, float(zoom))), 2)
+        self.avatar.offset_x = round(min(0.5, max(-0.5, float(offset_x))), 3)
+        self.avatar.offset_y = round(min(0.9, max(-0.5, float(offset_y))), 3)
+        self.avatar.focus = focus if focus in ("face", "full") else "face"
+        self.avatar.mouth_gain = round(min(3.0, max(0.5, float(mouth_gain))), 2)
+        self.avatar.expressions = {
+            str(key): str(value) for key, value in (expressions or {}).items()
+        }
+        block = {
+            "mode": self.avatar.mode,
+            "model": self.avatar.model,
+            "zoom": self.avatar.zoom,
+            "offset_x": self.avatar.offset_x,
+            "offset_y": self.avatar.offset_y,
+            "focus": self.avatar.focus,
+            "mouth_gain": self.avatar.mouth_gain,
+            "expressions": self.avatar.expressions,
+        }
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        raw["avatar"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
     def save_tts(
         self, voice: str, rate: str, pitch: str, volume: str

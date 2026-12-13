@@ -109,7 +109,13 @@
   },
   "avatar": {
     "mode": "auto",
-    "model": ""
+    "model": "",
+    "zoom": 1.0,
+    "offset_x": 0.0,
+    "offset_y": 0.0,
+    "focus": "face",
+    "mouth_gain": 1.7,
+    "expressions": {}
   },
   "local": {
     "profile": "leve",

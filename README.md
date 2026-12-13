@@ -17,7 +17,7 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 | TTS | GPT-SoVITS + torch | edge-tts (grátis), SAPI (Windows) ou Piper (offline) |
 | Memória | bge-m3 + torch | SQLite FTS5 + fatos extraídos pelo LLM |
 | Cérebro | 3 modelos + 4 papéis | 1 modelo, streaming (nuvem ou Ollama) |
-| Avatar | Live2D | Live2D opcional + avatar canvas embutido |
+| Avatar | Live2D | catálogo, close no rosto, boca e expressões + canvas embutido |
 
 ## O que ela faz
 
@@ -191,7 +191,16 @@ cp .env.example .env        # preencha a chave
     "embeddings": true,                // busca semântica local
     "embedding_model": "intfloat/multilingual-e5-small"
   },
-  "avatar": { "mode": "auto", "model": "" }
+  "avatar": {
+    "mode": "auto",                    // auto | live2d | doll
+    "model": "",                       // /models/Pasta/Modelo.model3.json
+    "zoom": 1.0,                       // 1.0–3.0 (close no rosto ~2.0)
+    "offset_x": 0.0,                   // deslocamento horizontal
+    "offset_y": 0.0,                   // sobe/desce o enquadramento
+    "focus": "face",                   // face | full
+    "mouth_gain": 1.7,                 // intensidade da boca
+    "expressions": {}                  // mapa opcional humor → nome
+  }
 }
 ```
 
@@ -671,19 +680,49 @@ do Hugging Face; depois disso, chat, voz e busca funcionam em modo avião.
 O runtime já está instalado em `ui/vendor/` (Cubism Core oficial + PixiJS + pixi-live2d-display),
 e `live2d.js` usa esses arquivos locais, caindo para CDN só se faltarem.
 
-Vem com um modelo de demonstração oficial da Live2D, **Haru** (`ui/models/Haru/`, ~3 MB), já
-configurado no `settings.json`:
+O avatar é configurado em **Configurações → Avatar**, sem reiniciar o servidor:
+
+- **Modelo:** avatar embutido ou qualquer modelo instalado em `ui/models`;
+- **Zoom, posição vertical e horizontal:** aplicam ao vivo;
+- **Enquadrar rosto:** usa o preset do modelo (padrão: cabeça/ombros);
+- **Testar boca / Testar expressões:** mostra o que o modelo oferece;
+- **Aplicar avatar:** salva em `settings.json`.
+
+O **Haru** fica em `ui/models/Haru/` (~3 MB, fora do git) e o preset dele já vem ajustado
+(`zoom 2.1`, `offset_y 0.86`). O padrão do catálogo é close no rosto; o corpo inteiro continua
+disponível baixando o zoom para `1.0`.
+
+A boca é detectada pelo grupo `LipSync` do `.model3.json`, com fallback para
+`ParamMouthOpenY`; `avatar.mouth_gain` controla a intensidade. As expressões usam o mapa de
+`config/avatars.json` (ou um `avatar.json` na pasta do modelo) e, sem mapa, caem na ordem das
+expressões do modelo. O `pixi-live2d-display` indexa expressões por número, então o
+`live2d.js` converte nome → índice.
+
+**Modelos recomendados** (baixe manualmente nas amostras oficiais; o app não baixa sozinho):
+
+| Modelo | Pasta | Fonte |
+|---|---|---|
+| Haru | `ui/models/Haru` | https://www.live2d.com/en/learn/sample/ |
+| Hiyori Momose | `ui/models/Hiyori` | https://www.live2d.com/en/learn/sample/momose-hiyori/ |
+| Niziiro Mao | `ui/models/Mao` | https://www.live2d.com/en/learn/sample/niziiro-mao/ |
+
+Para adicionar um modelo: copie a pasta (com `.model3.json`, `.moc3` e texturas) e abra
+**Configurações → Avatar → Atualizar lista**. Opcionalmente, crie
+`ui/models/SeuModelo/avatar.json` para sobrescrever nome, licença, preset e expressões:
 
 ```json
-"avatar": { "mode": "live2d", "model": "/models/Haru/haru_greeter_t03.model3.json" }
+{
+  "name": "Meu modelo",
+  "license": "licença do modelo",
+  "source": "https://...",
+  "focus": { "zoom": 2.0, "offset_y": 0.8 },
+  "expressions": { "happy": "f01", "sad": "f03" }
+}
 ```
 
-Para trocar de modelo:
-
-1. Copie a pasta do modelo para `ui/models/SeuModelo/` (precisa do `.model3.json`, `.moc3`
-   e das texturas).
-2. Aponte `avatar.model` para `/models/SeuModelo/SeuModelo.model3.json` no `settings.json`.
-3. Recarregue a página (`Ctrl+F5`).
+APIs: `GET /api/avatars` (instalados + recomendados) e `POST /api/avatar` (salva modelo e
+enquadramento). O catálogo fica em `config/avatars.json`; os arquivos dos modelos **nunca** vão
+para o git.
 
 Se o modelo não carregar, a página mostra o aviso e usa o avatar canvas embutido. Abra o console
 do navegador e veja `window.__mikoLive2D` (`status: "ready"` ou `"error"` com o motivo).
@@ -751,6 +790,7 @@ app/
   network.py   acesso LAN, HTTPS, pareamento, cookies e Host/Origin
   mdns.py      anúncio de miko.local e atualização do IP
   certs.py     renovação da folha mkcert para o IP atual
+  avatars.py   catálogo e descoberta de modelos Live2D em ui/models
   home/        casa inteligente local
     registry.py  SQLite: aparelhos, apelidos, cenas e auditoria
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
@@ -766,7 +806,7 @@ ui/
   home.js, network.js, style.js, style.css, live2d.js,
   manifest.webmanifest, sw.js, icons/
 config/
-  settings.example.json, local-models.json, persona.md
+  settings.example.json, local-models.json, avatars.json, persona.md
 scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py,
   network-setup.ps1, network-off.ps1, serve-ca.ps1,

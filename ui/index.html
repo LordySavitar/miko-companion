@@ -224,6 +224,39 @@
     </div>
 
     <div class="settings-block">
+      <h3>Avatar</h3>
+      <label>Modelo
+        <select id="avatarSelect"></select>
+      </label>
+      <div class="settings-actions">
+        <button type="button" id="avatarRefresh">Atualizar lista</button>
+        <button type="button" class="primary" id="avatarApply">Aplicar avatar</button>
+      </div>
+      <label>Zoom <span class="range-value" id="avatarZoomValue">1.00×</span>
+        <input type="range" id="avatarZoom" min="1" max="2.5" step="0.05" value="1">
+      </label>
+      <label>Posição vertical <span class="range-value" id="avatarOffsetYValue">0.00</span>
+        <input type="range" id="avatarOffsetY" min="-0.3" max="0.9" step="0.01" value="0">
+      </label>
+      <label>Posição horizontal <span class="range-value" id="avatarOffsetXValue">0.00</span>
+        <input type="range" id="avatarOffsetX" min="-0.4" max="0.4" step="0.01" value="0">
+      </label>
+      <div class="settings-actions">
+        <button type="button" id="avatarFace">Enquadrar rosto</button>
+        <button type="button" id="avatarTestMouth">Testar boca</button>
+        <button type="button" id="avatarTestExpressions">Testar expressões</button>
+      </div>
+      <p class="hint" id="avatarStatus">—</p>
+      <p class="hint" id="avatarLicense"></p>
+      <p class="hint">
+        Os modelos ficam em <code id="avatarPath">ui/models</code> e não vão para o git.
+        Baixe Hiyori ou Mao nas amostras oficiais do Live2D e coloque na pasta; a Miko
+        não baixa modelos sozinha. O enquadramento é ao vivo — use <strong>Aplicar avatar</strong>
+        para salvar.
+      </p>
+    </div>
+
+    <div class="settings-block">
       <h3>Base local</h3>
       <dl class="info">
         <div><dt>Perfil</dt><dd id="localProfile">—</dd></div>
@@ -300,7 +333,7 @@
       <button type="button" class="danger" id="btnWipe">Apagar memória</button>
     </div>
     <p class="hint">
-      Cérebro, voz e avatar são configurados em <code>settings.json</code>;
+      Cérebro e voz são configurados em <code>settings.json</code>;
       a chave de API fica no <code>.env</code>.
     </p>
   </div>

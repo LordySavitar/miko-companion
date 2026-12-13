@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import certs, local_mode, local_models
+from . import avatars, certs, local_mode, local_models
 from . import files as files_service
 from . import ocr as ocr_service
 from . import stt as stt_service
@@ -175,6 +175,17 @@ class VisionConfigIn(BaseModel):
     provider: str | None = None
     mode: str | None = None
     ocr_lang: str | None = None
+
+
+class AvatarIn(BaseModel):
+    mode: str = "auto"
+    model: str = ""
+    zoom: float = 1.0
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    focus: str = "face"
+    mouth_gain: float = 1.7
+    expressions: dict[str, str] = Field(default_factory=dict)
 
 
 class HomeDeviceIn(BaseModel):
@@ -457,7 +468,7 @@ async def get_config() -> dict[str, object]:
             ),
             "min_gap": settings.vision.min_gap,
         },
-        "avatar": {"mode": settings.avatar.mode, "model": settings.avatar.model},
+        "avatar": avatars.active(settings),
         "live2d_core": (UI_DIR / "vendor" / "live2dcubismcore.min.js").exists(),
         "files": {
             "enabled": settings.files.enabled,
@@ -652,6 +663,34 @@ async def vision_warmup() -> dict[str, object]:
         return await vision.warmup()
     except VisionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------------------------------------------------------- avatar
+
+
+@app.get("/api/avatars")
+async def get_avatars() -> dict[str, object]:
+    return await asyncio.to_thread(avatars.describe, settings)
+
+
+@app.post("/api/avatar")
+async def set_avatar(payload: AvatarIn) -> dict[str, object]:
+    model = payload.model.strip()
+    if model and avatars.resolve_model(settings, model) is None:
+        raise HTTPException(
+            status_code=400, detail="Modelo Live2D não encontrado em ui/models."
+        )
+    settings.save_avatar(
+        mode=payload.mode,
+        model=model,
+        zoom=payload.zoom,
+        offset_x=payload.offset_x,
+        offset_y=payload.offset_y,
+        focus=payload.focus,
+        mouth_gain=payload.mouth_gain,
+        expressions=payload.expressions,
+    )
+    return {"ok": True, "avatar": avatars.active(settings)}
 
 
 @app.post("/api/embeddings/rebuild")

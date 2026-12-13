@@ -15,6 +15,7 @@
 * { box-sizing: border-box; }
 
 [hidden] { display: none !important; }
+dialog:not([open]) { display: none !important; }
 
 html, body {
   height: 100%;
@@ -455,6 +456,18 @@ main {
   letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.settings-block input[type="range"] {
+  width: 100%;
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+.range-value {
+  float: right;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
 }
 
 .switch-row {
@@ -1282,7 +1295,7 @@ body.pairing .app { filter: blur(2px); pointer-events: none; }
   .pair-card { padding: 18px; }
 }
 
-/* ---- leitura e objetos da c‚mera ---- */
+/* ---- leitura e objetos da c√¢mera ---- */
 .vision-panel {
   position: absolute;
   left: 12px;

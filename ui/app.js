@@ -83,6 +83,21 @@
     infoTokensTotal: $("#infoTokensTotal"),
     infoTokensCost: $("#infoTokensCost"),
     voiceSamples: $("#voiceSamples"),
+    avatarSelect: $("#avatarSelect"),
+    avatarRefresh: $("#avatarRefresh"),
+    avatarApply: $("#avatarApply"),
+    avatarZoom: $("#avatarZoom"),
+    avatarZoomValue: $("#avatarZoomValue"),
+    avatarOffsetY: $("#avatarOffsetY"),
+    avatarOffsetYValue: $("#avatarOffsetYValue"),
+    avatarOffsetX: $("#avatarOffsetX"),
+    avatarOffsetXValue: $("#avatarOffsetXValue"),
+    avatarFace: $("#avatarFace"),
+    avatarTestMouth: $("#avatarTestMouth"),
+    avatarTestExpressions: $("#avatarTestExpressions"),
+    avatarStatus: $("#avatarStatus"),
+    avatarLicense: $("#avatarLicense"),
+    avatarPath: $("#avatarPath"),
   };
 
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -93,6 +108,7 @@
 
   let config = null;
   let avatar = null;
+  let avatarCatalog = null;
   let ws = null;
   let retry = 0;
   let localStatus = null;
@@ -1250,25 +1266,201 @@
 
   // ------------------------------------------------------------------ avatar
 
+  function avatarConfig() {
+    return (config && config.avatar) || {};
+  }
+
+  function selectedAvatarModel() {
+    if (!el.avatarSelect) return null;
+    const models = (avatarCatalog && avatarCatalog.models) || [];
+    return models.find((entry) => entry.installed && entry.model === el.avatarSelect.value) || null;
+  }
+
+  function updateAvatarLabels() {
+    if (el.avatarZoomValue) {
+      el.avatarZoomValue.textContent = Number(el.avatarZoom.value).toFixed(2) + "×";
+    }
+    if (el.avatarOffsetYValue) {
+      el.avatarOffsetYValue.textContent = Number(el.avatarOffsetY.value).toFixed(2);
+    }
+    if (el.avatarOffsetXValue) {
+      el.avatarOffsetXValue.textContent = Number(el.avatarOffsetX.value).toFixed(2);
+    }
+  }
+
+  function updateAvatarStatus() {
+    const info = (window.__mikoLive2D && window.__mikoLive2D.info) || null;
+    if (el.avatarStatus) {
+      if (info && info.mouthParam) {
+        el.avatarStatus.textContent =
+          "boca: " + info.mouthParam +
+          (info.mouthDetected ? "" : " (fallback)") +
+          " · " + (info.expressions || []).length + " expressão(ões)" +
+          (info.expression ? " · " + info.expression : "");
+      } else {
+        el.avatarStatus.textContent = "Avatar embutido ou modelo sem parâmetro de boca.";
+      }
+    }
+    const entry = selectedAvatarModel();
+    if (el.avatarLicense) {
+      el.avatarLicense.textContent = entry
+        ? [entry.license, entry.source].filter(Boolean).join(" · ")
+        : "";
+    }
+    if (el.avatarPath && avatarCatalog) {
+      el.avatarPath.textContent = avatarCatalog.models_dir || "ui/models";
+    }
+  }
+
+  function renderAvatarOptions() {
+    if (!el.avatarSelect) return;
+    const current = avatarConfig().model || "";
+    const models = (avatarCatalog && avatarCatalog.models) || [];
+    el.avatarSelect.innerHTML = "";
+    el.avatarSelect.add(new Option("Avatar embutido", "doll"));
+    models.forEach((entry) => {
+      const label = entry.name + (entry.installed ? "" : " (não instalado)");
+      const option = new Option(label, entry.installed ? entry.model : "missing:" + entry.id);
+      option.disabled = !entry.installed;
+      el.avatarSelect.add(option);
+    });
+    const installed = models.some((entry) => entry.installed && entry.model === current);
+    el.avatarSelect.value = installed ? current : "doll";
+    updateAvatarStatus();
+  }
+
+  function syncAvatarControls() {
+    const cfg = avatarConfig();
+    if (el.avatarZoom) el.avatarZoom.value = cfg.zoom || 1;
+    if (el.avatarOffsetX) el.avatarOffsetX.value = cfg.offset_x || 0;
+    if (el.avatarOffsetY) el.avatarOffsetY.value = cfg.offset_y || 0;
+    updateAvatarLabels();
+    if (avatarCatalog) renderAvatarOptions();
+  }
+
+  async function loadAvatars() {
+    try {
+      const response = await fetch("/api/avatars");
+      if (!response.ok) return;
+      avatarCatalog = await response.json();
+      renderAvatarOptions();
+      updateAvatarStatus();
+    } catch (_) {
+      /* servidor antigo ou offline */
+    }
+  }
+
+  function avatarPayload() {
+    const value = el.avatarSelect.value;
+    const doll = value === "doll" || !value;
+    return {
+      mode: doll ? "doll" : "live2d",
+      model: doll ? "" : value,
+      zoom: Number(el.avatarZoom.value) || 1,
+      offset_x: Number(el.avatarOffsetX.value) || 0,
+      offset_y: Number(el.avatarOffsetY.value) || 0,
+      focus: Number(el.avatarZoom.value) > 1.05 ? "face" : "full",
+      mouth_gain: Number(avatarConfig().mouth_gain) || 1.7,
+      expressions: avatarConfig().expressions || {},
+    };
+  }
+
+  async function saveAvatar() {
+    try {
+      const response = await fetch("/api/avatar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(avatarPayload()),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        addNotice(data.detail || "Não consegui salvar o avatar.", "error");
+        return;
+      }
+      const data = await response.json();
+      config.avatar = data.avatar;
+      await initAvatar();
+      updateAvatarStatus();
+      addNotice("Avatar atualizado.");
+    } catch (_) {
+      addNotice("Sem conexão com o servidor.", "error");
+    }
+  }
+
+  function onFramingInput() {
+    updateAvatarLabels();
+    if (avatar && avatar.setFraming) {
+      avatar.setFraming({
+        zoom: Number(el.avatarZoom.value),
+        offsetX: Number(el.avatarOffsetX.value),
+        offsetY: Number(el.avatarOffsetY.value),
+      });
+    }
+  }
+
+  function faceFraming() {
+    const entry = selectedAvatarModel();
+    const preset = (entry && entry.focus) || { zoom: 1.8, offset_x: 0, offset_y: 0.7 };
+    el.avatarZoom.value = preset.zoom || 1.8;
+    el.avatarOffsetX.value = preset.offset_x || 0;
+    el.avatarOffsetY.value = preset.offset_y || 0;
+    onFramingInput();
+  }
+
+  function onAvatarSelect() {
+    const entry = selectedAvatarModel();
+    if (entry && entry.focus) {
+      el.avatarZoom.value = entry.focus.zoom || 1.8;
+      el.avatarOffsetX.value = entry.focus.offset_x || 0;
+      el.avatarOffsetY.value = entry.focus.offset_y || 0;
+      updateAvatarLabels();
+    }
+    updateAvatarStatus();
+  }
+
   async function initAvatar() {
-    const cfg = (config && config.avatar) || {};
+    const old = $("#avatar");
+    const fresh = old.cloneNode(false);
+    old.replaceWith(fresh);
+    if (avatar && avatar.destroy) {
+      try {
+        avatar.destroy();
+      } catch (_) {
+        /* avatar antigo já saiu */
+      }
+    }
+    avatar = null;
+    const cfg = avatarConfig();
+    const entry = selectedAvatarModel();
+    const expressions = {
+      ...((entry && entry.expressions) || {}),
+      ...(cfg.expressions || {}),
+    };
     const wantsLive2D = (cfg.mode === "live2d" || cfg.mode === "auto") && cfg.model;
     if (wantsLive2D && window.loadLive2DModel) {
       try {
         setState("carregando avatar…");
-        const core = config.live2d_core ? "/static/vendor/live2dcubismcore.min.js" : null;
-        avatar = await window.loadLive2DModel($("#avatar"), cfg.model, core);
+        avatar = await window.loadLive2DModel(fresh, cfg.model, {
+          coreUrl: config.live2d_core ? "/static/vendor/live2dcubismcore.min.js" : null,
+          zoom: cfg.zoom,
+          offsetX: cfg.offset_x,
+          offsetY: cfg.offset_y,
+          mouthGain: cfg.mouth_gain,
+          expressions,
+        });
+        window.mikoAvatar = avatar;
         setState("pronta");
+        updateAvatarStatus();
         return;
       } catch (err) {
         console.warn("Live2D indisponível:", err);
         addNotice("Live2D não carregou (" + err.message + "). Usando o avatar embutido.");
       }
     }
-    const old = $("#avatar");
-    const fresh = old.cloneNode(false);
-    old.replaceWith(fresh);
     avatar = window.createDollAvatar(fresh);
+    window.mikoAvatar = avatar;
+    window.__mikoLive2D = { status: "doll" };
+    updateAvatarStatus();
   }
 
   function startLevelLoop() {
@@ -1352,6 +1544,7 @@
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
     if (config.usage) updateUsage(config.usage);
     renderVoiceSamples();
+    syncAvatarControls();
   }
 
   async function refreshConfig() {
@@ -1760,6 +1953,7 @@
       fillSettings();
       refreshLocalStatus();
       refreshVisionStatus();
+      loadAvatars();
       if (window.mikoNetwork) window.mikoNetwork.refreshPanel();
       el.dialog.showModal();
     });
@@ -1798,6 +1992,23 @@
     if (el.visionOcrLang) el.visionOcrLang.addEventListener("change", setVisionConfig);
     el.btnVisionInstall.addEventListener("click", installVision);
     el.btnVisionWarm.addEventListener("click", warmVision);
+    if (el.avatarSelect) el.avatarSelect.addEventListener("change", onAvatarSelect);
+    if (el.avatarRefresh) el.avatarRefresh.addEventListener("click", loadAvatars);
+    if (el.avatarApply) el.avatarApply.addEventListener("click", saveAvatar);
+    if (el.avatarFace) el.avatarFace.addEventListener("click", faceFraming);
+    if (el.avatarZoom) el.avatarZoom.addEventListener("input", onFramingInput);
+    if (el.avatarOffsetX) el.avatarOffsetX.addEventListener("input", onFramingInput);
+    if (el.avatarOffsetY) el.avatarOffsetY.addEventListener("input", onFramingInput);
+    if (el.avatarTestMouth) {
+      el.avatarTestMouth.addEventListener("click", () => {
+        if (avatar && avatar.testMouth) avatar.testMouth();
+      });
+    }
+    if (el.avatarTestExpressions) {
+      el.avatarTestExpressions.addEventListener("click", () => {
+        if (avatar && avatar.testExpressions) avatar.testExpressions();
+      });
+    }
     window.addEventListener("pagehide", () => {
       stopHandsFree();
       if (camera) camera.stop();
@@ -1839,6 +2050,7 @@
     }
     registerServiceWorker();
     connect();
+    await loadAvatars();
     await initAvatar();
     refreshLocalStatus();
     refreshVisionStatus();

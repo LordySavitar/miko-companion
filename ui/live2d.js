@@ -1,6 +1,10 @@
 /* Carregador opcional de Live2D (pixi-live2d-display).
    Usa os arquivos locais de ui/vendor/ e cai para o CDN se faltarem.
-   O Cubism Core é proprietário: ele fica em ui/vendor/live2dcubismcore.min.js. */
+   O Cubism Core é proprietário: ele fica em ui/vendor/live2dcubismcore.min.js.
+
+   Opções (3º argumento):
+     coreUrl, zoom, offsetX, offsetY, focus, mouthGain, expressions
+   O enquadramento pode ser ajustado ao vivo com setFraming(). */
 (function () {
   "use strict";
 
@@ -10,6 +14,19 @@
     pixi: "https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js",
     display: "https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js",
   };
+
+  // Ordem de fallback quando o modelo não traz um mapa de expressões.
+  const MOOD_ORDER = [
+    "happy",
+    "sad",
+    "angry",
+    "surprised",
+    "thinking",
+    "listening",
+    "relaxed",
+  ];
+
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
   function loadScript(src, timeout = 15000) {
     if (loaded[src]) return Promise.resolve();
@@ -40,10 +57,27 @@
     }
   }
 
-  window.loadLive2DModel = async function (canvas, modelUrl, coreUrl) {
+  function expressionNames(model) {
+    const settings = (model.internalModel && model.internalModel.settings) || {};
+    return (settings.expressions || [])
+      .map((item) => (typeof item === "string" ? item : item && item.Name))
+      .filter(Boolean);
+  }
+
+  function lipParams(model) {
+    const settings = (model.internalModel && model.internalModel.settings) || {};
+    const groups = settings.groups || [];
+    const lip = groups.find(
+      (group) => String((group && group.Name) || "").toLowerCase() === "lipsync"
+    );
+    return (lip && lip.Ids ? lip.Ids : []).map(String);
+  }
+
+  window.loadLive2DModel = async function (canvas, modelUrl, options) {
+    const opts = typeof options === "string" ? { coreUrl: options } : options || {};
     window.__mikoLive2D = { status: "loading", model: modelUrl };
     try {
-      if (coreUrl) await loadScript(coreUrl);
+      if (opts.coreUrl) await loadScript(opts.coreUrl);
       if (!window.Live2DCubismCore) {
         throw new Error(
           "Cubism Core ausente: coloque live2dcubismcore.min.js em ui/vendor/"
@@ -68,6 +102,12 @@
       const model = await PIXI.live2d.Live2DModel.from(modelUrl, { autoInteract: false });
       app.stage.addChild(model);
 
+      const framing = {
+        zoom: clamp(Number(opts.zoom) || 1, 1, 3),
+        offsetX: clamp(Number(opts.offsetX) || 0, -0.5, 0.5),
+        offsetY: clamp(Number(opts.offsetY) || 0, -0.5, 0.9),
+      };
+
       let fitted = { w: 0, h: 0 };
       function fit() {
         // O tamanho natural do modelo vem do canvas do .model3.json (ex.: 2400x4500).
@@ -77,37 +117,115 @@
         const naturalH = model.height || 1;
         const w = app.screen.width;
         const h = app.screen.height;
-        const scale = Math.min(w / naturalW, h / naturalH) * 0.96;
+        const base = Math.min(w / naturalW, h / naturalH) * 0.96;
+        const scale = base * framing.zoom;
         const drawW = naturalW * scale;
         const drawH = naturalH * scale;
         model.scale.set(scale);
-        model.x = (w - drawW) / 2;
-        model.y = h - drawH - Math.max(2, h * 0.01);
+        model.x = (w - drawW) / 2 + framing.offsetX * w;
+        model.y = h - drawH + framing.offsetY * h;
         fitted = { w, h };
       }
       fit();
       window.addEventListener("resize", fit);
 
-      // A boca é aplicada no ticker do Pixi, depois das motions, para que
-      // nenhuma animação abra a boca quando não há áudio tocando.
-      let mood = "idle";
-      let mouthLevel = 0;
-      const mouthPriority =
-        (window.PIXI && PIXI.UPDATE_PRIORITY && PIXI.UPDATE_PRIORITY.LOW) ?? 0;
-      const applyMouth = () => {
+      // Boca: usa o grupo LipSync do modelo e cai para ParamMouthOpenY.
+      const core = model.internalModel.coreModel;
+      const lip = lipParams(model);
+      const mouthDetected = lip.length > 0;
+      const mouthParam =
+        lip.find((id) => /open/i.test(id)) || lip[0] || "ParamMouthOpenY";
+      const formParam =
+        lip.find((id) => /form/i.test(id)) ||
+        (lip.length ? null : "ParamMouthForm");
+      const mouthGain = clamp(Number(opts.mouthGain) || 1.7, 0.5, 3);
+
+      const setParam = (id, value) => {
+        if (!id) return;
         try {
-          const core = model.internalModel.coreModel;
-          const open = mood === "talking" ? Math.min(1, mouthLevel * 1.7) : 0;
-          core.setParameterValueById("ParamMouthOpenY", open);
-          core.setParameterValueById(
-            "ParamMouthForm",
-            mood === "talking" ? 0.4 - Math.min(1, mouthLevel) : 0.4
-          );
+          core.setParameterValueById(id, value);
         } catch (_) {
           /* parâmetros variam por modelo */
         }
       };
+
+      // A boca é aplicada no ticker do Pixi, depois das motions, para que
+      // nenhuma animação abra a boca quando não há áudio tocando.
+      let mood = "idle";
+      let mouthLevel = 0;
+      let testUntil = 0;
+      let expressionTimer = null;
+      let lastExpression = null;
+      const mouthPriority =
+        (window.PIXI && PIXI.UPDATE_PRIORITY && PIXI.UPDATE_PRIORITY.LOW) ?? 0;
+
+      const applyMouth = () => {
+        const now = performance.now();
+        let open = 0;
+        if (now < testUntil) {
+          open = 0.15 + 0.85 * Math.abs(Math.sin((testUntil - now) / 180));
+        } else if (mood === "talking") {
+          open = Math.min(1, mouthLevel * mouthGain);
+        }
+        setParam(mouthParam, open);
+        if (formParam) {
+          const form = mood === "talking" ? 0.4 - Math.min(1, mouthLevel) * 0.5 : 0.4;
+          setParam(formParam, form);
+        }
+      };
       app.ticker.add(applyMouth, null, mouthPriority);
+
+      const names = expressionNames(model);
+      const map = opts.expressions || {};
+
+      function expressionFor(nextMood) {
+        const mapped = map[nextMood];
+        if (mapped && names.includes(mapped)) return mapped;
+        if (names.includes(nextMood)) return nextMood;
+        const index = MOOD_ORDER.indexOf(nextMood);
+        if (index >= 0 && names[index]) return names[index];
+        return null;
+      }
+
+      // O pixi-live2d-display indexa as expressões por número; o nome vem do
+      // .model3.json. Convertemos o nome para o índice antes de chamar.
+      function applyExpression(name) {
+        const index = names.indexOf(name);
+        if (index < 0) return false;
+        try {
+          model.expression(index);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function resetExpression() {
+        try {
+          const manager = model.internalModel.motionManager.expressionManager;
+          if (manager && typeof manager.resetExpression === "function") {
+            manager.resetExpression();
+          }
+        } catch (_) {
+          /* modelos sem expressão */
+        }
+      }
+
+      function snapshot() {
+        return {
+          mouthParam,
+          formParam,
+          mouthDetected,
+          expressions: names.slice(),
+          expression: lastExpression,
+          mood,
+          framing: { ...framing },
+        };
+      }
+
+      function updateInfo() {
+        if (window.__mikoLive2D) window.__mikoLive2D.info = snapshot();
+      }
 
       // O PIXI redimensiona o renderer de forma assíncrona (resizeTo/ResizeObserver),
       // então refazemos o encaixe quando o tamanho da tela muda de verdade.
@@ -128,6 +246,7 @@
         width: model.width,
         height: model.height,
         motions: Object.keys((model.internalModel.motionManager.definitions) || {}),
+        info: snapshot(),
         app,
         model,
       };
@@ -138,15 +257,59 @@
         },
         setMood(next) {
           mood = next || "idle";
-          try {
-            if (mood === "happy") model.expression("happy");
-            else if (mood === "sad") model.expression("sad");
-          } catch (_) {
-            /* silencioso */
+          if (mood === "idle") {
+            lastExpression = null;
+            resetExpression();
+          } else if (mood !== "talking") {
+            const name = expressionFor(mood);
+            if (name && applyExpression(name)) lastExpression = name;
           }
+          updateInfo();
+        },
+        setFraming(next) {
+          if (next) {
+            if (next.zoom != null) framing.zoom = clamp(Number(next.zoom) || 1, 1, 3);
+            if (next.offsetX != null) {
+              framing.offsetX = clamp(Number(next.offsetX) || 0, -0.5, 0.5);
+            }
+            if (next.offsetY != null) {
+              framing.offsetY = clamp(Number(next.offsetY) || 0, -0.5, 0.9);
+            }
+            fit();
+            updateInfo();
+          }
+          return { ...framing };
+        },
+        testMouth(ms) {
+          testUntil = performance.now() + Math.max(300, Number(ms) || 2200);
+          return true;
+        },
+        testExpressions() {
+          if (!names.length) return false;
+          if (expressionTimer) clearInterval(expressionTimer);
+          let index = 0;
+          const step = () => {
+            if (index >= names.length) {
+              clearInterval(expressionTimer);
+              expressionTimer = null;
+              lastExpression = null;
+              resetExpression();
+              return;
+            }
+            if (applyExpression(names[index])) lastExpression = names[index];
+            index += 1;
+          };
+          step();
+          expressionTimer = setInterval(step, 850);
+          return true;
+        },
+        info() {
+          return snapshot();
         },
         destroy() {
           window.removeEventListener("resize", fit);
+          if (expressionTimer) clearInterval(expressionTimer);
+          expressionTimer = null;
           app.ticker.remove(onTick);
           app.ticker.remove(applyMouth);
           app.destroy(true, { children: true });
