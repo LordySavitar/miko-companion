@@ -90,6 +90,16 @@ def test_urls_use_ip_only(tmp_path):
     assert manager.host_allowed("miko.local")
 
 
+def test_urls_prefer_mdns_hostname(tmp_path):
+    manager = _manager(tmp_path, hostname="miko.local")
+    manager._ip_cache = (time.monotonic(), "192.168.0.50")
+    manager.mdns_active = True
+    assert manager.urls() == [
+        "http://miko.local:8780",
+        "http://192.168.0.50:8780",
+    ]
+
+
 def test_revoke_all_invalidates_cookies(tmp_path):
     manager = _manager(tmp_path)
     pairing = manager.start_pairing()

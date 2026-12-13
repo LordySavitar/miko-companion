@@ -125,6 +125,9 @@ cp .env.example .env        # preencha a chave
     "realtime_mode": "describe",       // modo usado no assistente em tempo real
     "ocr_lang": "pt",                  // OCR local (RapidOCR)
     "objects_max": 8,                  // máximo de objetos na lista
+    "min_brightness": 28,              // quality gate da câmera
+    "min_contrast": 12,
+    "min_sharpness": 18,
     "keep_alive": "5m",                // descarrega o Moondream da RAM
     "max_pixels": 768,
     "caption_language": "en",          // Moondream entende melhor inglês
@@ -164,7 +167,8 @@ cp .env.example .env        # preencha a chave
     "https": false,                    // o network-setup.ps1 ativa com certificado
     "certfile": "data/certs/miko.pem",
     "keyfile": "data/certs/miko-key.pem",
-    "hostname": "miko.local",          // opcional; o IP sempre funciona
+    "hostname": "miko.local",          // endereço estável via mDNS
+    "mdns": true,                      // anuncia miko.local com o IP atual
     "allowed_hosts": [],               // nomes extras, se usar DNS local
     "session_days": 30,                // validade do cookie de um aparelho pareado
     "pairing_ttl": 300,                // validade do código de 6 dígitos
@@ -278,10 +282,13 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 A câmera é **desligada por padrão** e só funciona depois de um clique seu. Na barra do topo:
 
 - **📷** liga/desliga a câmera (o quadro aparece em um PiP no canto do avatar).
+- **🔄** troca entre câmera frontal e traseira. No celular, a **traseira** é o padrão; no PC, a webcam.
 - **👁** tira uma foto na hora e pergunta a opinião dela — bom para mostrar um objeto, uma roupa
   ou perguntar "como ficou meu cabelo?".
 - **📖** lê o texto visível (placas, papéis, telas) com OCR local e mostra no painel.
 - **🔎** lista os principais objetos da cena e comenta.
+- O painel mostra o **thumbnail do quadro enviado** e a qualidade (brilho/nitidez).
+  Se o quadro estiver escuro ou desfocado, a Miko pede outra foto em vez de inventar.
 - **Configurações → Assistente em tempo real** liga o modo contínuo: a cada `vision.interval`
   segundos ela tira um quadro, compara com o anterior e só comenta se a cena mudou. Se achar que
   não vale interromper, responde `[silêncio]` e não fala nada.
@@ -296,6 +303,11 @@ enviados por WebSocket na hora e **descartados**. O áudio da fala é enviado ap
 (transcrição local) e também é descartado. O Miko não grava imagem nem áudio em disco. No modo
 `describe`, a imagem é enviada ao provedor de visão escolhido (OpenRouter/OpenAI/Ollama). Nos
 modos `read`/`objects`, OCR e lista de objetos rodam localmente e a imagem não sai da máquina.
+
+**Frame novo e qualidade:** antes de enviar, o app espera um quadro novo do vídeo (não reaproveita
+um frame parado). No servidor, brilho, contraste e nitidez são medidos antes do Moondream; se a
+imagem estiver escura/desfocada, a resposta é “não consigo ver bem” em vez de uma descrição
+inventada. O thumbnail no painel mostra exatamente o que a Miko recebeu.
 
 **Modelo:** se `vision.model` ficar vazio, a nuvem usa o mesmo modelo do chat — ele precisa aceitar
 imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
@@ -502,7 +514,8 @@ Rotas: `GET /api/home`, `GET/POST /api/home/devices`, `DELETE /api/home/devices/
 `POST /api/home/scenes/{id}/run`, `GET /api/home/audit`, `POST /api/home/discover`,
 `POST /api/home/simulator`.
 
-A descoberta automática (mDNS/SSDP/Kasa) ainda é um stub nesta versão: cadastre o IP manualmente.
+A descoberta automática de aparelhos de casa (SSDP/Kasa) ainda é um stub nesta versão:
+cadastre o IP manualmente. O mDNS é usado apenas para o endereço `miko.local` do próprio servidor.
 
 ### Rede local e celular (HTTPS + pareamento)
 
@@ -516,26 +529,45 @@ O script:
 
 1. detecta o IP da LAN (ou usa `-Ip 192.168.x.x`);
 2. verifica/instala o **mkcert**;
-3. gera o certificado para o IP, `miko.local`, `localhost` e `127.0.0.1`;
-4. copia o `rootCA.pem` para `data\certs\`;
-5. ativa `network.enabled` e `network.https` no `settings.json`;
-6. libera a porta 8780 no firewall conforme o perfil da rede (`Private`/`Domain`);
-7. em rede **Public**, avisa e **não** cria a regra sem `-AllowPublic`;
-8. mostra o endereço e as instruções de instalação no Android/iPhone.
+3. gera o certificado para `miko.local`, `localhost`, `127.0.0.1` e o IP atual;
+4. copia o `rootCA.pem` para `data\certs\` e grava o IP em `cert-ip.txt`;
+5. ativa `network.enabled`, `network.https` e `network.mdns` no `settings.json`;
+6. libera **TCP 8780** e **UDP 5353 (mDNS)** no firewall conforme o perfil da rede;
+7. em rede **Public**, avisa e **não** cria as regras sem `-AllowPublic`;
+8. mostra o endereço estável e as instruções de instalação no Android/iPhone.
 
-O painel mostra **só o IP** (ex.: `https://192.168.0.11:8780`). `miko.local` continua no
-certificado para uso futuro, mas ainda não é anunciado por mDNS — use o IP no celular.
+O endereço principal é **`https://miko.local:8780`**. O PC também funciona em
+`https://127.0.0.1:8780`; o IP da LAN (ex.: `https://192.168.0.3:8780`) fica como fallback.
 
 Depois:
 
 1. instale `data\certs\rootCA.pem` no celular (uma vez). Sem cabo, rode
    `scripts\serve-ca.ps1` e abra `http://<ip-do-pc>:8781` no celular;
 2. reinicie o servidor (`scripts\stop.ps1` e `scripts\start-background.ps1`);
-3. abra `https://<ip-do-pc>:8780` (ou escaneie o QR em **Configurações → Rede local**);
+3. abra `https://miko.local:8780` (ou escaneie o QR em **Configurações → Rede local**);
 4. toque em **Parear aparelho** no PC e digite o código de 6 dígitos no celular.
 
-Validado em **Android e iPhone/iPad**: HTTPS, pareamento, texto, TTS, voz, câmera, painel 🏠
-e instalação como PWA.
+#### IP dinâmico sem acesso ao roteador
+
+A CA local é a âncora de confiança; o certificado do servidor é uma folha assinada por ela.
+
+- **mDNS:** o PC anuncia `miko.local` com o IP atual; o celular usa sempre o mesmo nome.
+  O certificado é para `miko.local`, então o IP pode mudar sem trocar o certificado.
+- **Folha automática por IP:** se você usar o IP (ou o mDNS falhar), o servidor detecta o IP
+  no startup e, se ele mudou, gera uma nova folha com mkcert usando a mesma CA. O celular já
+  confia na CA; **não precisa reinstalar** o certificado.
+- `data\certs\cert-ip.txt` guarda o IP da última folha; o painel mostra se o certificado cobre
+  o IP atual.
+- Se o IP mudar com o servidor rodando, `miko.local` continua funcionando. Para o fallback por
+  IP, reinicie o servidor para carregar a nova folha.
+- Em Android, se `miko.local` não resolver, use o fallback pelo IP; o certificado será válido
+  para o IP atual após o startup.
+- O cookie de pareamento é por origem. Se você já pareava pelo IP e passar a usar `miko.local`,
+  pareie uma vez nesse novo endereço; depois o IP pode mudar sem perder o pareamento.
+
+Validado em **Android e iPhone/iPad** (versão anterior): HTTPS, pareamento, texto, TTS, voz,
+câmera, painel 🏠 e instalação como PWA. A troca frontal/traseira, o thumbnail e o quality gate
+são novos; confirme no seu aparelho.
 
 Se a rede estiver como **Pública** e você aceitar o risco, rode:
 
@@ -565,10 +597,11 @@ worker guarda só o shell (HTML/CSS/JS); API, áudio e WebSocket nunca entram no
 **Solução de problemas**
 
 - Celular não abre: confira o IP, o perfil da rede e o firewall; o servidor precisa estar em `0.0.0.0`.
-- Rede **Pública**: o setup não cria a regra sem `-AllowPublic`; o ideal é mudar para Privada.
+- Rede **Pública**: o setup não cria as regras sem `-AllowPublic`; o ideal é mudar para Privada.
+- `miko.local` não resolve: confira UDP 5353 no firewall; no Android, use o fallback pelo IP.
 - Aviso de certificado: instale o `rootCA.pem` e confirme a confiança no Android/iPhone.
 - Voz/câmera não aparecem: confira se está em `https://`, não `http://`.
-- IP mudou: rode `scripts\network-setup.ps1` de novo (ou `-Ip novo.ip`) ou use reserva DHCP.
+- IP mudou: com `miko.local` não precisa fazer nada; para o fallback por IP, reinicie o servidor.
 - Para desligar: `scripts\network-off.ps1` (revoga os aparelhos) e reinicie o servidor.
 
 Rotas novas: `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/logout`,
@@ -716,6 +749,8 @@ app/
   files.py     leitura/escrita sandbox de texto, CSV, XLSX, PDF, DOCX e áudio
   local_mode.py  intenções locais e respostas sem LLM
   network.py   acesso LAN, HTTPS, pareamento, cookies e Host/Origin
+  mdns.py      anúncio de miko.local e atualização do IP
+  certs.py     renovação da folha mkcert para o IP atual
   home/        casa inteligente local
     registry.py  SQLite: aparelhos, apelidos, cenas e auditoria
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
@@ -746,13 +781,16 @@ tests/
   português limitado — por isso ele descreve/listas objetos em inglês e o chat responde em
   português. O OCR é local (RapidOCR) e funciona melhor em texto impresso nítido; manuscrito,
   reflexo e baixa luz ainda erram. A lista de objetos é aproximada e ainda não tem caixas.
+  O quality gate recusa frames escuros/desfocados e pede outra foto; no celular, a câmera
+  traseira é o padrão (frontal para selfie, com botão de troca).
 - Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico) e simulador. Kasa/Tapo, MQTT,
   descoberta automática e Bluetooth LE ficam para as próximas fases.
 - Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
   texto/TTS/casa funcionam, mas o app oferece apenas envio de áudio/foto pelo sistema.
-- O certificado inclui o IP atual; se o IP mudar, rode `scripts\network-setup.ps1` de novo
-  (ou `-Ip novo.ip`) ou configure reserva DHCP. `miko.local` fica no certificado, mas o painel
-  mostra só o IP porque o mDNS ainda não é anunciado.
+- O certificado é renovado no startup para o IP atual usando a mesma CA; `miko.local` é
+  anunciado por mDNS e continua válido quando o IP muda. Se o IP mudar com o servidor rodando,
+  use `miko.local` ou reinicie para atualizar o fallback por IP. Em Android, se `.local` não
+  resolver, use o fallback pelo IP.
 - Sem Discord/Telegram, sem agentes/MCP (roadmap abaixo).
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
@@ -777,8 +815,10 @@ tests/
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
 - [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
+- [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
+- [x] Rede: `miko.local` via mDNS e certificado automático por IP
 - [ ] Casa: Kasa/Tapo, MQTT e descoberta automática (mDNS/SSDP)
 - [ ] Casa: Bluetooth LE (bleak/GATT) com allowlist e perfis por UUID
 - [ ] Casa: cenas avançadas, sensores e automações

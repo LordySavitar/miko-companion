@@ -23,10 +23,12 @@
     voiceOfflineTag: $("#voiceOfflineTag"),
     cameraPip: $("#cameraPip"),
     cameraVideo: $("#cameraVideo"),
+    cameraLabel: $(".camera-rec"),
     btnLook: $("#btnLook"),
     btnReadText: $("#btnReadText"),
     btnObjects: $("#btnObjects"),
     btnCamera: $("#btnCamera"),
+    btnFlipCamera: $("#btnFlipCamera"),
     realtimeToggle: $("#realtimeToggle"),
     visionInterval: $("#visionInterval"),
     visionMode: $("#visionMode"),
@@ -34,9 +36,11 @@
     visionPanel: $("#visionPanel"),
     visionPanelTitle: $("#visionPanelTitle"),
     visionPanelClose: $("#visionPanelClose"),
+    visionThumb: $("#visionThumb"),
     visionText: $("#visionText"),
     visionObjects: $("#visionObjects"),
     visionCaption: $("#visionCaption"),
+    visionQuality: $("#visionQuality"),
     visionCopy: $("#visionCopy"),
     visionSave: $("#visionSave"),
     visionAsk: $("#visionAsk"),
@@ -374,6 +378,9 @@
       case "vision_objects":
         showVisionObjects(message.objects || [], message.caption || "", message.mode || "objects");
         break;
+      case "vision_quality":
+        showVisionQuality(message);
+        break;
       case "style":
         refreshConfig().catch(() => {});
         if (window.mikoStyle) window.mikoStyle.refresh();
@@ -533,15 +540,33 @@
   let lastVisionText = "";
   let lastVisionObjects = [];
   let lastVisionCaption = "";
+  let lastShot = null;
 
   function showVisionPanel(title) {
     if (!el.visionPanel) return;
     el.visionPanel.hidden = false;
     if (el.visionPanelTitle) el.visionPanelTitle.textContent = title;
+    if (el.visionThumb) {
+      el.visionThumb.hidden = !lastShot;
+      if (lastShot) el.visionThumb.src = lastShot;
+    }
   }
 
   function hideVisionPanel() {
     if (el.visionPanel) el.visionPanel.hidden = true;
+  }
+
+  function showVisionQuality(data) {
+    if (!el.visionQuality) return;
+    if (!data) {
+      el.visionQuality.hidden = true;
+      return;
+    }
+    const parts = [];
+    if (data.brightness !== undefined) parts.push("brilho " + Math.round(data.brightness));
+    if (data.sharpness !== undefined) parts.push("nitidez " + Math.round(data.sharpness));
+    el.visionQuality.textContent = parts.length ? "Qualidade: " + parts.join(" · ") : "";
+    el.visionQuality.hidden = !parts.length;
   }
 
   function showVisionText(text, mode) {
@@ -954,6 +979,10 @@
   }
 
   async function waitForShot() {
+    if (camera && camera.waitForFrame) {
+      const fresh = await camera.waitForFrame(1800);
+      if (!fresh) return null;
+    }
     for (let i = 0; i < 10; i++) {
       const shot = camera && camera.snapshot();
       if (shot) return shot;
@@ -978,6 +1007,8 @@
       reader.onload = () => {
         const data = String(reader.result || "");
         if (!data) return;
+        lastShot = data;
+        showVisionPanel("Foto enviada");
         if (state.busy) send({ type: "stop" });
         player.ensure();
         player.stop();
@@ -994,6 +1025,38 @@
       reader.readAsDataURL(file);
     });
     input.click();
+  }
+
+  function cameraFacingLabel() {
+    return camera && camera.facing === "environment" ? "traseira" : "frontal";
+  }
+
+  function updateCameraUi() {
+    const active = !!(camera && camera.active);
+    if (el.btnFlipCamera) {
+      el.btnFlipCamera.hidden = !active;
+      el.btnFlipCamera.disabled = !active;
+      el.btnFlipCamera.title = active
+        ? "Trocar câmera (agora: " + cameraFacingLabel() + ")"
+        : "Trocar câmera";
+    }
+    if (el.cameraLabel && active) {
+      el.cameraLabel.textContent = "câmera " + cameraFacingLabel();
+    }
+  }
+
+  async function flipCamera() {
+    if (!camera || !camera.active) {
+      addNotice("Ligue a câmera primeiro para trocar.", "notice");
+      return;
+    }
+    await camera.flip();
+    updateCameraUi();
+    if (camera.active) {
+      addNotice("Câmera " + cameraFacingLabel() + " ativa.");
+    } else {
+      addNotice("Não consegui trocar a câmera.", "error");
+    }
   }
 
   async function enableCamera({ quiet = false } = {}) {
@@ -1017,6 +1080,7 @@
     el.cameraTag.hidden = false;
     el.btnCamera.classList.add("active");
     el.btnCamera.title = "Desligar câmera";
+    updateCameraUi();
     setState("câmera ligada");
     return true;
   }
@@ -1040,6 +1104,7 @@
     el.cameraTag.hidden = true;
     el.btnCamera.classList.remove("active");
     el.btnCamera.title = "Ligar câmera";
+    updateCameraUi();
     if (!state.busy) setState("pronta");
     if (announce) addNotice("Câmera desligada.");
   }
@@ -1127,7 +1192,12 @@
       if (!proactive) addNotice("A câmera ainda não entregou um quadro.", "error");
       return false;
     }
-    if (!proactive) hideVisionPanel();
+    if (!proactive) {
+      hideVisionPanel();
+      lastShot = shot.data;
+      showVisionPanel("Olhando pela câmera…");
+      showVisionQuality(null);
+    }
 
     const minGap = Math.max(4, Number(visionCfg().min_gap) || 8) * 1000;
     if (proactive) {
@@ -1257,6 +1327,9 @@
     el.btnLook.hidden = !visionOn;
     if (el.btnReadText) el.btnReadText.hidden = !visionOn;
     if (el.btnObjects) el.btnObjects.hidden = !visionOn;
+    if (el.btnFlipCamera) {
+      el.btnFlipCamera.hidden = !visionOn || !(camera && camera.active);
+    }
     el.infoMemory.textContent = config.memory
       ? config.memory.facts + " fatos · " + config.memory.turns + " falas"
       : "—";
@@ -1694,6 +1767,7 @@
     el.btnWipe.addEventListener("click", wipeMemory);
     el.btnResetUsage.addEventListener("click", resetUsage);
     el.btnCamera.addEventListener("click", toggleCamera);
+    if (el.btnFlipCamera) el.btnFlipCamera.addEventListener("click", flipCamera);
     el.btnLook.addEventListener("click", () => manualLook(""));
     if (el.btnReadText) el.btnReadText.addEventListener("click", () => manualLook("read"));
     if (el.btnObjects) el.btnObjects.addEventListener("click", () => manualLook("objects"));

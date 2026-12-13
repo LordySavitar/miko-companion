@@ -26,16 +26,21 @@ HEALTH_TTL = 20.0
 
 CAPTION_PROMPT_EN = (
     "Describe this image briefly. "
-    "Mention people, objects, clothing, setting and facial expression if visible."
+    "Mention people, objects, clothing, setting and facial expression if visible. "
+    "Only describe what you can clearly see. If the image is dark, blurry, or "
+    "you are unsure, say that you cannot see clearly instead of guessing."
 )
 CAPTION_PROMPT_PT = (
     "Describe this image briefly in Portuguese. "
-    "Mention people, objects, clothing, setting and facial expression if visible."
+    "Mention people, objects, clothing, setting and facial expression if visible. "
+    "Descreva apenas o que consegue ver claramente. Se a imagem estiver escura, "
+    "desfocada ou você não tiver certeza, diga que não consegue ver bem em vez de adivinhar."
 )
 OBJECTS_PROMPT = (
-    "List the main objects in this image as a comma-separated list in English. "
-    "Use short names, up to 8 items. Do not describe. "
-    "Example: person, table, cup, laptop, chair."
+    "List only the objects you can clearly see in this image, as a comma-separated "
+    "list in English. Use short names, up to 8 items. Do not describe. "
+    "If the image is dark, blurry, or you are unsure, return an empty list. "
+    "Do not guess. Example: person, table, cup, laptop, chair."
 )
 
 # Moondream responde melhor em inglês; traduzimos os rótulos mais comuns.
@@ -135,6 +140,7 @@ class VisionResult:
     model: str = ""
     mode: str = "describe"
     usage: dict[str, Any] = field(default_factory=dict)
+    quality: dict[str, Any] = field(default_factory=dict)
     elapsed: float = 0.0
 
     def signature(self) -> str:
@@ -433,11 +439,55 @@ class Vision:
             caption_result.usage = usage
         return caption_result, objects
 
+    def _quality(self, image: str) -> dict[str, Any]:
+        try:
+            import numpy as np
+            from PIL import ImageOps
+
+            img = ImageOps.exif_transpose(ocr.load_data_url(image)).convert("L")
+            img.thumbnail((512, 512))
+            arr = np.asarray(img, dtype=np.float32)
+            if arr.size == 0:
+                return {"ok": False, "error": "A imagem está vazia."}
+            brightness = float(arr.mean())
+            contrast = float(arr.std())
+            lap = (
+                -4 * arr[1:-1, 1:-1]
+                + arr[:-2, 1:-1]
+                + arr[2:, 1:-1]
+                + arr[1:-1, :-2]
+                + arr[1:-1, 2:]
+            )
+            sharpness = float(lap.var()) if lap.size else 0.0
+            ok = (
+                brightness >= float(self.cfg.min_brightness)
+                and contrast >= float(self.cfg.min_contrast)
+                and sharpness >= float(self.cfg.min_sharpness)
+            )
+            return {
+                "ok": ok,
+                "brightness": round(brightness, 1),
+                "contrast": round(contrast, 1),
+                "sharpness": round(sharpness, 1),
+            }
+        except Exception as exc:  # noqa: BLE001 - imagem inválida vira mensagem
+            return {
+                "ok": False,
+                "error": f"Não consegui analisar a imagem: {exc}",
+            }
+
     async def analyze(self, image: str, mode: str | None = None) -> VisionResult:
         started = time.monotonic()
         chosen = (mode or self.cfg.mode or "describe").strip().lower()
         if chosen not in ("describe", "read", "objects", "auto"):
             chosen = "describe"
+        quality = await asyncio.to_thread(self._quality, image)
+        if not quality.get("ok", True):
+            raise VisionError(
+                quality.get("error")
+                or "A imagem está escura ou desfocada. Ilumine o ambiente, "
+                "aproxime a câmera e tente de novo."
+            )
 
         if chosen == "describe":
             caption = await self.caption(image)
@@ -447,6 +497,7 @@ class Vision:
                 model=caption.model,
                 mode=chosen,
                 usage=caption.usage,
+                quality=quality,
                 elapsed=round(time.monotonic() - started, 2),
             )
 
@@ -457,6 +508,7 @@ class Vision:
                 engine="ocr",
                 model="rapidocr",
                 mode=chosen,
+                quality=quality,
                 elapsed=round(time.monotonic() - started, 2),
             )
 
@@ -469,6 +521,7 @@ class Vision:
                 model=caption.model,
                 mode=chosen,
                 usage=caption.usage,
+                quality=quality,
                 elapsed=round(time.monotonic() - started, 2),
             )
 
@@ -484,6 +537,7 @@ class Vision:
                 engine="ocr",
                 model="rapidocr",
                 mode=chosen,
+                quality=quality,
                 elapsed=round(time.monotonic() - started, 2),
             )
         caption, objects = await self.caption_objects(image)
@@ -494,6 +548,7 @@ class Vision:
             model=caption.model,
             mode=chosen,
             usage=caption.usage,
+            quality=quality,
             elapsed=round(time.monotonic() - started, 2),
         )
 

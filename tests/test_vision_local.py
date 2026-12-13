@@ -9,7 +9,7 @@ from app.config import Settings
 from app.learning import Learning
 from app.memory import Memory
 from app.usage import Usage
-from app.vision import Caption, Vision, VisionError
+from app.vision import Caption, Vision, VisionError, VisionResult
 
 IMAGE = "data:image/jpeg;base64,AAAA"
 
@@ -130,6 +130,16 @@ class FakeVision:
             engine="local",
             model="moondream",
             usage={"prompt": 30, "completion": 10, "cost": None, "estimated": False},
+        )
+
+    async def analyze(self, image, mode=None):
+        caption = await self.caption(image)
+        return VisionResult(
+            caption=caption.text,
+            engine=caption.engine,
+            model=caption.model,
+            usage=caption.usage,
+            mode=mode or "describe",
         )
 
     def is_similar(self, previous, current):

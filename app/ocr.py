@@ -145,6 +145,11 @@ def ocr_image(image: Any, lang: str = DEFAULT_LANG) -> OcrResult:
         raise OcrError(f"OCR falhou: {exc}") from exc
 
 
+def load_data_url(data_url: str):
+    """Decodifica um data URL para PIL (usado pelo quality gate da visão)."""
+    return _image_from_data_url(data_url)
+
+
 def ocr_data_url(data_url: str, lang: str = DEFAULT_LANG) -> OcrResult:
     return ocr_image(_image_from_data_url(data_url), lang=lang)
 

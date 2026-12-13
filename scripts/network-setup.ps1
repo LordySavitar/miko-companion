@@ -117,6 +117,7 @@ if (Test-Path $caFile) {
     Copy-Item $caFile (Join-Path $certDir "rootCA.pem") -Force
     Write-Host "CA copiada para data\certs\rootCA.pem" -ForegroundColor Green
 }
+$ip | Set-Content -Path (Join-Path $certDir "cert-ip.txt") -Encoding ascii
 
 # QR opcional (segno)
 & $python -m pip install -r requirements-network.txt --quiet
@@ -150,18 +151,23 @@ if (-not $SkipFirewall) {
         )
         if ($isAdmin) {
             Remove-NetFirewallRule -DisplayName "Miko (LAN)" -ErrorAction SilentlyContinue
+            Remove-NetFirewallRule -DisplayName "Miko mDNS" -ErrorAction SilentlyContinue
             New-NetFirewallRule -DisplayName "Miko (LAN)" -Direction Inbound -Action Allow `
                 -Protocol TCP -LocalPort $port -Profile $targetProfile | Out-Null
+            New-NetFirewallRule -DisplayName "Miko mDNS" -Direction Inbound -Action Allow `
+                -Protocol UDP -LocalPort 5353 -Profile $targetProfile | Out-Null
             $firewallStatus = "liberado no perfil $targetProfile"
-            Write-Host "Firewall liberado no perfil $targetProfile." -ForegroundColor Green
+            Write-Host "Firewall liberado no perfil $targetProfile (TCP $port + UDP 5353)." -ForegroundColor Green
         } else {
             $firewallStatus = "pendente (precisa de admin)"
             Write-Host "Firewall nao alterado (precisa de admin). Rode no PowerShell admin:" -ForegroundColor Yellow
             Write-Host "  New-NetFirewallRule -DisplayName ""Miko (LAN)"" -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile $targetProfile" -ForegroundColor DarkGray
+            Write-Host "  New-NetFirewallRule -DisplayName ""Miko mDNS"" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile $targetProfile" -ForegroundColor DarkGray
         }
     } else {
         Write-Host "Se aceitar o risco em rede Publica, rode como admin:" -ForegroundColor Yellow
         Write-Host "  New-NetFirewallRule -DisplayName ""Miko (LAN)"" -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Public" -ForegroundColor DarkGray
+        Write-Host "  New-NetFirewallRule -DisplayName ""Miko mDNS"" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Public" -ForegroundColor DarkGray
         Write-Host "Ou rode este script com -AllowPublic." -ForegroundColor DarkGray
     }
 }
@@ -169,17 +175,19 @@ if (-not $SkipFirewall) {
 Write-Host ""
 Write-Host "Rede local configurada." -ForegroundColor Green
 Write-Host "Perfil de rede: $networkCategory | Firewall: $firewallStatus" -ForegroundColor DarkCyan
-Write-Host "No PC:      https://127.0.0.1:$port"
-Write-Host "No celular: https://${ip}:$port"
+Write-Host "No PC:              https://127.0.0.1:$port"
+Write-Host "No celular (estavel): https://miko.local:$port"
+Write-Host "Fallback pelo IP:    https://${ip}:$port"
 Write-Host ""
 Write-Host "1) Instale data\certs\rootCA.pem no celular (uma vez):" -ForegroundColor Cyan
 Write-Host "   Android: Configuracoes > Seguranca > Criptografia e credenciais > Instalar certificado > CA"
 Write-Host "   iPhone:  envie/baixe o rootCA.pem, instale o perfil e ative em"
 Write-Host "            Ajustes > Geral > Sobre > Confianca em certificados"
 Write-Host "2) Reinicie o servidor: scripts\stop.ps1 ; scripts\start-background.ps1"
-Write-Host "3) Abra https://${ip}:$port no celular e gere o codigo em Configuracoes > Rede local."
+Write-Host "3) Abra https://miko.local:$port no celular e gere o codigo em Configuracoes > Rede local."
+Write-Host "   Se o celular nao resolver miko.local, use o fallback https://${ip}:$port."
 Write-Host ""
 Write-Host "Dica: rode scripts\serve-ca.ps1 para baixar a CA pelo celular na rede local." -ForegroundColor DarkGray
-Write-Host "Observacao: miko.local nao e anunciado por mDNS; use o IP no celular." -ForegroundColor DarkGray
+Write-Host "O mDNS anuncia miko.local automaticamente; o certificado tambem e renovado por IP no startup." -ForegroundColor DarkGray
 
 exit 0

@@ -1366,3 +1366,12 @@ body.pairing .app { filter: blur(2px); pointer-events: none; }
   }
   .vision-text { max-height: 150px; }
 }
+
+.vision-thumb {
+  width: 100%;
+  max-height: 120px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #05030a;
+}
+.vision-quality { font-size: 11px; }

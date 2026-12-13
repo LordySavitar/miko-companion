@@ -35,6 +35,7 @@
       <button class="icon" id="btnReadText" title="Ler texto pela câmera" aria-label="Ler texto pela câmera">📖</button>
       <button class="icon" id="btnObjects" title="Reconhecer objetos pela câmera" aria-label="Reconhecer objetos">🔎</button>
       <button class="icon" id="btnCamera" title="Ligar/desligar câmera" aria-label="Câmera">📷</button>
+      <button class="icon" id="btnFlipCamera" title="Trocar câmera (frontal/traseira)" aria-label="Trocar câmera" hidden>🔄</button>
       <button class="icon" id="btnSettings" title="Configurações" aria-label="Configurações">⚙</button>
     </div>
   </header>
@@ -51,9 +52,11 @@
           <strong id="visionPanelTitle">Leitura da câmera</strong>
           <button type="button" class="icon" id="visionPanelClose" aria-label="Fechar">✕</button>
         </div>
+        <img id="visionThumb" class="vision-thumb" alt="Quadro enviado pela câmera" hidden>
         <pre id="visionText" class="vision-text" hidden></pre>
         <div id="visionObjects" class="vision-objects" hidden></div>
         <div id="visionCaption" class="vision-caption hint" hidden></div>
+        <div id="visionQuality" class="vision-quality hint" hidden></div>
         <div class="vision-actions">
           <button type="button" id="visionCopy">Copiar</button>
           <button type="button" id="visionSave">Salvar .txt</button>

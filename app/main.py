@@ -25,8 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import certs, local_mode, local_models
 from . import files as files_service
-from . import local_mode, local_models
 from . import ocr as ocr_service
 from . import stt as stt_service
 from .audio import SentenceBuffer, clean_for_speech
@@ -36,6 +36,7 @@ from .embeddings import Embeddings, rrf
 from .home import HomeService
 from .learning import Learning
 from .llm import LLM, LLMError, estimate_usage
+from .mdns import MdnsAdvertiser
 from .memory import Memory
 from .network import COOKIE_NAME, NetworkManager
 from .prompt import build_messages
@@ -218,11 +219,25 @@ class PairIn(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    advertiser: MdnsAdvertiser | None = None
+    if settings.network.enabled and settings.network.mdns:
+        advertiser = MdnsAdvertiser(
+            settings.network.hostname,
+            settings.port,
+            network.lan_ip,
+        )
+        await asyncio.to_thread(advertiser.start)
+        network.mdns_active = advertiser.active
+        network.mdns_error = advertiser.error
     scheme = getattr(_app.state, "scheme", "https" if network.is_https else "http")
     bind_host = getattr(_app.state, "bind_host", settings.bind_host)
     log.info("Miko em %s://%s:%s", scheme, bind_host, settings.port)
     if settings.network.enabled:
         log.info("rede local: %s", ", ".join(network.urls()) or "sem IP detectado")
+        if network.mdns_active:
+            log.info("mDNS ativo: https://%s:%s", settings.network.hostname, settings.port)
+        elif network.mdns_error:
+            log.warning("mDNS inativo: %s", network.mdns_error)
         if not network.is_https:
             log.warning(
                 "rede local em HTTP: voz/câmera ao vivo não funcionam no celular. "
@@ -232,7 +247,12 @@ async def lifespan(_app: FastAPI):
     log.info("voz: %s (%s)", tts.backend, tts.cfg.voice)
     if llm.provider != "ollama" and not llm.cfg.api_key:
         log.warning("sem chave em %s: o chat vai falhar até configurar o .env", llm.cfg.api_key_env)
-    yield
+    try:
+        yield
+    finally:
+        if advertiser is not None:
+            advertiser.stop()
+            network.mdns_active = False
 
 
 app = FastAPI(title="Miko", lifespan=lifespan)
@@ -1111,6 +1131,8 @@ class Connection:
                 task.cancel()
 
     async def _send_vision_events(self, result: VisionResult) -> None:
+        if result.quality:
+            await self.send({"type": "vision_quality", **result.quality})
         if result.text:
             await self.send(
                 {
@@ -1145,15 +1167,6 @@ class Connection:
     # ------------------------------------------------------------------ turno
 
     async def _analyze_image(self, image: str, mode: str) -> VisionResult:
-        if mode == "describe":
-            cap = await vision.caption(image)
-            return VisionResult(
-                caption=cap.text,
-                engine=cap.engine,
-                model=cap.model,
-                usage=cap.usage,
-                mode=mode,
-            )
         return await vision.analyze(image, mode=mode)
 
     async def handle(
@@ -1438,8 +1451,16 @@ class Connection:
                     await self.send({"type": "engine", "name": "local"})
                     await self.send({"type": "usage", "data": usage_log.snapshot()})
                     return
-                if requested_mode == "objects" and not objects and not caption:
-                    reply = "Não consegui reconhecer objetos na imagem."
+                if (requested_mode == "objects" and not objects) or (
+                    requested_mode == "auto" and not read_text and not objects
+                ):
+                    reply = (
+                        "Não reconheci texto nem objetos com segurança. "
+                        "Tente iluminar melhor ou aproximar a câmera."
+                        if requested_mode == "auto"
+                        else "Não reconheci objetos com segurança. "
+                        "Tente iluminar melhor ou aproximar a câmera."
+                    )
                     if proactive:
                         await self.send({"type": "vision_engine", "name": "local"})
                         await self.send({"type": "vision_skip"})
@@ -1867,6 +1888,18 @@ def main() -> None:
     ssl_kwargs: dict[str, str] = {}
     if settings.network.enabled:
         if settings.network.https:
+            cert_info = certs.ensure_certificate(network)
+            if cert_info.get("ok"):
+                if cert_info.get("regenerated"):
+                    log.info(
+                        "certificado renovado para o IP %s",
+                        cert_info.get("current_ip"),
+                    )
+            else:
+                log.warning(
+                    "não consegui renovar o certificado: %s",
+                    cert_info.get("error"),
+                )
             if network.certs_ready:
                 ssl_kwargs = {
                     "ssl_certfile": str(network.certfile),

@@ -14,7 +14,8 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
 )
 if ($isAdmin) {
     Remove-NetFirewallRule -DisplayName "Miko (LAN)" -ErrorAction SilentlyContinue
-    Write-Host "Regra de firewall removida." -ForegroundColor Green
+    Remove-NetFirewallRule -DisplayName "Miko mDNS" -ErrorAction SilentlyContinue
+    Write-Host "Regras de firewall removidas." -ForegroundColor Green
 }
 
 Write-Host "A Miko volta a aceitar apenas este PC. Reinicie o servidor:" -ForegroundColor Cyan

@@ -1,3 +1,4 @@
-# Acesso pela rede local (opcional): QR code de pareamento.
+# Acesso pela rede local (opcional): QR code e nome estável miko.local.
 # O HTTPS usa o mkcert, instalado pelo scripts/network-setup.ps1.
 segno>=1.6
+zeroconf>=0.132

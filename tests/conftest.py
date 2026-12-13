@@ -47,6 +47,7 @@ def _offline_defaults(monkeypatch, tmp_path):
     # a rede local é uma escolha do usuário; os testes rodam sem ela por padrão
     monkeypatch.setattr(main.settings.network, "enabled", False)
     monkeypatch.setattr(main.settings.network, "https", False)
+    monkeypatch.setattr(main.settings.network, "mdns", False)
     monkeypatch.setattr(main.settings.network, "allowed_hosts", ["testserver"])
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     # personalidade isolada, sem ler data/style.json do usuário

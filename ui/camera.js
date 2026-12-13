@@ -31,9 +31,19 @@
     return bits;
   }
 
+  function isMobile() {
+    const ua = navigator.userAgent || "";
+    return (
+      /Android|iPhone|iPad|iPod/i.test(ua) ||
+      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)
+    );
+  }
+
   function createCamera({ video, maxSide = 768, quality = 0.72 }) {
     let stream = null;
     let active = false;
+    let facing = isMobile() ? "environment" : "user";
+    let lastFrameAt = 0;
 
     function supported() {
       return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
@@ -42,14 +52,26 @@
     async function start() {
       if (active) return true;
       if (!supported()) throw new Error("este navegador não expõe a câmera");
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
+      const attempts = [facing, facing === "environment" ? "user" : "environment"];
+      let lastError = null;
+      for (const mode of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+          facing = mode;
+          break;
+        } catch (err) {
+          lastError = err;
+          stream = null;
+        }
+      }
+      if (!stream) throw lastError || new Error("não consegui abrir a câmera");
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
@@ -89,8 +111,70 @@
       active = false;
     }
 
+    async function flip() {
+      const wasActive = active;
+      if (wasActive) stop();
+      facing = facing === "environment" ? "user" : "environment";
+      if (wasActive) {
+        try {
+          await start();
+        } catch (_) {
+          /* mantém a câmera parada; o usuário pode tentar de novo */
+        }
+      }
+      return facing;
+    }
+
+    function waitForFrame(timeout = 1600) {
+      return new Promise((resolve) => {
+        if (!active || !video || video.readyState < 2) {
+          resolve(false);
+          return;
+        }
+        if (video.paused) {
+          resolve(false);
+          return;
+        }
+        const startedAt = Number(video.currentTime) || 0;
+        let done = false;
+        let timer = null;
+        let callbackId = null;
+        const finish = (ok) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          if (callbackId !== null && video.cancelVideoFrameCallback) {
+            try {
+              video.cancelVideoFrameCallback(callbackId);
+            } catch (_) {
+              /* callback já executou */
+            }
+          }
+          resolve(!!ok);
+        };
+        if (video.requestVideoFrameCallback) {
+          callbackId = video.requestVideoFrameCallback(() => finish(true));
+        }
+        timer = setTimeout(() => {
+          finish((Number(video.currentTime) || 0) !== startedAt);
+        }, timeout);
+        if (!video.requestVideoFrameCallback) {
+          const tick = () => {
+            if (done) return;
+            if ((Number(video.currentTime) || 0) !== startedAt) {
+              finish(true);
+              return;
+            }
+            setTimeout(tick, 80);
+          };
+          tick();
+        }
+      });
+    }
+
     function snapshot() {
       if (!active || !video.videoWidth || !video.videoHeight) return null;
+      if (video.readyState < 2 || video.paused) return null;
       const scale = Math.min(
         1,
         maxSide / Math.max(video.videoWidth, video.videoHeight)
@@ -102,21 +186,29 @@
       canvas.height = height;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(video, 0, 0, width, height);
+      lastFrameAt = Number(video.currentTime) || 0;
       return {
         data: canvas.toDataURL("image/jpeg", quality),
         hash: averageHash(canvas),
         width,
         height,
+        frameTime: lastFrameAt,
+        facing,
       };
     }
 
     return {
       start,
       stop,
+      flip,
+      waitForFrame,
       snapshot,
       supported,
       get active() {
         return active;
+      },
+      get facing() {
+        return facing;
       },
     };
   }

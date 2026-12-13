@@ -1,14 +1,18 @@
 import asyncio
+import base64
+import io
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFilter
 
 from app import main, ocr
 from app.config import Settings
 from app.learning import Learning
 from app.memory import Memory
 from app.usage import Usage
-from app.vision import Caption, Vision, VisionResult
+from app.vision import Caption, Vision, VisionError, VisionResult
 
 IMAGE = "data:image/jpeg;base64,AAAA"
 
@@ -176,6 +180,30 @@ def test_ws_objects_mode_sends_objects_without_image(tmp_path, monkeypatch):
     assert "image_url" not in joined
 
 
+def test_ws_objects_empty_does_not_use_caption(tmp_path, monkeypatch):
+    vision = ModeVision(
+        VisionResult(
+            caption="talvez uma xícara",
+            objects=[],
+            engine="local",
+            mode="objects",
+        )
+    )
+    _prepare(tmp_path, monkeypatch, vision)
+    llm = main.llm
+
+    with TestClient(main.app) as client:
+        with client.websocket_connect("/ws?session=objetos-vazio") as ws:
+            ws.send_json(
+                {"type": "look", "image": IMAGE, "text": "o que é isso?", "mode": "objects"}
+            )
+            events = _until(ws, ("done", "error"))
+
+    answer = "".join(event.get("text", "") for event in events if event["type"] == "token")
+    assert "Não reconheci objetos" in answer
+    assert llm.called == 0
+
+
 def test_ws_read_mode_without_text_does_not_call_llm(tmp_path, monkeypatch):
     vision = ModeVision(VisionResult(text="", engine="ocr", mode="read"))
     _prepare(tmp_path, monkeypatch, vision)
@@ -196,6 +224,7 @@ def test_ws_read_mode_without_text_does_not_call_llm(tmp_path, monkeypatch):
 def test_vision_auto_prefers_ocr(monkeypatch):
     vision = Vision(Settings())
     vision.cfg.mode = "auto"
+    monkeypatch.setattr(vision, "_quality", lambda image: {"ok": True})
 
     async def fake_read(image):
         return ocr.OcrResult(text="texto lido")
@@ -212,6 +241,7 @@ def test_vision_auto_prefers_ocr(monkeypatch):
 
 def test_vision_auto_falls_back_to_objects(monkeypatch):
     vision = Vision(Settings())
+    monkeypatch.setattr(vision, "_quality", lambda image: {"ok": True})
 
     async def fake_read(image):
         return ocr.OcrResult(text="")
@@ -274,3 +304,48 @@ def test_caption_objects_runs_caption_and_objects(monkeypatch):
     assert objects == ["copo"]
     assert caption.usage["prompt"] == 15
     assert caption.usage["completion"] == 6
+
+
+def _data_url(image: Image.Image) -> str:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(
+        "ascii"
+    )
+
+
+def _pattern_image() -> Image.Image:
+    image = Image.new("RGB", (480, 320), "white")
+    draw = ImageDraw.Draw(image)
+    for x in range(20, 460, 50):
+        draw.rectangle([x, 40, x + 24, 280], fill="black")
+    return image
+
+
+def test_quality_gate_rejects_black_image():
+    vision = Vision(Settings())
+    black = _data_url(Image.new("RGB", (320, 240), "black"))
+    info = vision._quality(black)
+    assert info["ok"] is False
+    assert info["brightness"] < 5
+
+    with pytest.raises(VisionError):
+        asyncio.run(vision.analyze(black, mode="describe"))
+
+
+def test_quality_gate_accepts_contrasted_image():
+    vision = Vision(Settings())
+    normal = _data_url(_pattern_image())
+    info = vision._quality(normal)
+    assert info["ok"] is True
+    assert info["brightness"] > 50
+    assert info["sharpness"] > 50
+
+
+def test_quality_gate_detects_blur():
+    vision = Vision(Settings())
+    sharp = _pattern_image()
+    blurred = sharp.filter(ImageFilter.GaussianBlur(18))
+    sharp_info = vision._quality(_data_url(sharp))
+    blur_info = vision._quality(_data_url(blurred))
+    assert blur_info["sharpness"] < sharp_info["sharpness"]

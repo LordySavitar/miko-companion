@@ -52,6 +52,9 @@ DEFAULTS: dict[str, Any] = {
         "realtime_mode": "describe",
         "ocr_lang": "pt",
         "objects_max": 8,
+        "min_brightness": 28,
+        "min_contrast": 12,
+        "min_sharpness": 18,
         "keep_alive": "5m",
         "max_pixels": 768,
         "caption_language": "en",
@@ -88,6 +91,7 @@ DEFAULTS: dict[str, Any] = {
         "certfile": "data/certs/miko.pem",
         "keyfile": "data/certs/miko-key.pem",
         "hostname": "miko.local",
+        "mdns": True,
         "allowed_hosts": [],
         "session_days": 30,
         "pairing_ttl": 300,
@@ -193,6 +197,9 @@ class VisionConfig:
     realtime_mode: str = "describe"
     ocr_lang: str = "pt"
     objects_max: int = 8
+    min_brightness: float = 28.0
+    min_contrast: float = 12.0
+    min_sharpness: float = 18.0
     keep_alive: str = "5m"
     max_pixels: int = 768
     caption_language: str = "en"
@@ -241,6 +248,7 @@ class NetworkConfig:
     certfile: str = "data/certs/miko.pem"
     keyfile: str = "data/certs/miko-key.pem"
     hostname: str = "miko.local"
+    mdns: bool = True
     allowed_hosts: list[str] = field(default_factory=list)
     session_days: int = 30
     pairing_ttl: int = 300

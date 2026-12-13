@@ -137,15 +137,23 @@
   function renderPanel(info) {
     panel = info;
     if (el.infoNetwork) {
+      const mdns = info.mdns_active ? " · mDNS ativo" : " · mDNS inativo";
       el.infoNetwork.textContent = info.enabled
         ? info.https
-          ? "Ativa com HTTPS"
-          : "Ativa em HTTP (voz/câmera limitadas)"
+          ? "Ativa com HTTPS" + mdns
+          : "Ativa em HTTP (voz/câmera limitadas)" + mdns
         : "Desativada (só este PC)";
     }
     if (el.infoHttps) {
+      const cert = info.cert || {};
+      const certNote =
+        cert.current_ip && !cert.ip_matches_cert
+          ? " · certificado do IP antigo (reinicie)"
+          : cert.ip_matches_cert
+            ? " · certificado ok"
+            : "";
       el.infoHttps.textContent = info.https
-        ? "Sim"
+        ? "Sim" + certNote
         : info.certs_ready
           ? "Certificado pronto, HTTPS desligado"
           : "Não (rode scripts/network-setup.ps1)";

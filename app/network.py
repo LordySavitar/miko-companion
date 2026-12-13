@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from fastapi import Request, WebSocket
 from fastapi.responses import Response
 
+from . import certs
 from .config import DATA_DIR, ROOT, Settings
 
 COOKIE_NAME = "miko_session"
@@ -74,6 +75,8 @@ class NetworkManager:
         self._attempts: dict[str, list[float]] = {}
         self._ip_cache: tuple[float, str] | None = None
         self._state = self._load_state()
+        self.mdns_active = False
+        self.mdns_error: str | None = None
 
     # ------------------------------------------------------------------ estado
 
@@ -165,10 +168,14 @@ class NetworkManager:
         if not self.enabled:
             return [f"http://127.0.0.1:{port}"]
         scheme = "https" if self.is_https else "http"
+        hosts: list[str] = []
+        hostname = (self.cfg.hostname or "").strip().rstrip(".")
+        if self.mdns_active and hostname:
+            hosts.append(hostname)
         ip = self.lan_ip()
-        # O hostname fica no certificado e no allowlist, mas não é anunciado:
-        # sem mDNS ele não resolve no celular. O IP é o endereço confiável.
-        return [f"{scheme}://{ip}:{port}"] if ip else []
+        if ip and ip not in hosts:
+            hosts.append(ip)
+        return [f"{scheme}://{host}:{port}" for host in hosts]
 
     def allowed_hosts(self) -> set[str]:
         hosts = {"localhost", "127.0.0.1", "::1"}
@@ -292,6 +299,8 @@ class NetworkManager:
             "https": self.is_https,
             "certs_ready": self.certs_ready,
             "hostname": self.cfg.hostname,
+            "mdns_active": self.mdns_active,
+            "mdns_error": self.mdns_error,
             "port": self.settings.port,
             "urls": self.urls(),
         }
@@ -303,6 +312,7 @@ class NetworkManager:
             **self.status(request),
             "devices": self.devices(),
             "lan_ip": self.lan_ip(),
+            "cert": certs.status(self),
             "pairing": pairing,
             "session_days": self.cfg.session_days,
             "pairing_ttl": self.cfg.pairing_ttl,
@@ -518,6 +528,7 @@ class NetworkManager:
             "https": self.is_https,
             "certs_ready": self.certs_ready,
             "hostname": self.cfg.hostname,
+            "mdns_active": self.mdns_active,
             "port": self.settings.port,
             "urls": self.urls(),
         }
