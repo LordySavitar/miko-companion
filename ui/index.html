@@ -129,6 +129,10 @@
 
     <div class="settings-block">
       <h3>Voz</h3>
+      <label>Motor de voz
+        <select id="ttsBackend"></select>
+      </label>
+      <p class="hint" id="ttsBackendHint">—</p>
       <p class="hint">Toque para ouvir e usar. A voz ativa fica salva em
         <code>settings.json</code>.</p>
       <div class="voice-samples" id="voiceSamples"></div>
@@ -232,8 +236,9 @@
         <button type="button" id="avatarRefresh">Atualizar lista</button>
         <button type="button" class="primary" id="avatarApply">Aplicar avatar</button>
       </div>
+      <div id="avatarRecommended" class="avatar-recommended"></div>
       <label><span class="range-head">Zoom <span class="range-value" id="avatarZoomValue">1.00×</span></span>
-        <input type="range" id="avatarZoom" min="1" max="2.5" step="0.05" value="1">
+        <input type="range" id="avatarZoom" min="1" max="6" step="0.05" value="1">
       </label>
       <label><span class="range-head">Posição vertical <span class="range-value" id="avatarOffsetYValue">0.00</span></span>
         <input type="range" id="avatarOffsetY" min="-0.3" max="0.9" step="0.01" value="0">
@@ -335,6 +340,36 @@
     <p class="hint">
       Cérebro e voz são configurados em <code>settings.json</code>;
       a chave de API fica no <code>.env</code>.
+    </p>
+  </div>
+</dialog>
+
+<dialog id="avatarInstallDialog" class="settings">
+  <form method="dialog" class="settings-head">
+    <h2 id="avatarInstallTitle">Baixar modelo</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="settings-body">
+    <p class="hint" id="avatarInstallText"></p>
+    <label id="avatarInstallVariantWrap" hidden>Variante
+      <select id="avatarInstallVariant"></select>
+    </label>
+    <p class="hint" id="avatarInstallLicense"></p>
+    <label class="switch-row">
+      <input type="checkbox" id="avatarAcceptTerms">
+      <span>Li e aceito os termos da Live2D para este modelo</span>
+    </label>
+    <div class="local-bar" id="avatarInstallProgressWrap" hidden>
+      <div id="avatarInstallBar"></div>
+    </div>
+    <p class="hint" id="avatarInstallStatus">—</p>
+    <div class="settings-actions">
+      <button type="button" class="primary" id="avatarInstallStart" disabled>Baixar e instalar</button>
+      <button type="button" id="avatarInstallCancel">Cancelar</button>
+    </div>
+    <p class="hint">
+      O download é feito do site oficial da Live2D e extraído só o runtime em
+      <code>ui/models</code>. A instalação precisa ser feita no PC.
     </p>
   </div>
 </dialog>

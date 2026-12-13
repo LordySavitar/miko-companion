@@ -460,7 +460,7 @@ class Settings:
         """Persiste o avatar e o enquadramento sem perder as outras chaves."""
         self.avatar.mode = mode if mode in ("auto", "live2d", "doll") else "auto"
         self.avatar.model = model.strip()
-        self.avatar.zoom = round(min(3.0, max(1.0, float(zoom))), 2)
+        self.avatar.zoom = round(min(6.0, max(1.0, float(zoom))), 2)
         self.avatar.offset_x = round(min(0.5, max(-0.5, float(offset_x))), 3)
         self.avatar.offset_y = round(min(0.9, max(-0.5, float(offset_y))), 3)
         self.avatar.focus = focus if focus in ("face", "full") else "face"
@@ -507,6 +507,25 @@ class Settings:
         if not isinstance(block, dict):
             block = {}
         block.update({"voice": voice, "rate": rate, "pitch": pitch, "volume": volume})
+        raw["tts"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_tts_backend(self, backend: str) -> None:
+        """Persiste o motor de voz sem perder as outras chaves de tts."""
+        chosen = backend if backend in ("auto", "edge", "piper", "sapi", "none") else "auto"
+        self.tts.backend = chosen
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("tts")
+        if not isinstance(block, dict):
+            block = {}
+        block["backend"] = chosen
         raw["tts"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

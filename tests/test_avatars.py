@@ -177,13 +177,13 @@ def test_save_avatar_persists_and_clamps(monkeypatch, tmp_path):
     assert data["llm"]["model"] == "teste"
     avatar = data["avatar"]
     assert avatar["model"] == "/models/Haru/Haru.model3.json"
-    assert avatar["zoom"] == 3.0
+    assert avatar["zoom"] == 6.0
     assert avatar["offset_x"] == -0.5
     assert avatar["offset_y"] == 0.9
     assert avatar["focus"] == "face"
     assert avatar["mouth_gain"] == 3.0
     assert avatar["expressions"] == {"happy": "f01"}
-    assert settings.avatar.zoom == 3.0
+    assert settings.avatar.zoom == 6.0
 
 
 def test_avatar_api_lists_and_validates_model(monkeypatch):

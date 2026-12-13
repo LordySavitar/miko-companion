@@ -475,12 +475,40 @@ main {
   font-size: 11.5px;
 }
 
+.avatar-recommended {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.avatar-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.avatar-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.avatar-card-name { font-weight: 600; font-size: 13px; }
+.avatar-card-meta { color: var(--muted); font-size: 11.5px; }
+.avatar-card .settings-actions button { padding: 8px; font-size: 12px; }
+
 .switch-row {
   display: flex;
   align-items: center;
   gap: 10px;
   cursor: pointer;
   user-select: none;
+}
+.settings-body label.switch-row {
+  flex-direction: row;
+  align-items: center;
 }
 .switch-row input[type="checkbox"] {
   appearance: none;

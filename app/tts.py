@@ -74,6 +74,15 @@ PROFILES: dict[str, dict[str, str]] = {
 
 PREVIEW_TEXT = "Oi! Eu sou a Miko. Gostou da minha voz? Podemos conversar do jeitinho que você quiser."
 
+# Motores de voz disponíveis na interface.
+BACKENDS: dict[str, str] = {
+    "auto": "Automático (nuvem → local)",
+    "edge": "Edge (nuvem)",
+    "piper": "Piper (local)",
+    "sapi": "Windows SAPI (local)",
+    "none": "Nenhum (só texto)",
+}
+
 
 def shift_rate(rate: str, delta: int) -> str:
     """Soma um percentual ao rate do edge-tts (ex.: '+8%' com -15 → '-7%')."""
@@ -312,11 +321,19 @@ class TTS:
             return ["piper"] if self.piper_ready() else []
         if self.backend == "sapi":
             return ["sapi"] if self.sapi_ready() else []
+        if offline:
+            # Modo local força a cadeia local mesmo com Edge/Automático.
+            engines: list[str] = []
+            if self.piper_ready():
+                engines.append("piper")
+            if self.sapi_ready():
+                engines.append("sapi")
+            return engines
         if self.backend == "edge":
             return ["edge"]
 
-        engines: list[str] = []
-        if not offline and time.monotonic() >= self._edge_down_until:
+        engines = []
+        if time.monotonic() >= self._edge_down_until:
             engines.append("edge")
         if self.piper_ready():
             engines.append("piper")
@@ -333,9 +350,36 @@ class TTS:
         engines = self._engines(offline, force_piper=force_piper, force_sapi=force_sapi)
         return engines[0] if engines else None
 
+    def backend_available(self, backend: str) -> bool:
+        if backend in ("auto", "edge", "none"):
+            return True
+        if backend == "piper":
+            return self.piper_ready()
+        if backend == "sapi":
+            return self.sapi_ready()
+        return False
+
+    def backend_detail(self, backend: str) -> str:
+        if backend == "auto":
+            return "Edge → Piper → SAPI"
+        if backend == "edge":
+            return "Precisa de internet; o texto vai para a Microsoft"
+        if backend == "piper":
+            return self.offline_label()
+        if backend == "sapi":
+            return self.sapi_label()
+        return "Sem áudio"
+
     def describe(self) -> dict[str, object]:
         model = self.piper_model()
-        voice = self.cfg.voice if self.edge_enabled else (model.stem if model else "")
+        if self.edge_enabled:
+            voice = self.cfg.voice
+        elif self.backend == "sapi":
+            voice = self.sapi_voice() or ""
+        elif self.backend == "piper":
+            voice = model.stem if model else ""
+        else:
+            voice = ""
         return {
             "backend": self.backend,
             "voice": voice,
@@ -349,6 +393,15 @@ class TTS:
                 if self.edge_enabled
                 else []
             ),
+            "backends": [
+                {
+                    "id": key,
+                    "label": label,
+                    "available": self.backend_available(key),
+                    "detail": self.backend_detail(key),
+                }
+                for key, label in BACKENDS.items()
+            ],
             "engine": self._engine(offline=not self.edge_enabled),
             "last_engine": self.last_engine,
             "offline_ready": self.piper_ready(),
@@ -358,6 +411,14 @@ class TTS:
             "sapi_label": self.sapi_label(),
             "sapi_pitch": self.cfg.sapi_pitch,
         }
+
+    def set_backend(self, backend: str) -> dict[str, object]:
+        """Troca o motor em memória; o settings.json é salvo pelo chamador."""
+        self.backend = backend if backend in BACKENDS else "auto"
+        self._edge_down_until = 0.0
+        self.last_error = None
+        self._warned.clear()
+        return self.describe()
 
     def active_profile(self) -> str | None:
         """Id do perfil que casa com a voz configurada (ou None)."""

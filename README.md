@@ -213,6 +213,13 @@ OPENROUTER_API_KEY=sk-or-v1-...
 
 ### Voz
 
+- **Motor de voz** em **Configurações → Voz**:
+  - **Automático**: Edge → Piper → SAPI;
+  - **Edge**: só nuvem (precisa de internet; o texto vai para a Microsoft);
+  - **Piper**: só local (CPU, sem internet);
+  - **Windows SAPI**: só a voz do Windows;
+  - **Nenhum**: só texto.
+  O **Modo local** força Piper/SAPI mesmo que o motor esteja em Edge/Automático.
 - **edge-tts** (padrão online): vozes neurais da Microsoft, grátis e sem chave, mas exige internet.
   O padrão é a **Thalita natural** (`+4%` de velocidade, `+8Hz` de pitch). O perfil
   **Thalita fofa** (`+8%`, `+25Hz`) continua disponível para quem prefere um tom mais agudo.
@@ -220,10 +227,8 @@ OPENROUTER_API_KEY=sk-or-v1-...
   A variante `pt-BR-ThalitaMultilingualNeural` foi removida do padrão porque o ataque das
   frases curtas ("Oi!", "Claro!") soa áspero; a voz padrão pt-BR começa limpa.
   Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
-- Perfis prontos na aba **Configurações → Voz**: toque para ouvir e usar; a escolha é salva
-  automaticamente no `settings.json`, sem reiniciar.
-- **Piper** (offline, prioridade): modelo neural leve e natural. É o motor offline principal,
-  no Windows e no Linux/macOS.
+- **Piper** (offline, prioridade local): modelo neural leve e natural. É o motor local
+  principal, no Windows e no Linux/macOS. Na sua instalação: `pt_BR-helena-medium`.
 - **SAPI** (reserva no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
   usada se o Piper não estiver disponível ou falhar. Não baixa modelo.
 - **none**: só texto.
@@ -691,24 +696,37 @@ O avatar é configurado em **Configurações → Avatar**, sem reiniciar o servi
 - **Aplicar avatar:** salva em `settings.json`.
 
 O **Haru** fica em `ui/models/Haru/` (~3 MB, fora do git) e o preset dele já vem ajustado
-(`zoom 2.1`, `offset_y 0.86`). O padrão do catálogo é close no rosto; o corpo inteiro continua
-disponível baixando o zoom para `1.0`.
+(`zoom 1.6`, `offset_y 0.12`). O `fit()` usa a **caixa real do conteúdo** do modelo (não o
+canvas vazio) e ancora o topo no modo rosto; o mesmo preset funciona no PC e no celular.
+O corpo inteiro continua disponível baixando o zoom para `1.0`.
 
 A boca é detectada pelo grupo `LipSync` do `.model3.json`, com fallback para
 `ParamMouthOpenY`; `avatar.mouth_gain` controla a intensidade. As expressões usam o mapa de
 `config/avatars.json` (ou um `avatar.json` na pasta do modelo) e, sem mapa, caem na ordem das
 expressões do modelo. O `pixi-live2d-display` indexa expressões por número, então o
-`live2d.js` converte nome → índice.
+`live2d.js` converte nome → índice. O Mao usa `ParamA` na boca; o Hiyori não tem expressões,
+só motions.
 
-**Modelos recomendados** (baixe manualmente nas amostras oficiais; o app não baixa sozinho):
+**Modelos recomendados** (o app baixa do site oficial, com aceite dos termos):
 
-| Modelo | Pasta | Fonte |
-|---|---|---|
-| Haru | `ui/models/Haru` | https://www.live2d.com/en/learn/sample/ |
-| Hiyori Momose | `ui/models/Hiyori` | https://www.live2d.com/en/learn/sample/momose-hiyori/ |
-| Niziiro Mao | `ui/models/Mao` | https://www.live2d.com/en/learn/sample/niziiro-mao/ |
+| Modelo | Download | Runtime | Fonte |
+|---|---|---|---|
+| Haru | já incluso localmente | ~3 MB | https://www.live2d.com/en/learn/sample/ |
+| Hiyori Momose | ~46 MB (Pro/Free) | ~5 MB | https://www.live2d.com/en/learn/sample/momose-hiyori/ |
+| Niziiro Mao | ~77 MB | ~9 MB | https://www.live2d.com/en/learn/sample/niziiro-mao/ |
 
-Para adicionar um modelo: copie a pasta (com `.model3.json`, `.moc3` e texturas) e abra
+Em **Configurações → Avatar**, cada modelo recomendado tem **Baixar** (ou **Reinstalar**).
+O modal mostra licença e termos oficiais, exige o aceite e, no Hiyori, deixa escolher
+**Pro** (2 texturas, mais motions) ou **Free**. O instalador:
+
+1. baixa o ZIP oficial;
+2. extrai só a pasta `runtime/` (o `.cmo3` de editor fica de fora);
+3. valida o `.model3.json`, texturas, motions e expressões;
+4. grava `avatar.json` e o `ReadMe.txt` oficial;
+5. instala em `ui/models/<pasta>` e atualiza a lista.
+
+O download é feito **no PC** e as modelos continuam fora do git. Para adicionar um modelo
+manualmente: copie a pasta (com `.model3.json`, `.moc3` e texturas) e abra
 **Configurações → Avatar → Atualizar lista**. Opcionalmente, crie
 `ui/models/SeuModelo/avatar.json` para sobrescrever nome, licença, preset e expressões:
 
@@ -717,14 +735,14 @@ Para adicionar um modelo: copie a pasta (com `.model3.json`, `.moc3` e texturas)
   "name": "Meu modelo",
   "license": "licença do modelo",
   "source": "https://...",
-  "focus": { "zoom": 2.0, "offset_y": 0.8 },
+  "focus": { "zoom": 1.6, "offset_y": 0.12 },
   "expressions": { "happy": "f01", "sad": "f03" }
 }
 ```
 
-APIs: `GET /api/avatars` (instalados + recomendados) e `POST /api/avatar` (salva modelo e
-enquadramento). O catálogo fica em `config/avatars.json`; os arquivos dos modelos **nunca** vão
-para o git.
+APIs: `GET /api/avatars` (instalados + recomendados), `POST /api/avatar` (salva modelo e
+enquadramento), `POST /api/avatars/install` + `GET /api/avatars/job` (instalação com progresso).
+O catálogo fica em `config/avatars.json`; os arquivos dos modelos **nunca** vão para o git.
 
 Se o modelo não carregar, a página mostra o aviso e usa o avatar canvas embutido. Abra o console
 do navegador e veja `window.__mikoLive2D` (`status: "ready"` ou `"error"` com o motivo).

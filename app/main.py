@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import avatars, certs, local_mode, local_models
+from . import avatars, avatars_install, certs, local_mode, local_models
 from . import files as files_service
 from . import ocr as ocr_service
 from . import stt as stt_service
@@ -41,7 +41,7 @@ from .memory import Memory
 from .network import COOKIE_NAME, NetworkManager
 from .prompt import build_messages
 from .style import ENUMS, Style
-from .tts import PROFILES, TTS
+from .tts import BACKENDS, PROFILES, TTS
 from .usage import Usage
 from .vision import Vision, VisionError, VisionResult
 
@@ -171,6 +171,10 @@ class TTSProfileIn(BaseModel):
     profile: str
 
 
+class TTSBackendIn(BaseModel):
+    backend: str = "auto"
+
+
 class VisionConfigIn(BaseModel):
     provider: str | None = None
     mode: str | None = None
@@ -186,6 +190,13 @@ class AvatarIn(BaseModel):
     focus: str = "face"
     mouth_gain: float = 1.7
     expressions: dict[str, str] = Field(default_factory=dict)
+
+
+class AvatarInstallIn(BaseModel):
+    id: str
+    variant: str = ""
+    accept_terms: bool = False
+    replace: bool = False
 
 
 class HomeDeviceIn(BaseModel):
@@ -693,6 +704,40 @@ async def set_avatar(payload: AvatarIn) -> dict[str, object]:
     return {"ok": True, "avatar": avatars.active(settings)}
 
 
+@app.post("/api/avatars/install")
+async def install_avatar(payload: AvatarInstallIn, request: Request) -> dict[str, object]:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(
+            status_code=403,
+            detail="Instale modelos Live2D no próprio PC.",
+        )
+    try:
+        job = avatars_install.start_install(
+            payload.id,
+            variant=payload.variant or None,
+            accept_terms=payload.accept_terms,
+            replace=payload.replace,
+        )
+    except avatars_install.InstallError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **job}
+
+
+@app.get("/api/avatars/job")
+async def avatar_install_job() -> dict[str, object]:
+    return avatars_install.job_status()
+
+
+@app.post("/api/avatars/job/cancel")
+async def cancel_avatar_install(request: Request) -> dict[str, object]:
+    if not network.client_is_local(request.client.host if request.client else ""):
+        raise HTTPException(
+            status_code=403,
+            detail="Cancele a instalação no próprio PC.",
+        )
+    return {"ok": True, **avatars_install.cancel_install()}
+
+
 @app.post("/api/embeddings/rebuild")
 async def rebuild_embeddings() -> dict[str, object]:
     count = await asyncio.to_thread(embeddings.rebuild, learning, memory)
@@ -1002,6 +1047,25 @@ async def set_tts_profile(payload: TTSProfileIn) -> dict[str, object]:
     )
     tts._warned.clear()
     return {"ok": True, **tts.describe()}
+
+
+@app.post("/api/tts/backend")
+async def set_tts_backend(payload: TTSBackendIn) -> dict[str, object]:
+    backend = payload.backend.strip().lower()
+    if backend not in BACKENDS:
+        raise HTTPException(status_code=404, detail="Motor de voz desconhecido.")
+    if backend == "piper" and not tts.piper_ready():
+        raise HTTPException(
+            status_code=400,
+            detail="Piper não instalado. Rode a instalação da base local.",
+        )
+    if backend == "sapi" and not tts.sapi_ready():
+        raise HTTPException(
+            status_code=400,
+            detail="Nenhuma voz do Windows encontrada.",
+        )
+    settings.save_tts_backend(backend)
+    return {"ok": True, **tts.set_backend(backend)}
 
 
 @app.get("/api/home")

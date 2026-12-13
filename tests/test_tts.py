@@ -154,6 +154,91 @@ def test_tts_profile_api(monkeypatch):
     assert called["args"][1:] == ("+4%", "+8Hz", "+0%")
 
 
+def test_tts_backend_api(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(
+        main.settings,
+        "save_tts_backend",
+        lambda backend: saved.update(backend=backend),
+    )
+    monkeypatch.setattr(
+        main.tts,
+        "set_backend",
+        lambda backend: {"backend": backend, "backends": []},
+    )
+    monkeypatch.setattr(main.tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(main.tts, "sapi_ready", lambda: True)
+
+    with TestClient(main.app) as client:
+        response = client.post("/api/tts/backend", json={"backend": "piper"})
+        assert response.status_code == 200
+        assert response.json()["backend"] == "piper"
+        assert saved["backend"] == "piper"
+
+        unknown = client.post("/api/tts/backend", json={"backend": "inexistente"})
+        assert unknown.status_code == 404
+
+    monkeypatch.setattr(main.tts, "piper_ready", lambda: False)
+    with TestClient(main.app) as client:
+        unavailable = client.post("/api/tts/backend", json={"backend": "piper"})
+        assert unavailable.status_code == 400
+
+
+def test_save_tts_backend_persists(monkeypatch, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "tts": {"voice": "pt-BR-ThalitaNeural", "rate": "+4%", "backend": "auto"},
+                "llm": {"model": "teste"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "SETTINGS_FILE", settings_file)
+
+    settings = Settings()
+    settings.save_tts_backend("piper")
+
+    data = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert data["tts"]["backend"] == "piper"
+    assert data["tts"]["voice"] == "pt-BR-ThalitaNeural"
+    assert data["tts"]["rate"] == "+4%"
+    assert data["llm"]["model"] == "teste"
+    assert settings.tts.backend == "piper"
+
+
+def test_describe_lists_backends(env, monkeypatch):
+    tts = TTS(_settings())
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(tts, "sapi_ready", lambda: True)
+
+    info = tts.describe()
+
+    ids = [item["id"] for item in info["backends"]]
+    assert ids == ["auto", "edge", "piper", "sapi", "none"]
+    assert all(item["available"] for item in info["backends"])
+
+
+def test_describe_uses_sapi_voice(env, monkeypatch):
+    tts = TTS(_settings(backend="sapi"))
+    monkeypatch.setattr(tts, "sapi_voice", lambda: "Microsoft Maria Desktop")
+    monkeypatch.setattr(tts, "sapi_ready", lambda: True)
+
+    info = tts.describe()
+
+    assert info["voice"] == "Microsoft Maria Desktop"
+
+
+def test_offline_forces_local_with_edge_backend(env, monkeypatch):
+    tts = TTS(_settings(backend="edge"))
+    monkeypatch.setattr(tts, "piper_ready", lambda: True)
+    monkeypatch.setattr(tts, "sapi_ready", lambda: True)
+
+    assert tts._engines(offline=True) == ["piper", "sapi"]
+    assert tts._engines(offline=False) == ["edge"]
+
+
 def test_backend_piper_without_files(env):
     tts = TTS(_settings(backend="piper"))
     assert tts._engine(offline=False) is None

@@ -83,6 +83,8 @@
     infoTokensTotal: $("#infoTokensTotal"),
     infoTokensCost: $("#infoTokensCost"),
     voiceSamples: $("#voiceSamples"),
+    ttsBackend: $("#ttsBackend"),
+    ttsBackendHint: $("#ttsBackendHint"),
     avatarSelect: $("#avatarSelect"),
     avatarRefresh: $("#avatarRefresh"),
     avatarApply: $("#avatarApply"),
@@ -98,6 +100,19 @@
     avatarStatus: $("#avatarStatus"),
     avatarLicense: $("#avatarLicense"),
     avatarPath: $("#avatarPath"),
+    avatarRecommended: $("#avatarRecommended"),
+    avatarInstallDialog: $("#avatarInstallDialog"),
+    avatarInstallTitle: $("#avatarInstallTitle"),
+    avatarInstallText: $("#avatarInstallText"),
+    avatarInstallVariantWrap: $("#avatarInstallVariantWrap"),
+    avatarInstallVariant: $("#avatarInstallVariant"),
+    avatarInstallLicense: $("#avatarInstallLicense"),
+    avatarAcceptTerms: $("#avatarAcceptTerms"),
+    avatarInstallProgressWrap: $("#avatarInstallProgressWrap"),
+    avatarInstallBar: $("#avatarInstallBar"),
+    avatarInstallStatus: $("#avatarInstallStatus"),
+    avatarInstallStart: $("#avatarInstallStart"),
+    avatarInstallCancel: $("#avatarInstallCancel"),
   };
 
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -109,6 +124,9 @@
   let config = null;
   let avatar = null;
   let avatarCatalog = null;
+  let installEntry = null;
+  let installTimer = null;
+  let installBusy = false;
   let ws = null;
   let retry = 0;
   let localStatus = null;
@@ -472,6 +490,51 @@
 
   let previewAudio = null;
 
+  function backendLabel(id) {
+    const cfg = (config && config.tts) || {};
+    const item = (cfg.backends || []).find((entry) => entry.id === id);
+    return item ? item.label : id;
+  }
+
+  function renderTtsBackends() {
+    if (!el.ttsBackend) return;
+    const cfg = (config && config.tts) || {};
+    const options = cfg.backends || [];
+    el.ttsBackend.innerHTML = "";
+    options.forEach((item) => {
+      const option = new Option(
+        item.label + (item.available ? "" : " (indisponível)"),
+        item.id
+      );
+      option.disabled = !item.available;
+      el.ttsBackend.add(option);
+    });
+    el.ttsBackend.value = cfg.backend || "auto";
+    const selected = options.find((item) => item.id === el.ttsBackend.value);
+    if (el.ttsBackendHint) {
+      el.ttsBackendHint.textContent = selected ? selected.detail || selected.label : "";
+    }
+  }
+
+  async function selectTtsBackend(backend) {
+    if (!backend) return;
+    try {
+      const response = await fetch("/api/tts/backend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backend }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      if (config) config.tts = data;
+      fillSettings();
+      addNotice("Motor de voz: " + backendLabel(data.backend || backend) + ".");
+    } catch (err) {
+      addNotice("Não consegui trocar o motor: " + err.message, "error");
+      renderTtsBackends();
+    }
+  }
+
   function renderVoiceSamples() {
     const cfg = (config && config.tts) || {};
     const profiles = cfg.profiles || [];
@@ -502,7 +565,11 @@
       piper.type = "button";
       piper.textContent = "▶ Voz offline (Piper)";
       piper.title = cfg.offline_label || "Piper";
-      piper.addEventListener("click", () => previewVoice("piper", piper));
+      if (cfg.backend === "piper") piper.classList.add("active");
+      piper.addEventListener("click", () => {
+        previewVoice("piper", piper);
+        selectTtsBackend("piper");
+      });
       el.voiceSamples.appendChild(piper);
     }
     if (cfg.sapi_ready) {
@@ -510,7 +577,11 @@
       sapi.type = "button";
       sapi.textContent = "▶ Reserva do Windows (SAPI)";
       sapi.title = cfg.sapi_label || "SAPI";
-      sapi.addEventListener("click", () => previewVoice("sapi", sapi));
+      if (cfg.backend === "sapi") sapi.classList.add("active");
+      sapi.addEventListener("click", () => {
+        previewVoice("sapi", sapi);
+        selectTtsBackend("sapi");
+      });
       el.voiceSamples.appendChild(sapi);
     }
   }
@@ -1327,6 +1398,7 @@
     const installed = models.some((entry) => entry.installed && entry.model === current);
     el.avatarSelect.value = installed ? current : "doll";
     updateAvatarStatus();
+    renderAvatarRecommended();
   }
 
   function syncAvatarControls() {
@@ -1348,6 +1420,237 @@
     } catch (_) {
       /* servidor antigo ou offline */
     }
+  }
+
+  function renderAvatarRecommended() {
+    if (!el.avatarRecommended) return;
+    const models = (avatarCatalog && avatarCatalog.models) || [];
+    const downloadable = models.filter(
+      (entry) => entry.download && entry.download.url
+    );
+    el.avatarRecommended.innerHTML = "";
+    if (!downloadable.length) return;
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "Modelos oficiais (download do site da Live2D):";
+    el.avatarRecommended.appendChild(hint);
+    downloadable.forEach((entry) => {
+      const card = document.createElement("div");
+      card.className = "avatar-card";
+      const head = document.createElement("div");
+      head.className = "avatar-card-head";
+      const name = document.createElement("span");
+      name.className = "avatar-card-name";
+      name.textContent = entry.name;
+      const status = document.createElement("span");
+      status.className = "avatar-card-meta";
+      status.textContent = entry.installed ? "instalado" : "não instalado";
+      head.append(name, status);
+      card.appendChild(head);
+
+      const meta = document.createElement("span");
+      meta.className = "avatar-card-meta";
+      const parts = [];
+      if (entry.download.size_mb) parts.push("download ~" + entry.download.size_mb + " MB");
+      if (entry.license) parts.push(entry.license);
+      meta.textContent = parts.join(" · ");
+      card.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "settings-actions";
+      const install = document.createElement("button");
+      install.type = "button";
+      install.textContent = entry.installed ? "Reinstalar" : "Baixar";
+      if (!entry.installed) install.className = "primary";
+      install.addEventListener("click", () => openAvatarInstall(entry));
+      actions.appendChild(install);
+      if (entry.source) {
+        const source = document.createElement("button");
+        source.type = "button";
+        source.textContent = "Página oficial";
+        source.addEventListener("click", () =>
+          window.open(entry.source, "_blank", "noopener")
+        );
+        actions.appendChild(source);
+      }
+      card.appendChild(actions);
+      el.avatarRecommended.appendChild(card);
+    });
+  }
+
+  function refreshAvatarInstallButton() {
+    if (!el.avatarInstallStart) return;
+    el.avatarInstallStart.disabled = !(
+      installEntry &&
+      el.avatarAcceptTerms &&
+      el.avatarAcceptTerms.checked &&
+      !installBusy
+    );
+  }
+
+  function openAvatarInstall(entry) {
+    installEntry = entry;
+    installBusy = false;
+    const download = entry.download || {};
+    if (el.avatarInstallTitle) el.avatarInstallTitle.textContent = "Baixar " + entry.name;
+    if (el.avatarInstallText) {
+      const size = download.size_mb ? "~" + download.size_mb + " MB" : "tamanho desconhecido";
+      el.avatarInstallText.textContent =
+        "Download oficial (" + size + "). O runtime será extraído para ui/models/" +
+        (entry.folder || entry.id) + "." +
+        (entry.installed ? " O modelo já está instalado; isto substitui a pasta." : "");
+    }
+    if (el.avatarInstallVariant && el.avatarInstallVariantWrap) {
+      const variants = download.variants || {};
+      const keys = Object.keys(variants);
+      el.avatarInstallVariant.innerHTML = "";
+      keys.forEach((key) => {
+        const spec = variants[key] || {};
+        el.avatarInstallVariant.add(new Option(spec.label || key, key));
+      });
+      el.avatarInstallVariantWrap.hidden = keys.length === 0;
+      if (keys.length) {
+        el.avatarInstallVariant.value = download.default_variant || keys[0];
+      }
+    }
+    if (el.avatarInstallLicense) {
+      el.avatarInstallLicense.innerHTML = "";
+      el.avatarInstallLicense.append(
+        (entry.license || "Live2D Sample Data") + ". Consulte os "
+      );
+      const terms = document.createElement("a");
+      terms.href = "https://www.live2d.com/en/learn/sample/model-terms/";
+      terms.target = "_blank";
+      terms.rel = "noopener";
+      terms.textContent = "termos de uso";
+      el.avatarInstallLicense.appendChild(terms);
+      el.avatarInstallLicense.append(" e a ");
+      const license = document.createElement("a");
+      license.href =
+        "https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html";
+      license.target = "_blank";
+      license.rel = "noopener";
+      license.textContent = "licença de material";
+      el.avatarInstallLicense.appendChild(license);
+      el.avatarInstallLicense.append(".");
+    }
+    if (el.avatarAcceptTerms) el.avatarAcceptTerms.checked = false;
+    if (el.avatarInstallProgressWrap) el.avatarInstallProgressWrap.hidden = true;
+    if (el.avatarInstallBar) el.avatarInstallBar.style.width = "0%";
+    if (el.avatarInstallStatus) el.avatarInstallStatus.textContent = "Aguardando confirmação.";
+    refreshAvatarInstallButton();
+    if (el.avatarInstallDialog && !el.avatarInstallDialog.open) {
+      el.avatarInstallDialog.showModal();
+    }
+  }
+
+  function closeAvatarInstall() {
+    if (el.avatarInstallDialog && el.avatarInstallDialog.open) {
+      el.avatarInstallDialog.close();
+    }
+  }
+
+  async function startAvatarInstall() {
+    if (!installEntry || !el.avatarAcceptTerms || !el.avatarAcceptTerms.checked) return;
+    const entry = installEntry;
+    installBusy = true;
+    refreshAvatarInstallButton();
+    if (el.avatarInstallProgressWrap) el.avatarInstallProgressWrap.hidden = false;
+    if (el.avatarInstallBar) el.avatarInstallBar.style.width = "2%";
+    if (el.avatarInstallStatus) el.avatarInstallStatus.textContent = "Iniciando download…";
+    const payload = {
+      id: entry.id,
+      variant:
+        el.avatarInstallVariant &&
+        el.avatarInstallVariantWrap &&
+        !el.avatarInstallVariantWrap.hidden
+          ? el.avatarInstallVariant.value
+          : "",
+      accept_terms: true,
+      replace: !!entry.installed,
+    };
+    try {
+      const response = await fetch("/api/avatars/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      startAvatarInstallPolling(entry.id);
+    } catch (err) {
+      installBusy = false;
+      refreshAvatarInstallButton();
+      if (el.avatarInstallProgressWrap) el.avatarInstallProgressWrap.hidden = true;
+      if (el.avatarInstallStatus) el.avatarInstallStatus.textContent = err.message;
+    }
+  }
+
+  function startAvatarInstallPolling(installedId) {
+    if (installTimer) clearInterval(installTimer);
+    installTimer = window.setInterval(async () => {
+      try {
+        const response = await fetch("/api/avatars/job");
+        if (!response.ok) return;
+        const job = await response.json();
+        const percent = Math.max(0, Math.min(100, Number(job.percent) || 0));
+        if (el.avatarInstallBar) {
+          el.avatarInstallBar.style.width = Math.max(2, percent) + "%";
+        }
+        if (el.avatarInstallStatus) {
+          el.avatarInstallStatus.textContent =
+            (job.error || job.phase || "instalando") +
+            (job.running ? " · " + percent + "%" : "");
+        }
+        if (job.running) return;
+        clearInterval(installTimer);
+        installTimer = null;
+        if (job.error) {
+          installBusy = false;
+          refreshAvatarInstallButton();
+          return;
+        }
+        await finishAvatarInstall(installedId);
+      } catch (_) {
+        /* tenta de novo no próximo ciclo */
+      }
+    }, 700);
+  }
+
+  async function finishAvatarInstall(installedId) {
+    installBusy = false;
+    refreshAvatarInstallButton();
+    if (el.avatarInstallDialog && el.avatarInstallDialog.open) {
+      el.avatarInstallDialog.close();
+    }
+    await loadAvatars();
+    const entry = ((avatarCatalog && avatarCatalog.models) || []).find(
+      (item) => item.id === installedId && item.installed
+    );
+    if (entry && el.avatarSelect) {
+      el.avatarSelect.value = entry.model;
+      const focus = entry.focus || {};
+      el.avatarZoom.value = focus.zoom || 1.6;
+      el.avatarOffsetX.value = focus.offset_x || 0;
+      el.avatarOffsetY.value =
+        focus.offset_y != null ? focus.offset_y : 0.12;
+      updateAvatarLabels();
+      await saveAvatar();
+    }
+    addNotice(entry ? "Modelo instalado: " + entry.name : "Modelo instalado.");
+  }
+
+  function onAvatarInstallClosed() {
+    if (installTimer) {
+      clearInterval(installTimer);
+      installTimer = null;
+    }
+    if (installBusy) {
+      installBusy = false;
+      fetch("/api/avatars/job/cancel", { method: "POST" }).catch(() => {});
+    }
+    installEntry = null;
+    refreshAvatarInstallButton();
   }
 
   function avatarPayload() {
@@ -1400,8 +1703,8 @@
 
   function faceFraming() {
     const entry = selectedAvatarModel();
-    const preset = (entry && entry.focus) || { zoom: 1.8, offset_x: 0, offset_y: 0.7 };
-    el.avatarZoom.value = preset.zoom || 1.8;
+    const preset = (entry && entry.focus) || { zoom: 1.6, offset_x: 0, offset_y: 0.12 };
+    el.avatarZoom.value = preset.zoom || 1.6;
     el.avatarOffsetX.value = preset.offset_x || 0;
     el.avatarOffsetY.value = preset.offset_y || 0;
     onFramingInput();
@@ -1410,9 +1713,10 @@
   function onAvatarSelect() {
     const entry = selectedAvatarModel();
     if (entry && entry.focus) {
-      el.avatarZoom.value = entry.focus.zoom || 1.8;
+      el.avatarZoom.value = entry.focus.zoom || 1.6;
       el.avatarOffsetX.value = entry.focus.offset_x || 0;
-      el.avatarOffsetY.value = entry.focus.offset_y || 0;
+      el.avatarOffsetY.value =
+        entry.focus.offset_y != null ? entry.focus.offset_y : 0.12;
       updateAvatarLabels();
     }
     updateAvatarStatus();
@@ -1445,6 +1749,7 @@
           zoom: cfg.zoom,
           offsetX: cfg.offset_x,
           offsetY: cfg.offset_y,
+          focus: cfg.focus,
           mouthGain: cfg.mouth_gain,
           expressions,
         });
@@ -1481,9 +1786,11 @@
   function voiceLabel() {
     const cfg = (config && config.tts) || {};
     if (!cfg.enabled) return "só texto";
+    if (cfg.backend === "piper") return cfg.voice || "Piper";
+    if (cfg.backend === "sapi") return cfg.sapi_voice || cfg.voice || "SAPI";
     const match = (cfg.profiles || []).find((p) => p.id === cfg.profile);
     if (match) return match.label;
-    return cfg.backend + " · " + (cfg.voice || "");
+    return cfg.voice || "";
   }
 
   function fillSettings() {
@@ -1491,14 +1798,14 @@
     el.userName.value = (config.user && config.user.name) || "";
     el.userCity.value = (config.user && config.user.city) || "";
     el.infoBrain.textContent = config.llm.provider + " · " + config.llm.model;
-    el.infoVoice.textContent = config.tts.enabled
-      ? config.tts.backend + " · " + voiceLabel() +
-        (config.tts.offline_ready
-          ? " · offline: Piper"
-          : config.tts.sapi_ready
-            ? " · offline: Windows (SAPI)"
-            : "")
-      : "só texto";
+    const tts = config.tts || {};
+    let voiceInfo = tts.enabled ? tts.backend + " · " + voiceLabel() : "só texto";
+    if (tts.enabled && tts.backend === "auto") {
+      if (tts.offline_ready) voiceInfo += " · fallback: Piper";
+      else if (tts.sapi_ready) voiceInfo += " · fallback: SAPI";
+    }
+    el.infoVoice.textContent = voiceInfo;
+    renderTtsBackends();
     el.infoEars.textContent = config.stt.server
       ? "faster-whisper local (CPU)"
       : SR
@@ -1958,6 +2265,11 @@
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
+    if (el.ttsBackend) {
+      el.ttsBackend.addEventListener("change", () =>
+        selectTtsBackend(el.ttsBackend.value)
+      );
+    }
     el.btnWipe.addEventListener("click", wipeMemory);
     el.btnResetUsage.addEventListener("click", resetUsage);
     el.btnCamera.addEventListener("click", toggleCamera);
@@ -2008,6 +2320,18 @@
       el.avatarTestExpressions.addEventListener("click", () => {
         if (avatar && avatar.testExpressions) avatar.testExpressions();
       });
+    }
+    if (el.avatarAcceptTerms) {
+      el.avatarAcceptTerms.addEventListener("change", refreshAvatarInstallButton);
+    }
+    if (el.avatarInstallStart) {
+      el.avatarInstallStart.addEventListener("click", startAvatarInstall);
+    }
+    if (el.avatarInstallCancel) {
+      el.avatarInstallCancel.addEventListener("click", closeAvatarInstall);
+    }
+    if (el.avatarInstallDialog) {
+      el.avatarInstallDialog.addEventListener("close", onAvatarInstallClosed);
     }
     window.addEventListener("pagehide", () => {
       stopHandsFree();

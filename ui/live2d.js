@@ -64,6 +64,51 @@
       .filter(Boolean);
   }
 
+  function contentBox(model) {
+    const width = (model.internalModel && model.internalModel.width) || 1;
+    const height = (model.internalModel && model.internalModel.height) || 1;
+    const fallback = { x: 0, y: 0, w: width, h: height };
+    try {
+      const core = model.internalModel.coreModel;
+      const count = core.getDrawableCount ? core.getDrawableCount() : 0;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < count; i += 1) {
+        const vertices = core.getDrawableVertexCount
+          ? core.getDrawableVertexCount(i)
+          : 0;
+        const positions = core.getDrawableVertexPositions
+          ? core.getDrawableVertexPositions(i)
+          : null;
+        if (!positions || !vertices) continue;
+        for (let j = 0; j < vertices * 2; j += 2) {
+          const x = (positions[j] + 1) * 0.5 * width;
+          const y = (1 - positions[j + 1]) * 0.5 * height;
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+      const w = Math.min(width, Math.max(0, maxX)) - Math.min(width, Math.max(0, minX));
+      const h = Math.min(height, Math.max(0, maxY)) - Math.min(height, Math.max(0, minY));
+      if (!Number.isFinite(w) || !Number.isFinite(h) || w < width * 0.05 || h < height * 0.05) {
+        return fallback;
+      }
+      return {
+        x: Math.min(width, Math.max(0, minX)),
+        y: Math.min(height, Math.max(0, minY)),
+        w,
+        h,
+      };
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   function lipParams(model) {
     const settings = (model.internalModel && model.internalModel.settings) || {};
     const groups = settings.groups || [];
@@ -102,28 +147,33 @@
       const model = await PIXI.live2d.Live2DModel.from(modelUrl, { autoInteract: false });
       app.stage.addChild(model);
 
+      const focus = opts.focus === "full" ? "full" : "face";
+      const content = contentBox(model);
       const framing = {
-        zoom: clamp(Number(opts.zoom) || 1, 1, 3),
+        zoom: clamp(Number(opts.zoom) || 1, 1, 6),
         offsetX: clamp(Number(opts.offsetX) || 0, -0.5, 0.5),
         offsetY: clamp(Number(opts.offsetY) || 0, -0.5, 0.9),
       };
 
       let fitted = { w: 0, h: 0 };
       function fit() {
-        // O tamanho natural do modelo vem do canvas do .model3.json (ex.: 2400x4500).
-        // Lemos o tamanho com escala 1 para a conta não se acumular a cada resize.
-        model.scale.set(1);
-        const naturalW = model.width || 1;
-        const naturalH = model.height || 1;
         const w = app.screen.width;
         const h = app.screen.height;
-        const base = Math.min(w / naturalW, h / naturalH) * 0.96;
+        const base = Math.min(w / content.w, h / content.h) * 0.96;
         const scale = base * framing.zoom;
-        const drawW = naturalW * scale;
-        const drawH = naturalH * scale;
+        const drawW = content.w * scale;
+        const drawH = content.h * scale;
         model.scale.set(scale);
-        model.x = (w - drawW) / 2 + framing.offsetX * w;
-        model.y = h - drawH + framing.offsetY * h;
+        model.x =
+          (w - drawW) / 2 - content.x * scale + framing.offsetX * w;
+        if (focus === "face") {
+          // Ancora o topo (cabeça) e deixa o corpo ser cortado embaixo.
+          model.y = h * 0.02 + framing.offsetY * h - content.y * scale;
+        } else {
+          model.y =
+            h - drawH - Math.max(2, h * 0.01) -
+            content.y * scale + framing.offsetY * h;
+        }
         fitted = { w, h };
       }
       fit();
@@ -268,7 +318,7 @@
         },
         setFraming(next) {
           if (next) {
-            if (next.zoom != null) framing.zoom = clamp(Number(next.zoom) || 1, 1, 3);
+            if (next.zoom != null) framing.zoom = clamp(Number(next.zoom) || 1, 1, 6);
             if (next.offsetX != null) {
               framing.offsetX = clamp(Number(next.offsetX) || 0, -0.5, 0.5);
             }

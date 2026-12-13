@@ -19,7 +19,7 @@ log = logging.getLogger("miko.avatars")
 MODELS_DIR = UI_DIR / "models"
 CATALOG_FILE = CONFIG_DIR / "avatars.json"
 MODEL_SUFFIX = ".model3.json"
-DEFAULT_FOCUS = {"zoom": 1.8, "offset_x": 0.0, "offset_y": 0.7}
+DEFAULT_FOCUS = {"zoom": 1.6, "offset_x": 0.0, "offset_y": 0.12}
 
 
 def _number(value: Any, default: float) -> float:
@@ -106,6 +106,7 @@ def _entry_from_catalog(key: str, meta: dict[str, Any]) -> dict[str, Any]:
     focus = meta.get("focus")
     focus = focus if isinstance(focus, dict) else {}
     expressions = meta.get("expressions")
+    download = meta.get("download")
     return {
         "id": key,
         "name": str(meta.get("name") or key.replace("_", " ").title()),
@@ -113,6 +114,7 @@ def _entry_from_catalog(key: str, meta: dict[str, Any]) -> dict[str, Any]:
         "license": str(meta.get("license") or ""),
         "source": str(meta.get("source") or ""),
         "note": str(meta.get("note") or ""),
+        "download": download if isinstance(download, dict) else {},
         "focus": {
             "zoom": _number(focus.get("zoom"), DEFAULT_FOCUS["zoom"]),
             "offset_x": _number(focus.get("offset_x"), DEFAULT_FOCUS["offset_x"]),
@@ -192,6 +194,7 @@ def describe(
             "license": "",
             "source": "",
             "note": "",
+            "download": {},
             "focus": dict(DEFAULT_FOCUS),
             "expressions": _sidecar_expressions(match),
             "recommended": False,
