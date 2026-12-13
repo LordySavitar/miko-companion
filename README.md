@@ -105,7 +105,7 @@ cp .env.example .env        # preencha a chave
   },
   "tts": {
     "backend": "auto",                 // auto | edge | sapi | piper | none
-    "voice": "pt-BR-ThalitaMultilingualNeural",
+    "voice": "pt-BR-ThalitaNeural",
     "rate": "+4%",
     "pitch": "+8Hz",                   // tom natural; o perfil fofa usa +25Hz
     "volume": "+0%",
@@ -216,7 +216,9 @@ OPENROUTER_API_KEY=sk-or-v1-...
 - **edge-tts** (padrão online): vozes neurais da Microsoft, grátis e sem chave, mas exige internet.
   O padrão é a **Thalita natural** (`+4%` de velocidade, `+8Hz` de pitch). O perfil
   **Thalita fofa** (`+8%`, `+25Hz`) continua disponível para quem prefere um tom mais agudo.
-  Vozes pt-BR: `pt-BR-FranciscaNeural`, `pt-BR-ThalitaMultilingualNeural`, `pt-BR-AntonioNeural`.
+  Vozes pt-BR: `pt-BR-ThalitaNeural`, `pt-BR-FranciscaNeural`, `pt-BR-AntonioNeural`.
+  A variante `pt-BR-ThalitaMultilingualNeural` foi removida do padrão porque o ataque das
+  frases curtas ("Oi!", "Claro!") soa áspero; a voz padrão pt-BR começa limpa.
   Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
 - Perfis prontos na aba **Configurações → Voz**: toque para ouvir e usar; a escolha é salva
   automaticamente no `settings.json`, sem reiniciar.

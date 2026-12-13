@@ -13,7 +13,7 @@
   },
   "tts": {
     "backend": "auto",
-    "voice": "pt-BR-ThalitaMultilingualNeural",
+    "voice": "pt-BR-ThalitaNeural",
     "rate": "+4%",
     "pitch": "+8Hz",
     "volume": "+0%",

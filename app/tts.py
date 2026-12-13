@@ -39,17 +39,19 @@ PIPER_CACHE_VERSION = "1.8.0"
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 # Perfis de voz (edge-tts). O pitch/rate dão o "tempero" sem exagerar.
+# A variante Multilingual da Thalita tem um ataque áspero em frases curtas
+# (o "Oi!" inicial); a voz pt-BR padrão começa limpa.
 PROFILES: dict[str, dict[str, str]] = {
     "fofa": {
         "label": "Thalita fofa",
-        "voice": "pt-BR-ThalitaMultilingualNeural",
+        "voice": "pt-BR-ThalitaNeural",
         "rate": "+8%",
         "pitch": "+25Hz",
         "volume": "+0%",
     },
     "thalita": {
         "label": "Thalita natural",
-        "voice": "pt-BR-ThalitaMultilingualNeural",
+        "voice": "pt-BR-ThalitaNeural",
         "rate": "+4%",
         "pitch": "+8Hz",
         "volume": "+0%",

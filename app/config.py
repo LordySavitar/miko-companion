@@ -16,6 +16,11 @@ SETTINGS_FILE = ROOT / "settings.json"
 EXAMPLE_FILE = CONFIG_DIR / "settings.example.json"
 USER_FILE = CONFIG_DIR / "user.json"
 
+# A variante Multilingual da Thalita soa áspera no início de frases curtas.
+# A padrão pt-BR começa limpa; mantemos a migração para quem já usava a antiga.
+THALITA_VOICE = "pt-BR-ThalitaNeural"
+LEGACY_THALITA_VOICE = "pt-BR-ThalitaMultilingualNeural"
+
 DEFAULTS: dict[str, Any] = {
     "host": "127.0.0.1",
     "port": 8780,
@@ -31,7 +36,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "tts": {
         "backend": "auto",
-        "voice": "pt-BR-ThalitaMultilingualNeural",
+        "voice": THALITA_VOICE,
         "rate": "+4%",
         "pitch": "+8Hz",
         "volume": "+0%",
@@ -176,7 +181,7 @@ class LLMConfig:
 @dataclass
 class TTSConfig:
     backend: str = "auto"
-    voice: str = "pt-BR-ThalitaMultilingualNeural"
+    voice: str = THALITA_VOICE
     rate: str = "+4%"
     pitch: str = "+8Hz"
     volume: str = "+0%"
@@ -352,12 +357,18 @@ class Settings:
         if isinstance(merged.get("user"), dict):
             user.update(merged["user"])
 
+        tts_cfg = _pick(TTSConfig, merged["tts"])
+        # Migração: a voz Multilingual da Thalita tem ataque áspero em frases
+        # curtas; quem ainda estava nela passa para a padrão pt-BR.
+        if tts_cfg.voice == LEGACY_THALITA_VOICE:
+            tts_cfg.voice = THALITA_VOICE
+
         return cls(
             host=merged["host"],
             port=int(merged["port"]),
             persona=merged["persona"],
             llm=_pick(LLMConfig, merged["llm"]),
-            tts=_pick(TTSConfig, merged["tts"]),
+            tts=tts_cfg,
             stt=_pick(STTConfig, merged["stt"]),
             vision=_pick(VisionConfig, merged["vision"]),
             files=_pick(FilesConfig, merged["files"]),

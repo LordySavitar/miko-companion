@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -6,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app import config as config_module
 from app import main
 from app import tts as tts_service
 from app.config import Settings
@@ -56,6 +58,35 @@ def test_sapi_rate_mapping():
 
 def test_shift_rate_still_works():
     assert shift_rate("+8%", -15) == "-7%"
+
+
+def test_thalita_profiles_use_standard_voice():
+    assert tts_service.PROFILES["thalita"]["voice"] == "pt-BR-ThalitaNeural"
+    assert tts_service.PROFILES["fofa"]["voice"] == "pt-BR-ThalitaNeural"
+    assert Settings().tts.voice == "pt-BR-ThalitaNeural"
+
+
+def test_load_migrates_legacy_thalita_voice(monkeypatch, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "tts": {
+                    "voice": "pt-BR-ThalitaMultilingualNeural",
+                    "rate": "+4%",
+                    "pitch": "+8Hz",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "SETTINGS_FILE", settings_file)
+
+    loaded = Settings.load()
+
+    assert loaded.tts.voice == "pt-BR-ThalitaNeural"
+    assert loaded.tts.rate == "+4%"
+    assert loaded.tts.pitch == "+8Hz"
 
 
 def test_discovers_piper_binary_and_voice(env):
