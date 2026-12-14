@@ -134,12 +134,15 @@
         throw new Error("pixi-live2d-display não carregou");
       }
 
+      const mobile =
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+        (navigator.maxTouchPoints || 0) > 1;
       const app = new PIXI.Application({
         view: canvas,
         transparent: true,
         backgroundAlpha: 0,
         autoDensity: true,
-        resolution: Math.min(window.devicePixelRatio || 1, 2),
+        resolution: Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2),
         resizeTo: canvas.parentElement,
         antialias: true,
       });
@@ -284,6 +287,12 @@
       };
       app.ticker.add(onTick);
 
+      const onVisibility = () => {
+        if (document.hidden) app.ticker.stop();
+        else app.ticker.start();
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+
       try {
         model.motion("idle");
       } catch (_) {
@@ -358,6 +367,7 @@
         },
         destroy() {
           window.removeEventListener("resize", fit);
+          document.removeEventListener("visibilitychange", onVisibility);
           if (expressionTimer) clearInterval(expressionTimer);
           expressionTimer = null;
           app.ticker.remove(onTick);

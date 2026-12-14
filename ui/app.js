@@ -83,8 +83,17 @@
     infoTokensTotal: $("#infoTokensTotal"),
     infoTokensCost: $("#infoTokensCost"),
     voiceSamples: $("#voiceSamples"),
-    ttsBackend: $("#ttsBackend"),
+    voiceSamplesSheet: $("#voiceSamplesSheet"),
+    ttsEngines: $("#ttsEngines"),
+    voiceEngines: $("#voiceEngines"),
     ttsBackendHint: $("#ttsBackendHint"),
+    voiceSheetHint: $("#voiceSheetHint"),
+    voiceChip: $("#voiceChip"),
+    voiceDialog: $("#voiceDialog"),
+    btnMore: $("#btnMore"),
+    moreMenu: $("#moreMenu"),
+    btnAvatarToggle: $("#btnAvatarToggle"),
+    settingsNav: $("#settingsNav"),
     avatarSelect: $("#avatarSelect"),
     avatarRefresh: $("#avatarRefresh"),
     avatarApply: $("#avatarApply"),
@@ -526,23 +535,115 @@
   }
 
   function renderTtsBackends() {
-    if (!el.ttsBackend) return;
     const cfg = (config && config.tts) || {};
     const options = cfg.backends || [];
-    el.ttsBackend.innerHTML = "";
-    options.forEach((item) => {
-      const option = new Option(
-        item.label + (item.available ? "" : " (indisponível)"),
-        item.id
-      );
-      option.disabled = !item.available;
-      el.ttsBackend.add(option);
+    [el.ttsEngines, el.voiceEngines].forEach((container) => {
+      if (!container) return;
+      container.innerHTML = "";
+      options.forEach((item) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "tts-engine";
+        if (item.id === cfg.backend) card.classList.add("active");
+        if (!item.available) card.classList.add("unavailable");
+        card.disabled = !item.available;
+        const title = document.createElement("strong");
+        title.textContent = item.label;
+        const detail = document.createElement("span");
+        detail.textContent = item.detail || "";
+        card.append(title, detail);
+        card.addEventListener("click", () => selectTtsBackend(item.id));
+        container.appendChild(card);
+      });
     });
-    el.ttsBackend.value = cfg.backend || "auto";
-    const selected = options.find((item) => item.id === el.ttsBackend.value);
-    if (el.ttsBackendHint) {
-      el.ttsBackendHint.textContent = selected ? selected.detail || selected.label : "";
-    }
+    const selected = options.find((item) => item.id === cfg.backend);
+    const hint = selected ? selected.detail || selected.label : "";
+    if (el.ttsBackendHint) el.ttsBackendHint.textContent = hint;
+    if (el.voiceSheetHint) el.voiceSheetHint.textContent = hint;
+  }
+
+  function voiceTargets() {
+    return [el.voiceSamples, el.voiceSamplesSheet].filter(Boolean);
+  }
+
+  function addVoiceButton(target, label, title, active, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "▶ " + label;
+    button.title = title || "Ouvir e usar esta voz";
+    if (active) button.classList.add("active");
+    button.addEventListener("click", () => onClick(button));
+    target.appendChild(button);
+  }
+
+  function renderVoiceSamples() {
+    const cfg = (config && config.tts) || {};
+    const profiles = cfg.profiles || [];
+    voiceTargets().forEach((target) => {
+      target.innerHTML = "";
+      if (
+        !profiles.length &&
+        !cfg.sapi_ready &&
+        !cfg.offline_ready &&
+        !cfg.kokoro_ready
+      ) {
+        const none = document.createElement("span");
+        none.className = "hint";
+        none.textContent = !cfg.enabled
+          ? "TTS desativado (backend 'none')."
+          : "Sem perfis de voz para o backend atual.";
+        target.appendChild(none);
+        return;
+      }
+      profiles.forEach((profile) => {
+        addVoiceButton(
+          target,
+          profile.label,
+          "Ouvir e usar esta voz",
+          cfg.profile === profile.id,
+          (button) => {
+            previewVoice(profile.id, button);
+            selectVoiceProfile(profile.id);
+          }
+        );
+      });
+      if (cfg.offline_ready) {
+        addVoiceButton(
+          target,
+          "Voz offline (Piper)",
+          cfg.offline_label || "Piper",
+          cfg.backend === "piper",
+          (button) => {
+            previewVoice("piper", button);
+            selectTtsBackend("piper");
+          }
+        );
+      }
+      if (cfg.kokoro_ready) {
+        addVoiceButton(
+          target,
+          "Kokoro (" + (cfg.kokoro_voice || "pf_dora") + ")",
+          "Local, expressivo; ~565 MB de RAM",
+          cfg.backend === "kokoro",
+          (button) => {
+            previewVoice("kokoro", button);
+            selectTtsBackend("kokoro");
+          }
+        );
+      }
+      if (cfg.sapi_ready) {
+        addVoiceButton(
+          target,
+          "Reserva do Windows (SAPI)",
+          cfg.sapi_label || "SAPI",
+          cfg.backend === "sapi",
+          (button) => {
+            previewVoice("sapi", button);
+            selectTtsBackend("sapi");
+          }
+        );
+      }
+    });
   }
 
   async function selectTtsBackend(backend) {
@@ -564,69 +665,6 @@
     }
   }
 
-  function renderVoiceSamples() {
-    const cfg = (config && config.tts) || {};
-    const profiles = cfg.profiles || [];
-    el.voiceSamples.innerHTML = "";
-    if (!profiles.length && !cfg.sapi_ready && !cfg.offline_ready) {
-      const none = document.createElement("span");
-      none.className = "hint";
-      none.textContent = !cfg.enabled
-        ? "TTS desativado (backend 'none')."
-        : "Sem perfis de voz para o backend atual.";
-      el.voiceSamples.appendChild(none);
-      return;
-    }
-    for (const profile of profiles) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = "▶ " + profile.label;
-      if (cfg.profile === profile.id) button.classList.add("active");
-      button.title = "Ouvir e usar esta voz";
-      button.addEventListener("click", () => {
-        previewVoice(profile.id, button);
-        selectVoiceProfile(profile.id);
-      });
-      el.voiceSamples.appendChild(button);
-    }
-    if (cfg.offline_ready) {
-      const piper = document.createElement("button");
-      piper.type = "button";
-      piper.textContent = "▶ Voz offline (Piper)";
-      piper.title = cfg.offline_label || "Piper";
-      if (cfg.backend === "piper") piper.classList.add("active");
-      piper.addEventListener("click", () => {
-        previewVoice("piper", piper);
-        selectTtsBackend("piper");
-      });
-      el.voiceSamples.appendChild(piper);
-    }
-    if (cfg.kokoro_ready) {
-      const kokoro = document.createElement("button");
-      kokoro.type = "button";
-      kokoro.textContent = "▶ Kokoro (" + (cfg.kokoro_voice || "pf_dora") + ")";
-      kokoro.title = "Local, expressivo; ~565 MB de RAM";
-      if (cfg.backend === "kokoro") kokoro.classList.add("active");
-      kokoro.addEventListener("click", () => {
-        previewVoice("kokoro", kokoro);
-        selectTtsBackend("kokoro");
-      });
-      el.voiceSamples.appendChild(kokoro);
-    }
-    if (cfg.sapi_ready) {
-      const sapi = document.createElement("button");
-      sapi.type = "button";
-      sapi.textContent = "▶ Reserva do Windows (SAPI)";
-      sapi.title = cfg.sapi_label || "SAPI";
-      if (cfg.backend === "sapi") sapi.classList.add("active");
-      sapi.addEventListener("click", () => {
-        previewVoice("sapi", sapi);
-        selectTtsBackend("sapi");
-      });
-      el.voiceSamples.appendChild(sapi);
-    }
-  }
-
   async function selectVoiceProfile(profile) {
     try {
       const response = await fetch("/api/tts/profile", {
@@ -637,6 +675,9 @@
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
       if (config) config.tts = data;
+      if (el.voiceTag) el.voiceTag.textContent = "voz: " + voiceLabel();
+      if (el.voiceChip) el.voiceChip.textContent = voiceChipLabel();
+      renderTtsBackends();
       renderVoiceSamples();
       addNotice("Voz ativa: " + (data.profile || profile) + ".");
     } catch (err) {
@@ -1835,6 +1876,17 @@
     return cfg.voice || "";
   }
 
+  function voiceChipLabel() {
+    const cfg = (config && config.tts) || {};
+    if (!cfg.enabled) return "sem voz";
+    if (cfg.backend === "kokoro") return "Kokoro";
+    if (cfg.backend === "piper") return "Piper";
+    if (cfg.backend === "sapi") return "SAPI";
+    const match = (cfg.profiles || []).find((p) => p.id === cfg.profile);
+    if (match) return match.label;
+    return cfg.backend === "auto" ? "Automático" : "Edge";
+  }
+
   function fillSettings() {
     if (!config) return;
     el.userName.value = (config.user && config.user.name) || "";
@@ -1892,6 +1944,8 @@
       : "—";
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
     if (config.usage) updateUsage(config.usage);
+    if (el.voiceTag) el.voiceTag.textContent = "voz: " + voiceLabel();
+    if (el.voiceChip) el.voiceChip.textContent = voiceChipLabel();
     renderVoiceSamples();
     syncAvatarControls();
   }
@@ -1916,6 +1970,47 @@
     if (!window.mikoLibrary) return;
     if (which === "learning") window.mikoLibrary.openLearning();
     else window.mikoLibrary.openFiles();
+  }
+
+  function setMoreOpen(open) {
+    if (!el.moreMenu || !el.btnMore) return;
+    el.moreMenu.hidden = !open;
+    el.btnMore.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function openVoiceSheet() {
+    if (!el.voiceDialog) return;
+    fillSettings();
+    if (!el.voiceDialog.open) el.voiceDialog.showModal();
+  }
+
+  function setAvatarExpanded(expanded) {
+    document.body.classList.toggle("avatar-expanded", expanded);
+    if (el.btnAvatarToggle) {
+      el.btnAvatarToggle.textContent = expanded ? "⤡" : "⤢";
+      el.btnAvatarToggle.setAttribute(
+        "aria-label",
+        expanded ? "Recolher avatar" : "Expandir avatar"
+      );
+    }
+    try {
+      localStorage.setItem("miko.avatarExpanded", expanded ? "1" : "0");
+    } catch (_) {
+      /* modo privado */
+    }
+  }
+
+  function watchKeyboard() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      const keyboard = vv.height < window.innerHeight * 0.72;
+      document.body.classList.toggle("keyboard-open", keyboard);
+      if (keyboard && el.log) el.log.scrollTop = el.log.scrollHeight;
+    };
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    update();
   }
 
   function engineLabel(name) {
@@ -2307,10 +2402,39 @@
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
-    if (el.ttsBackend) {
-      el.ttsBackend.addEventListener("change", () =>
-        selectTtsBackend(el.ttsBackend.value)
-      );
+    if (el.voiceChip) el.voiceChip.addEventListener("click", openVoiceSheet);
+    if (el.btnMore) {
+      el.btnMore.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setMoreOpen(el.moreMenu ? el.moreMenu.hidden : false);
+      });
+    }
+    if (el.moreMenu) {
+      el.moreMenu.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-target]");
+        if (!button) return;
+        const target = document.getElementById(button.dataset.target);
+        if (target) target.click();
+        setMoreOpen(false);
+      });
+    }
+    document.addEventListener("click", (event) => {
+      if (!el.moreMenu || el.moreMenu.hidden) return;
+      if (el.moreMenu.contains(event.target) || el.btnMore.contains(event.target)) return;
+      setMoreOpen(false);
+    });
+    if (el.btnAvatarToggle) {
+      el.btnAvatarToggle.addEventListener("click", () => {
+        setAvatarExpanded(!document.body.classList.contains("avatar-expanded"));
+      });
+    }
+    if (el.settingsNav) {
+      el.settingsNav.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-target]");
+        if (!button) return;
+        const target = document.getElementById(button.dataset.target);
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     }
     el.btnWipe.addEventListener("click", wipeMemory);
     el.btnResetUsage.addEventListener("click", resetUsage);
@@ -2375,6 +2499,14 @@
     if (el.avatarInstallDialog) {
       el.avatarInstallDialog.addEventListener("close", onAvatarInstallClosed);
     }
+    try {
+      if (window.matchMedia("(max-width: 720px)").matches) {
+        setAvatarExpanded(localStorage.getItem("miko.avatarExpanded") === "1");
+      }
+    } catch (_) {
+      /* modo privado */
+    }
+    watchKeyboard();
     window.addEventListener("pagehide", () => {
       stopHandsFree();
       if (camera) camera.stop();
