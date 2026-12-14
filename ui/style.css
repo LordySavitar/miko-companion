@@ -619,6 +619,73 @@ main {
   border-radius: 999px;
   padding: 3px 7px;
 }
+.tool-row.blocked { opacity: .55; }
+.tool-meta {
+  display: flex !important;
+  gap: 6px;
+  align-items: center;
+  overflow: visible !important;
+  white-space: normal !important;
+}
+
+.audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+.audit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.audit-row .routine-main span { white-space: normal; }
+.audit-row button {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.audit-status { font-size: 10px; color: var(--accent-2); }
+.audit-status.fail { color: #fca5a5; }
+
+.tool-confirm .settings-body { gap: 10px; }
+.tool-confirm-perms { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-confirm-steps { display: flex; flex-direction: column; gap: 6px; }
+.tool-confirm-steps .tool-step {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.tool-confirm-steps .tool-step strong { display: block; margin-bottom: 2px; }
+.tool-diff {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0b0712;
+  color: #ddd6fe;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+@media (max-width: 720px) {
+  .tool-confirm .settings-body { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .tool-confirm .settings-actions button { flex: 1; min-width: 0; }
+}
 
 .tag.usage { cursor: help; color: var(--accent); border-color: #4c1d95; }
 .tag.offline {

@@ -81,6 +81,19 @@
     infoMemory: $("#infoMemory"),
     infoTools: $("#infoTools"),
     infoRoutines: $("#infoRoutines"),
+    permWrite: $("#permWrite"),
+    permHome: $("#permHome"),
+    toolAuditList: $("#toolAuditList"),
+    toolConfirmDialog: $("#toolConfirmDialog"),
+    toolConfirmTitle: $("#toolConfirmTitle"),
+    toolConfirmSummary: $("#toolConfirmSummary"),
+    toolConfirmPermissions: $("#toolConfirmPermissions"),
+    toolConfirmSteps: $("#toolConfirmSteps"),
+    toolConfirmDiff: $("#toolConfirmDiff"),
+    toolConfirmExpiry: $("#toolConfirmExpiry"),
+    toolConfirmAllow: $("#toolConfirmAllow"),
+    toolConfirmDeny: $("#toolConfirmDeny"),
+    toolConfirmClose: $("#toolConfirmClose"),
     routineText: $("#routineText"),
     btnRoutineCreate: $("#btnRoutineCreate"),
     routinesList: $("#routinesList"),
@@ -533,6 +546,9 @@
         if (message.items && message.items.length) {
           addNotice("Usei: " + message.items.map((item) => item.tool).join(", "));
         }
+        break;
+      case "tool_confirm":
+        showToolConfirm(message);
         break;
       case "routines":
         refreshConfig().catch(() => {});
@@ -1984,7 +2000,7 @@
     return "";
   }
 
-  function renderTools(items) {
+  function renderTools(items, allowed) {
     if (!el.toolsList) return;
     el.toolsList.innerHTML = "";
     if (!items.length) {
@@ -1994,9 +2010,12 @@
       el.toolsList.appendChild(hint);
       return;
     }
+    const perms = new Set(allowed || []);
     items.forEach((item) => {
+      const needed = item.permissions || [];
+      const blocked = needed.some((p) => !perms.has(p) && !perms.has("all"));
       const row = document.createElement("div");
-      row.className = "tool-row";
+      row.className = "tool-row" + (blocked ? " blocked" : "");
       const main = document.createElement("div");
       main.className = "routine-main";
       const title = document.createElement("strong");
@@ -2004,12 +2023,199 @@
       const desc = document.createElement("span");
       desc.textContent = item.description;
       main.append(title, desc);
+      const meta = document.createElement("span");
+      meta.className = "tool-meta";
       const perm = document.createElement("span");
       perm.className = "tool-perm";
-      perm.textContent = (item.permissions || []).join(" · ") || "livre";
-      row.append(main, perm);
+      perm.textContent = (needed.join(" · ") || "livre") + (blocked ? " · bloqueada" : "");
+      meta.appendChild(perm);
+      if (item.requires_confirmation) {
+        const confirmTag = document.createElement("span");
+        confirmTag.className = "tool-perm";
+        confirmTag.textContent = "confirmação";
+        meta.appendChild(confirmTag);
+      }
+      row.append(main, meta);
       el.toolsList.appendChild(row);
     });
+  }
+
+  async function saveAgentPermissions() {
+    const permissions = ["read", "memory", "time", "routines"];
+    if (el.permWrite && el.permWrite.checked) permissions.push("write");
+    if (el.permHome && el.permHome.checked) permissions.push("home");
+    try {
+      const response = await fetch("/api/agent/permissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permissions }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      addNotice("Permissões do agente atualizadas.");
+      await refreshConfig();
+      await refreshToolAudit();
+    } catch (err) {
+      addNotice("Não consegui salvar permissões: " + err.message, "error");
+      fillSettings();
+    }
+  }
+
+  async function onPermissionToggle() {
+    if (el.permWrite && el.permWrite.checked) {
+      const ok = confirm(
+        "Permitir que a Miko escreva e apague arquivos no workspace? " +
+          "Toda escrita pelo agente vai pedir sua confirmação e ter backup."
+      );
+      if (!ok) {
+        el.permWrite.checked = false;
+        return;
+      }
+    }
+    if (el.permHome && el.permHome.checked) {
+      const ok = confirm(
+        "Permitir que a Miko consulte e controle a casa inteligente? " +
+          "O controle de aparelhos vai pedir sua confirmação."
+      );
+      if (!ok) {
+        el.permHome.checked = false;
+        return;
+      }
+    }
+    await saveAgentPermissions();
+  }
+
+  function formatAuditTime(ts) {
+    const date = new Date(Number(ts || 0) * 1000);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleString("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function renderToolAudit(items) {
+    if (!el.toolAuditList) return;
+    el.toolAuditList.innerHTML = "";
+    if (!items.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Nenhuma ação registrada ainda.";
+      el.toolAuditList.appendChild(hint);
+      return;
+    }
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "audit-row";
+      const main = document.createElement("div");
+      main.className = "routine-main";
+      const title = document.createElement("strong");
+      title.textContent = item.tool;
+      const desc = document.createElement("span");
+      desc.textContent =
+        formatAuditTime(item.ts) + " · " + (item.summary || item.decision || "");
+      main.append(title, desc);
+      const status = document.createElement("span");
+      status.className = "audit-status" + (item.ok ? "" : " fail");
+      status.textContent = item.ok ? "ok" : item.decision || "falhou";
+      row.append(main, status);
+      if (item.backup_id) {
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.dataset.action = "restore";
+        restore.dataset.id = item.backup_id;
+        restore.textContent = "Restaurar";
+        row.appendChild(restore);
+      }
+      el.toolAuditList.appendChild(row);
+    });
+  }
+
+  async function refreshToolAudit() {
+    if (!el.toolAuditList) return;
+    try {
+      const response = await fetch("/api/tools/audit?limit=20");
+      if (!response.ok) return;
+      const data = await response.json();
+      renderToolAudit(data.items || []);
+    } catch (_) {
+      /* auditoria é opcional na tela */
+    }
+  }
+
+  async function handleAuditAction(event) {
+    const button = event.target.closest('button[data-action="restore"]');
+    if (!button) return;
+    const id = button.dataset.id;
+    if (!id) return;
+    if (!confirm("Restaurar este backup? O arquivo atual será substituído.")) return;
+    try {
+      const response = await fetch(
+        "/api/tools/backups/" + encodeURIComponent(id) + "/restore",
+        { method: "POST" }
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      addNotice("Backup restaurado: " + (data.path || id) + ".");
+      await refreshToolAudit();
+    } catch (err) {
+      addNotice("Não consegui restaurar: " + err.message, "error");
+    }
+  }
+
+  let pendingTool = null;
+
+  function showToolConfirm(message) {
+    if (!el.toolConfirmDialog) return;
+    pendingTool = message;
+    if (el.toolConfirmTitle) el.toolConfirmTitle.textContent = message.title || "Confirmar ação";
+    if (el.toolConfirmSummary) el.toolConfirmSummary.textContent = message.summary || "";
+    if (el.toolConfirmPermissions) {
+      el.toolConfirmPermissions.innerHTML = "";
+      (message.permissions || []).forEach((perm) => {
+        const tag = document.createElement("span");
+        tag.className = "tool-perm";
+        tag.textContent = perm;
+        el.toolConfirmPermissions.appendChild(tag);
+      });
+    }
+    if (el.toolConfirmSteps) {
+      el.toolConfirmSteps.innerHTML = "";
+      (message.steps || []).forEach((step) => {
+        const box = document.createElement("div");
+        box.className = "tool-step";
+        const title = document.createElement("strong");
+        title.textContent = "🔧 " + step.tool;
+        const detail = document.createElement("span");
+        detail.textContent = step.summary || "";
+        box.append(title, detail);
+        el.toolConfirmSteps.appendChild(box);
+      });
+    }
+    const diff = message.preview && message.preview.diff;
+    if (el.toolConfirmDiff) {
+      el.toolConfirmDiff.hidden = !diff;
+      el.toolConfirmDiff.textContent = diff || "";
+    }
+    if (el.toolConfirmExpiry) {
+      const ttl = Number(message.expires_in) || 0;
+      el.toolConfirmExpiry.textContent = ttl
+        ? "Expira em " + ttl + "s. Fechar cancela a ação."
+        : "Fechar cancela a ação.";
+    }
+    if (!el.toolConfirmDialog.open) el.toolConfirmDialog.showModal();
+    if (el.toolConfirmDeny) el.toolConfirmDeny.focus();
+  }
+
+  function answerToolConfirm(allow) {
+    const current = pendingTool;
+    pendingTool = null;
+    if (el.toolConfirmDialog && el.toolConfirmDialog.open) el.toolConfirmDialog.close();
+    if (current && current.id) {
+      send({ type: "tool_confirm", id: current.id, allow: Boolean(allow) });
+    }
   }
 
   function renderRoutines(items) {
@@ -2161,13 +2367,16 @@
       : "—";
     const agentCfg = config.agent || {};
     const routineCfg = config.routines || {};
+    const allowed = agentCfg.allowed_permissions || [];
+    if (el.permWrite) el.permWrite.checked = allowed.includes("write");
+    if (el.permHome) el.permHome.checked = allowed.includes("home");
     if (el.infoTools) {
       el.infoTools.textContent = (agentCfg.tools || []).length + " ferramenta(s)";
     }
     if (el.infoRoutines) {
       el.infoRoutines.textContent = (routineCfg.items || []).length + " rotina(s)";
     }
-    renderTools(agentCfg.tools || []);
+    renderTools(agentCfg.tools || [], allowed);
     renderRoutines(routineCfg.items || []);
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
     if (config.usage) updateUsage(config.usage);
@@ -2623,6 +2832,7 @@
     el.btnSettings.addEventListener("click", () => {
       fillSettings();
       refreshConfig().catch(() => {});
+      refreshToolAudit().catch(() => {});
       refreshLocalStatus();
       refreshVisionStatus();
       loadAvatars();
@@ -2630,6 +2840,26 @@
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
+    if (el.permWrite) el.permWrite.addEventListener("change", onPermissionToggle);
+    if (el.permHome) el.permHome.addEventListener("change", onPermissionToggle);
+    if (el.toolAuditList) {
+      el.toolAuditList.addEventListener("click", handleAuditAction);
+    }
+    if (el.toolConfirmAllow) {
+      el.toolConfirmAllow.addEventListener("click", () => answerToolConfirm(true));
+    }
+    if (el.toolConfirmDeny) {
+      el.toolConfirmDeny.addEventListener("click", () => answerToolConfirm(false));
+    }
+    if (el.toolConfirmClose) {
+      el.toolConfirmClose.addEventListener("click", () => answerToolConfirm(false));
+    }
+    if (el.toolConfirmDialog) {
+      el.toolConfirmDialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        answerToolConfirm(false);
+      });
+    }
     if (el.btnRoutineCreate) {
       el.btnRoutineCreate.addEventListener("click", createRoutine);
     }

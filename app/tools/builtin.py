@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import difflib
 from datetime import datetime
 from typing import Any
 
 from .. import files as files_service
-from .base import Tool, ToolContext, ToolResult
+from ..backups import BackupStore
+from .base import Tool, ToolContext, ToolPreview, ToolResult
 
 MAX_READ_CHARS = 8000
 MAX_RESULT_LINES = 30
+MAX_DIFF_CHARS = 4000
+WRITE_MODES = ("create", "overwrite", "append")
+HOME_ACTIONS = ("on", "off", "toggle", "brightness", "lock", "unlock", "open", "close")
 
 
 def _human_size(size: int) -> str:
@@ -19,6 +24,169 @@ def _human_size(size: int) -> str:
             return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
     return f"{value:.1f} GB"
+
+
+def _label(root: Any, target: Any) -> str:
+    try:
+        return target.relative_to(root).as_posix()
+    except ValueError:
+        return str(target)
+
+
+def _write_target(settings: Any, raw: str) -> tuple[Any, Any, str]:
+    text = str(raw or "").strip()
+    if not text:
+        raise files_service.FileError("Diga qual arquivo devo salvar.")
+    root = files_service.workspace_root(settings)
+    target = files_service.resolve(settings, text)
+    if not target.suffix:
+        target = target.with_suffix(".txt")
+    if target == root or not target.is_relative_to(root):
+        raise files_service.FileError("A escrita do agente fica restrita ao workspace.")
+    if files_service.TRASH_NAME in target.relative_to(root).parts:
+        raise files_service.FileError("Não posso alterar a lixeira.")
+    kind = files_service.kind_of(target)
+    if kind not in ("text", "csv"):
+        raise files_service.FileError("Só escrevo arquivos de texto e CSV no workspace.")
+    return root, target, kind
+
+
+def _existing_target(settings: Any, raw: str) -> tuple[Any, Any]:
+    text = str(raw or "").strip()
+    if not text:
+        raise files_service.FileError("Diga qual arquivo devo usar.")
+    root = files_service.workspace_root(settings)
+    target = files_service.resolve(settings, text, must_exist=True)
+    if target == root or not target.is_relative_to(root):
+        raise files_service.FileError("Só posso mexer em arquivos dentro do workspace.")
+    if files_service.TRASH_NAME in target.relative_to(root).parts:
+        raise files_service.FileError("Esse item já está na lixeira.")
+    return root, target
+
+
+def _diff(old: str, new: str, label: str) -> str:
+    lines = list(
+        difflib.unified_diff(
+            old.splitlines(),
+            new.splitlines(),
+            fromfile=label,
+            tofile=label,
+            lineterm="",
+        )
+    )
+    text = "\n".join(lines)
+    if len(text) > MAX_DIFF_CHARS:
+        text = text[:MAX_DIFF_CHARS].rstrip() + "\n… (diff truncado)"
+    return text
+
+
+def _old_text(settings: Any, target: Any) -> str:
+    if not target.exists() or not target.is_file():
+        return ""
+    try:
+        data = files_service.read_raw(settings, target)
+        return str(data.get("text") or "")
+    except Exception:  # noqa: BLE001 - prévia é melhor esforço
+        return ""
+
+
+def preview_files_write(args: dict[str, Any], ctx: ToolContext) -> ToolPreview:
+    raw = str(args.get("path") or "")
+    content = str(args.get("content") or "")
+    mode = str(args.get("mode") or "create").strip().lower()
+    if mode not in WRITE_MODES:
+        mode = "create"
+    try:
+        root, target, _kind = _write_target(ctx.settings, raw)
+    except files_service.FileError as exc:
+        return ToolPreview(title="Salvar arquivo", summary=str(exc))
+    label = _label(root, target)
+    exists = target.exists()
+    old = _old_text(ctx.settings, target) if exists else ""
+    new = (old + content) if (mode == "append" and exists) else content
+    old_size = len(old.encode("utf-8")) if exists else 0
+    new_size = len(new.encode("utf-8"))
+    backup = exists and mode in ("overwrite", "append")
+    if mode == "create" and exists:
+        summary = f"{label} já existe (use overwrite para substituir)."
+    elif mode == "create":
+        summary = f"Criar {label} ({new_size} bytes)"
+    elif mode == "overwrite":
+        summary = f"Sobrescrever {label} ({old_size} → {new_size} bytes"
+        summary += ", com backup)" if backup else ")"
+    else:
+        summary = f"Acrescentar em {label} ({old_size} → {new_size} bytes"
+        summary += ", com backup)" if backup else ")"
+    return ToolPreview(
+        title="Salvar arquivo" if mode != "append" else "Acrescentar arquivo",
+        summary=summary,
+        details={
+            "path": label,
+            "mode": mode,
+            "exists": exists,
+            "old_size": old_size,
+            "new_size": new_size,
+            "backup": backup,
+        },
+        diff=_diff(old, new, label),
+    )
+
+
+def preview_files_delete(args: dict[str, Any], ctx: ToolContext) -> ToolPreview:
+    raw = str(args.get("path") or "")
+    try:
+        root, target = _existing_target(ctx.settings, raw)
+    except files_service.FileError as exc:
+        return ToolPreview(title="Mover para lixeira", summary=str(exc))
+    label = _label(root, target)
+    kind = "pasta" if target.is_dir() else files_service.kind_of(target)
+    size = 0 if target.is_dir() else int(target.stat().st_size)
+    return ToolPreview(
+        title="Mover para lixeira",
+        summary=f"Mover {label} ({kind}, {_human_size(size)}) para a lixeira",
+        details={"path": label, "kind": kind, "size": size, "trash": True},
+    )
+
+
+def _home_device(ctx: ToolContext, raw: str) -> Any:
+    if ctx.home is None:
+        raise LookupError("Casa indisponível.")
+    name = str(raw or "").strip()
+    if not name:
+        raise LookupError("Diga qual aparelho.")
+    devices = ctx.home.registry.resolve(name)
+    if not devices:
+        raise LookupError(f"Não encontrei o aparelho “{name}”.")
+    if len(devices) > 1:
+        names = ", ".join(device.name for device in devices[:5])
+        raise LookupError(f"Tem mais de um aparelho com esse nome: {names}.")
+    return devices[0]
+
+
+def _home_preview(args: dict[str, Any], ctx: ToolContext) -> ToolPreview:
+    action = str(args.get("action") or "").strip().lower()
+    value = args.get("value")
+    try:
+        device = _home_device(ctx, str(args.get("device") or ""))
+    except LookupError as exc:
+        return ToolPreview(title="Controlar aparelho", summary=str(exc))
+    critical = ctx.home._is_critical(device, action)
+    label = f"{action} {value}" if value is not None else action
+    summary = f"{device.name}"
+    if device.room:
+        summary += f" ({device.room})"
+    summary += f": {label}" + (" — ação crítica" if critical else "")
+    return ToolPreview(
+        title="Controlar aparelho",
+        summary=summary,
+        details={
+            "device": device.name,
+            "room": device.room,
+            "action": action,
+            "value": value,
+            "critical": critical,
+        },
+    )
 
 
 async def files_list(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -136,6 +304,141 @@ async def time_now(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     )
 
 
+async def files_write(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if not ctx.settings.files.allow_write:
+        return ToolResult(False, "Escrita desativada nas configurações.")
+    mode = str(args.get("mode") or "create").strip().lower()
+    if mode not in WRITE_MODES:
+        return ToolResult(
+            False,
+            "Modo inválido. Use create, overwrite ou append.",
+            error="invalid_mode",
+        )
+    content = args.get("content")
+    if not isinstance(content, str):
+        return ToolResult(False, "O conteúdo precisa ser texto.", error="invalid_content")
+    try:
+        root, target, _kind = _write_target(ctx.settings, str(args.get("path") or ""))
+    except files_service.FileError as exc:
+        return ToolResult(False, str(exc), error="file_error")
+    label = _label(root, target)
+    exists = target.exists()
+    if mode == "create" and exists:
+        return ToolResult(
+            False,
+            f"Já existe {label}. Use overwrite para substituir ou append para acrescentar.",
+            error="exists",
+        )
+    backup_id = None
+    if exists and mode in ("overwrite", "append"):
+        store = ctx.backups or BackupStore()
+        try:
+            meta = store.save(target, label=label)
+            backup_id = meta["id"]
+        except OSError as exc:
+            return ToolResult(False, f"Não consegui criar backup: {exc}", error="backup_failed")
+    try:
+        result = files_service.write_file(
+            ctx.settings, target, content, append=(mode == "append")
+        )
+    except files_service.FileError as exc:
+        return ToolResult(False, str(exc), error="write_failed")
+    summary = result.summary
+    if backup_id:
+        summary += f" Backup: {backup_id}."
+    return ToolResult(
+        True,
+        summary,
+        data={
+            "path": label,
+            "bytes": len(content.encode("utf-8")),
+            "mode": mode,
+            "created": not exists,
+            "backup_id": backup_id,
+        },
+    )
+
+
+async def files_delete(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if not ctx.settings.files.allow_write:
+        return ToolResult(False, "Escrita desativada nas configurações.")
+    try:
+        root, target = _existing_target(ctx.settings, str(args.get("path") or ""))
+    except files_service.FileError as exc:
+        return ToolResult(False, str(exc), error="file_error")
+    label = _label(root, target)
+    kind = "dir" if target.is_dir() else files_service.kind_of(target)
+    size = 0 if target.is_dir() else int(target.stat().st_size)
+    try:
+        result = files_service.delete_entry(ctx.settings, target)
+    except files_service.FileError as exc:
+        return ToolResult(False, str(exc), error="delete_failed")
+    return ToolResult(
+        True,
+        f"Movi {label} para a lixeira.",
+        data={
+            "path": label,
+            "trash": result.get("trash") or "",
+            "kind": kind,
+            "size": size,
+        },
+    )
+
+
+async def home_status(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.home is None:
+        return ToolResult(False, "Casa indisponível.", error="home_unavailable")
+    devices = ctx.home.registry.list_devices()
+    if not devices:
+        return ToolResult(True, "Nenhum aparelho cadastrado.", data={"devices": []})
+    lines: list[str] = []
+    data: list[dict[str, Any]] = []
+    for device in devices:
+        room = f"[{device.room}] " if getattr(device, "room", "") else ""
+        lines.append(f"- {room}{ctx.home._format_status(device)}")
+        data.append(
+            {
+                "name": device.name,
+                "room": device.room,
+                "kind": device.kind,
+                "state": dict(device.state or {}),
+            }
+        )
+    return ToolResult(True, "Casa:\n" + "\n".join(lines), data={"devices": data})
+
+
+async def home_control(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    action = str(args.get("action") or "").strip().lower()
+    if action not in HOME_ACTIONS:
+        return ToolResult(False, f"Ação inválida: {action}.", error="invalid_action")
+    value = args.get("value")
+    if value is not None and not isinstance(value, int):
+        return ToolResult(False, "O valor precisa ser um número inteiro.", error="invalid_value")
+    if action == "brightness" and (value is None or not (0 <= value <= 100)):
+        return ToolResult(
+            False, "Para brilho, informe um valor de 0 a 100.", error="invalid_value"
+        )
+    try:
+        device = _home_device(ctx, str(args.get("device") or ""))
+    except LookupError as exc:
+        return ToolResult(False, str(exc), error="home_error")
+    result = await ctx.home.action(device.id, action, value, confirmed=True)
+    if result.kind == "error":
+        return ToolResult(False, result.reply, error="home_error")
+    return ToolResult(
+        True,
+        result.reply,
+        data={
+            "device": device.name,
+            "device_id": device.id,
+            "action": action,
+            "value": value,
+            "home_changed": True,
+            "state": result.state,
+        },
+    )
+
+
 def builtin_tools() -> list[Tool]:
     return [
         Tool(
@@ -223,5 +526,91 @@ def builtin_tools() -> list[Tool]:
             parameters={"type": "object", "properties": {}, "required": []},
             permissions=("time",),
             handler=time_now,
+        ),
+        Tool(
+            name="files_write",
+            description=(
+                "Cria, sobrescreve ou acrescenta texto em um arquivo dentro do workspace. "
+                "O app pede confirmação antes de escrever."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Arquivo relativo ao workspace (ex.: resumo.txt).",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Conteúdo de texto a gravar.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "description": "create (novo), overwrite (substituir) ou append (acrescentar).",
+                    },
+                },
+                "required": ["path", "content"],
+            },
+            permissions=("write",),
+            handler=files_write,
+            requires_confirmation=True,
+            preview=preview_files_write,
+        ),
+        Tool(
+            name="files_delete",
+            description=(
+                "Move um arquivo ou pasta do workspace para a lixeira. "
+                "O app pede confirmação antes."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Arquivo ou pasta relativo ao workspace.",
+                    }
+                },
+                "required": ["path"],
+            },
+            permissions=("write",),
+            handler=files_delete,
+            requires_confirmation=True,
+            preview=preview_files_delete,
+        ),
+        Tool(
+            name="home_status",
+            description="Mostra o estado dos aparelhos da casa inteligente.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            permissions=("home",),
+            handler=home_status,
+        ),
+        Tool(
+            name="home_control",
+            description=(
+                "Liga, desliga, ajusta brilho ou controla fechadura/portão de um aparelho "
+                "da casa inteligente. O app pede confirmação antes."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "device": {
+                        "type": "string",
+                        "description": "Nome, apelido ou sala do aparelho.",
+                    },
+                    "action": {
+                        "type": "string",
+                        "description": "on, off, toggle, brightness, lock, unlock, open ou close.",
+                    },
+                    "value": {
+                        "type": "integer",
+                        "description": "Valor opcional; obrigatório para brightness (0–100).",
+                    },
+                },
+                "required": ["device", "action"],
+            },
+            permissions=("home",),
+            handler=home_control,
+            requires_confirmation=True,
+            preview=_home_preview,
         ),
     ]

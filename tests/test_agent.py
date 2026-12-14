@@ -12,7 +12,7 @@ from app.agent import (
 )
 from app.agent.planner import _parse_plan_data
 from app.config import Settings
-from app.tools import Tool, ToolContext, ToolRegistry, ToolResult
+from app.tools import Tool, ToolContext, ToolPreview, ToolRegistry, ToolResult
 
 
 class FakeLLM:
@@ -243,3 +243,75 @@ def test_agent_follow_up_uses_deterministic_read():
     assert result.steps[0].tool == "files_read"
     assert "NOTA.txt" in result.context
     assert llm.calls == []
+
+
+async def _write_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    return ToolResult(True, "gravei " + str(args.get("path")))
+
+
+def _write_registry() -> ToolRegistry:
+    return ToolRegistry(
+        [
+            Tool(
+                name="files_write",
+                description="Escreve um arquivo.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["path", "content"],
+                },
+                permissions=("write",),
+                handler=_write_handler,
+                requires_confirmation=True,
+                preview=lambda args, ctx: ToolPreview(
+                    "Salvar arquivo", "Criar " + str(args.get("path")), diff="+ conteúdo"
+                ),
+            )
+        ]
+    )
+
+
+def test_agent_returns_pending_for_confirmation():
+    llm = FakeLLM(
+        plan={
+            "calls": [
+                {
+                    "name": "files_write",
+                    "args": {"path": "resumo.txt", "content": "oi"},
+                }
+            ],
+            "content": "",
+            "usage": {},
+        }
+    )
+    agent = Agent(llm, _write_registry(), Settings())
+    ctx = _ctx(["read", "write", "memory", "time", "routines"])
+    result = asyncio.run(agent.run("crie o arquivo resumo.txt com oi", ctx))
+    assert result.pending is not None
+    assert result.remaining and result.remaining[0].tool == "files_write"
+    assert result.steps == []
+    assert result.pending.preview.diff == "+ conteúdo"
+
+
+def test_agent_denies_write_without_permission():
+    llm = FakeLLM(
+        plan={
+            "calls": [
+                {
+                    "name": "files_write",
+                    "args": {"path": "resumo.txt", "content": "oi"},
+                }
+            ],
+            "content": "",
+            "usage": {},
+        }
+    )
+    agent = Agent(llm, _write_registry(), Settings())
+    ctx = _ctx(["read", "memory", "time", "routines"])
+    result = asyncio.run(agent.run("crie o arquivo resumo.txt com oi", ctx))
+    assert result.pending is None
+    assert result.steps == []
+    assert result.planned is False

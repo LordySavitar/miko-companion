@@ -9,7 +9,13 @@ from typing import Any
 
 from ..config import Settings
 from ..llm import LLM
-from ..tools import ToolContext, ToolRegistry
+from ..tools import (
+    ToolContext,
+    ToolPolicy,
+    ToolRegistry,
+    ToolRequest,
+    ToolRunner,
+)
 from .planner import PlanResult, PlanStep, ToolPlanner
 
 MAX_CONTEXT = 12_000
@@ -51,6 +57,24 @@ TASK_HINTS = (
     "me diga",
     "me diz",
     "traga",
+    "crie",
+    "criar",
+    "grave",
+    "gravar",
+    "salve",
+    "salvar",
+    "escreva",
+    "escrever",
+    "apague",
+    "apagar",
+    "desligue",
+    "desligar",
+    "ligue",
+    "ligar",
+    "acenda",
+    "acender",
+    "ajuste",
+    "ajustar",
 )
 
 # Continuações curtas depois de uma oferta da Miko ("Quer que eu leia...?").
@@ -229,6 +253,8 @@ class AgentResult:
     reply: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
     planned: bool = False
+    pending: ToolRequest | None = None
+    remaining: list[PlanStep] = field(default_factory=list)
 
     @property
     def used_tools(self) -> bool:
@@ -236,10 +262,17 @@ class AgentResult:
 
 
 class Agent:
-    def __init__(self, llm: LLM, registry: ToolRegistry, settings: Settings) -> None:
+    def __init__(
+        self,
+        llm: LLM,
+        registry: ToolRegistry,
+        settings: Settings,
+        runner: ToolRunner | None = None,
+    ) -> None:
         self.registry = registry
         self.settings = settings
         self.planner = ToolPlanner(llm, registry, settings)
+        self.runner = runner or ToolRunner(registry, ToolPolicy(settings))
 
     def should_plan(self, text: str, *, follow_up: bool = False) -> bool:
         if not self.settings.agent.enabled:
@@ -288,9 +321,55 @@ class Agent:
                     planned=bool(plan.reply),
                 )
             planned = plan.steps
+        source = "follow_up" if follow_up else "agent"
+        # Tudo ou nada: se qualquer passo for negado ou exigir confirmação,
+        # nenhum passo é executado antes da decisão do usuário.
+        for step in planned:
+            tool = self.registry.get(step.tool)
+            if tool is None:
+                continue
+            decision = self.runner.policy.check(tool, step.args, ctx)
+            if decision.action == "deny":
+                run = await self.runner.execute(
+                    step.tool, step.args, ctx, source=source
+                )
+                result = run.result
+                if result is not None:
+                    failed = StepResult(
+                        tool=step.tool,
+                        args=step.args,
+                        ok=False,
+                        summary=result.summary,
+                        error=result.error,
+                    )
+                    return AgentResult(
+                        steps=[failed],
+                        context=self._format([failed]),
+                        usage=usage,
+                        planned=True,
+                    )
+        for step in planned:
+            tool = self.registry.get(step.tool)
+            if tool is None:
+                continue
+            decision = self.runner.policy.check(tool, step.args, ctx)
+            if decision.action == "confirm":
+                run = await self.runner.execute(
+                    step.tool, step.args, ctx, source=source
+                )
+                if run.pending is not None:
+                    return AgentResult(
+                        pending=run.pending,
+                        remaining=list(planned),
+                        usage=usage,
+                        planned=True,
+                    )
         steps: list[StepResult] = []
         for step in planned:
-            result = await self.registry.execute(step.tool, step.args, ctx)
+            run = await self.runner.execute(step.tool, step.args, ctx, source=source)
+            result = run.result
+            if result is None:
+                continue
             steps.append(
                 StepResult(
                     tool=step.tool,
@@ -301,6 +380,8 @@ class Agent:
                     error=result.error,
                 )
             )
+            if not result.ok and result.error in ("permission_denied", "unknown_tool"):
+                break
         return AgentResult(
             steps=steps,
             context=self._format(steps),

@@ -157,6 +157,7 @@ class RoutineRun:
     reply: str
     context: str = ""
     steps: list[Any] = field(default_factory=list)
+    needs_confirmation: bool = False
 
 
 def _fold(text: str) -> str:
@@ -614,7 +615,11 @@ class RoutineService:
         return self.store.delete(routine_id)
 
     async def run(
-        self, routine: Routine, registry: ToolRegistry, ctx: ToolContext
+        self,
+        routine: Routine,
+        registry: ToolRegistry,
+        ctx: ToolContext,
+        runner: Any = None,
     ) -> RoutineRun:
         if not routine.steps:
             return RoutineRun(reply=routine.message or routine.name)
@@ -625,7 +630,29 @@ class RoutineService:
                 continue
             name = str(step.get("tool") or "")
             args = step.get("args") or {}
-            result = await registry.execute(name, args, ctx)
+            if runner is not None:
+                run = await runner.execute(name, args, ctx, source="routine")
+                if run.pending is not None:
+                    return RoutineRun(
+                        reply=(
+                            f"A rotina “{routine.name}” tem uma ação que precisa de "
+                            "confirmação. Peça essa ação diretamente no chat."
+                        ),
+                        needs_confirmation=True,
+                    )
+                result = run.result
+            else:
+                tool = registry.get(name)
+                if tool is not None and tool.requires_confirmation:
+                    return RoutineRun(
+                        reply=(
+                            f"A rotina “{routine.name}” precisa de confirmação manual."
+                        ),
+                        needs_confirmation=True,
+                    )
+                result = await registry.execute(name, args, ctx)
+            if result is None:
+                continue
             results.append(result)
             lines.append(f"Ferramenta {name}: {result.summary}")
         reply = "\n".join(lines) if lines else routine.message or routine.name

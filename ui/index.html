@@ -357,12 +357,27 @@
         <button type="button" class="primary" id="btnRoutineCreate">Criar rotina</button>
       </div>
       <div id="routinesList" class="routines-list"></div>
+      <h4>Permissões do agente</h4>
+      <label class="switch-row">
+        <input type="checkbox" id="permWrite">
+        <span>Permitir escrita e lixeira no workspace (pede confirmação)</span>
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" id="permHome">
+        <span>Permitir casa inteligente (controle pede confirmação)</span>
+      </label>
+      <p class="hint">
+        Leitura, memória, hora e rotinas ficam sempre liberadas. Escrita e casa entram
+        só quando você liga aqui.
+      </p>
       <p class="hint">
         Aceita “me lembre às 15h de…”, “todos os dias às 7h…”, “a cada 30 minutos…”
         e “quando eu disser ‘modo trabalho’, faça…”.
       </p>
       <h4>Ferramentas disponíveis</h4>
       <div id="toolsList" class="tools-list"></div>
+      <h4>Auditoria</h4>
+      <div id="toolAuditList" class="audit-list"></div>
     </div>
 
     <div class="settings-block" id="settingsUsage">
@@ -385,6 +400,24 @@
       Cérebro e voz são configurados em <code>settings.json</code>;
       a chave de API fica no <code>.env</code>.
     </p>
+  </div>
+</dialog>
+
+<dialog id="toolConfirmDialog" class="settings tool-confirm">
+  <div class="settings-head">
+    <h2 id="toolConfirmTitle">Confirmar ação</h2>
+    <button type="button" class="icon" id="toolConfirmClose" aria-label="Fechar">✕</button>
+  </div>
+  <div class="settings-body">
+    <p id="toolConfirmSummary" class="hint"></p>
+    <div id="toolConfirmPermissions" class="tool-confirm-perms"></div>
+    <div id="toolConfirmSteps" class="tool-confirm-steps"></div>
+    <pre id="toolConfirmDiff" class="tool-diff" hidden></pre>
+    <div class="settings-actions">
+      <button type="button" id="toolConfirmDeny">Cancelar</button>
+      <button type="button" class="primary" id="toolConfirmAllow">Permitir</button>
+    </div>
+    <p class="hint" id="toolConfirmExpiry"></p>
   </div>
 </dialog>
 

@@ -8,7 +8,10 @@ import json
 import logging
 import mimetypes
 import re
+import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
 
 import uvicorn
 from fastapi import (
@@ -29,8 +32,10 @@ from . import avatars, avatars_install, certs, local_mode, local_models
 from . import files as files_service
 from . import ocr as ocr_service
 from . import stt as stt_service
-from .agent import Agent, is_follow_up
+from .agent import Agent, StepResult, is_follow_up
 from .audio import SentenceBuffer, clean_for_speech
+from .audit import ToolAudit
+from .backups import BackupStore
 from .brain import Brain
 from .config import DATA_DIR, UI_DIR, settings
 from .embeddings import Embeddings, rrf
@@ -43,7 +48,7 @@ from .network import COOKIE_NAME, NetworkManager
 from .prompt import build_messages
 from .routines import RoutineService, RoutineStore
 from .style import ENUMS, Style
-from .tools import ToolContext, build_registry
+from .tools import ToolContext, ToolPolicy, ToolRunner, build_registry
 from .tts import BACKENDS, PROFILES, TTS
 from .usage import Usage
 from .vision import Vision, VisionError, VisionResult
@@ -63,8 +68,12 @@ tts = TTS(settings)
 home = HomeService(settings)
 network = NetworkManager(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
+audit = ToolAudit()
+backups = BackupStore()
+tool_policy = ToolPolicy(settings)
 tool_registry = build_registry()
-agent = Agent(llm, tool_registry, settings)
+tool_runner = ToolRunner(tool_registry, tool_policy, audit, backups)
+agent = Agent(llm, tool_registry, settings, runner=tool_runner)
 routines = RoutineService(
     RoutineStore(max_items=settings.routines.max_items), settings
 )
@@ -88,9 +97,14 @@ async def _routine_loop() -> None:
             if not settings.routines.enabled:
                 continue
             for routine in routines.due():
-                ctx = ToolContext(settings, memory, learning, session="routine")
+                ctx = ToolContext(
+                    settings, memory, learning, session="routine",
+                    home=home, backups=backups,
+                )
                 try:
-                    run = await routines.run(routine, tool_registry, ctx)
+                    run = await routines.run(
+                        routine, tool_registry, ctx, runner=tool_runner
+                    )
                     text = run.reply
                 except Exception as exc:  # noqa: BLE001 - rotina não derruba o servidor
                     log.warning("rotina %s falhou: %s", routine.name, exc)
@@ -138,6 +152,10 @@ class RoutineIn(BaseModel):
 
 class RoutineToggleIn(BaseModel):
     enabled: bool = True
+
+
+class AgentPermissionsIn(BaseModel):
+    permissions: list[str] = Field(default_factory=list)
 
 
 class FileWriteIn(BaseModel):
@@ -550,6 +568,7 @@ async def get_config() -> dict[str, object]:
             "enabled": settings.agent.enabled,
             "max_steps": settings.agent.max_steps,
             "allowed_permissions": list(settings.agent.allowed_permissions),
+            "confirmation_ttl": settings.agent.confirmation_ttl,
             "tools": tool_registry.describe(),
         },
         "routines": {
@@ -656,6 +675,44 @@ async def get_tools() -> dict[str, object]:
     }
 
 
+@app.post("/api/agent/permissions")
+async def set_agent_permissions(payload: AgentPermissionsIn) -> dict[str, object]:
+    cleaned = settings.save_agent_permissions(payload.permissions)
+    return {
+        "ok": True,
+        "permissions": cleaned,
+        "agent": {
+            "enabled": settings.agent.enabled,
+            "max_steps": settings.agent.max_steps,
+            "allowed_permissions": cleaned,
+            "confirmation_ttl": settings.agent.confirmation_ttl,
+        },
+    }
+
+
+@app.get("/api/tools/audit")
+async def get_tool_audit(limit: int = Query(50, ge=1, le=200)) -> dict[str, object]:
+    return {"items": audit.list(limit)}
+
+
+@app.get("/api/tools/backups")
+async def get_tool_backups(limit: int = Query(20, ge=1, le=200)) -> dict[str, object]:
+    return {"items": backups.list(limit)}
+
+
+@app.post("/api/tools/backups/{backup_id}/restore")
+async def restore_tool_backup(backup_id: str) -> dict[str, object]:
+    try:
+        root = files_service.workspace_root(settings)
+        return backups.restore(backup_id, allowed_root=root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
 @app.get("/api/routines")
 async def get_routines() -> dict[str, object]:
     return {
@@ -678,7 +735,7 @@ async def create_routine(payload: RoutineIn) -> dict[str, object]:
         )
     if parsed.kind == "phrase" and parsed.action and settings.agent.enabled:
         try:
-            ctx = ToolContext(settings, memory, learning, "api")
+            ctx = ToolContext(settings, memory, learning, "api", home=home, backups=backups)
             plan = await agent.plan_text(parsed.action, ctx)
             parsed.steps = [
                 {"tool": step.tool, "args": step.args} for step in plan.steps
@@ -1357,6 +1414,31 @@ async def transcribe(file: UploadFile = File(...)) -> JSONResponse:
     return JSONResponse({"text": text})
 
 
+@dataclass
+class PendingRun:
+    id: str
+    request: Any
+    steps: list[Any]
+    original_text: str
+    user_text: str
+    user_id: int | None
+    history: list[dict[str, str]] = field(default_factory=list)
+    created_at: float = 0.0
+    expires_at: float = 0.0
+
+
+def _public_args(tool: str, args: dict[str, Any] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in (args or {}).items():
+        if key == "content":
+            out["content_len"] = len(str(value or ""))
+        elif isinstance(value, str) and len(value) > 200:
+            out[key] = value[:200] + "…"
+        else:
+            out[key] = value
+    return out
+
+
 class Connection:
     """Uma conversa por WebSocket, com barge-in e fila de áudio ordenada."""
 
@@ -1369,6 +1451,7 @@ class Connection:
         self.last_caption: str | None = None
         self.last_tool_context: str = ""
         self.last_agent_steps: list[object] = []
+        self.pending_run: PendingRun | None = None
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -1392,6 +1475,124 @@ class Connection:
             await self.send({"type": "notice", "message": "⏰ " + label})
         await self._deliver(text)
         memory.add_turn(self.session, "assistant", text)
+
+    def _tool_confirm_payload(self, pending: PendingRun) -> dict[str, Any]:
+        request = pending.request
+        ctx = ToolContext(
+            settings, memory, learning, self.session, home=home, backups=backups
+        )
+        steps: list[dict[str, Any]] = []
+        for step in pending.steps:
+            tool = tool_registry.get(step.tool)
+            preview = (
+                tool_policy.preview(tool, step.args, ctx) if tool is not None else None
+            )
+            steps.append(
+                {
+                    "tool": step.tool,
+                    "args": _public_args(step.tool, step.args),
+                    "summary": preview.summary if preview else step.tool,
+                }
+            )
+        preview_data = dict(request.preview.details or {})
+        if request.preview.diff:
+            preview_data["diff"] = request.preview.diff
+        return {
+            "type": "tool_confirm",
+            "id": pending.id,
+            "tool": request.tool,
+            "title": request.preview.title,
+            "summary": request.summary,
+            "steps": steps,
+            "permissions": list(request.permissions),
+            "preview": preview_data,
+            "expires_in": max(0, int(pending.expires_at - time.time())),
+        }
+
+    async def confirm_tool(self, payload: dict[str, Any]) -> None:
+        pending = self.pending_run
+        if pending is None or str(payload.get("id") or "") != pending.id:
+            await self.send({"type": "notice", "message": "Não há confirmação pendente."})
+            await self.send({"type": "done"})
+            return
+        self.pending_run = None
+        audit_store = getattr(tool_runner, "audit", None) or audit
+        if time.time() > pending.expires_at:
+            audit_store.log(
+                tool=pending.request.tool,
+                args=pending.request.args,
+                session=self.session,
+                source="agent",
+                summary=pending.request.summary,
+                permissions=pending.request.permissions,
+                decision="expired",
+                ok=False,
+            )
+            await self.send(
+                {"type": "notice", "message": "A confirmação expirou. Peça de novo."}
+            )
+            await self.send({"type": "done"})
+            return
+        if not payload.get("allow"):
+            audit_store.log(
+                tool=pending.request.tool,
+                args=pending.request.args,
+                session=self.session,
+                source="agent",
+                summary=pending.request.summary,
+                permissions=pending.request.permissions,
+                decision="cancelled",
+                ok=False,
+            )
+            await self.send({"type": "notice", "message": "Ação cancelada."})
+            await self.send({"type": "done"})
+            return
+        ctx = ToolContext(
+            settings, memory, learning, self.session, home=home, backups=backups
+        )
+        results: list[StepResult] = []
+        for step in pending.steps:
+            run = await tool_runner.execute(
+                step.tool, step.args, ctx, confirmed=True, source="agent"
+            )
+            result = run.result
+            if result is None:
+                continue
+            results.append(
+                StepResult(
+                    tool=step.tool,
+                    args=step.args,
+                    ok=result.ok,
+                    summary=result.summary,
+                    data=result.data,
+                    error=result.error,
+                )
+            )
+            if not result.ok and result.error in ("permission_denied", "unknown_tool"):
+                break
+        if any(step.tool == "home_control" for step in pending.steps):
+            await _broadcast_home()
+        await self.send(
+            {"type": "tools", "items": [{"tool": s.tool, "ok": s.ok} for s in results]}
+        )
+        context = Agent._format(results) if results else ""
+        self.last_tool_context = context
+        self.last_agent_steps = results
+        if settings.offline.force_local:
+            reply = "Feito. " + (context or "Nada foi alterado.")
+            await self._deliver(reply)
+            memory.add_turn(self.session, "assistant", reply)
+            await self.send({"type": "engine", "name": "local"})
+            await self.send({"type": "usage", "data": usage_log.snapshot()})
+            return
+        self.task = asyncio.create_task(
+            self._turn(
+                pending.original_text,
+                skip_routing=True,
+                add_user_turn=False,
+                tool_context_override=context,
+            )
+        )
 
     async def _send_vision_events(self, result: VisionResult) -> None:
         if result.quality:
@@ -1438,6 +1639,7 @@ class Connection:
         text = text.strip()
         if not text and not image:
             return
+        self.pending_run = None
         self.cancel()
         self.task = asyncio.create_task(self._turn(text, image=image, mode=mode))
 
@@ -1459,6 +1661,10 @@ class Connection:
         image: str | None = None,
         proactive: bool = False,
         mode: str | None = None,
+        *,
+        skip_routing: bool = False,
+        add_user_turn: bool = True,
+        tool_context_override: str | None = None,
     ) -> None:
         text = text.strip()
         if proactive and not image:
@@ -1477,7 +1683,7 @@ class Connection:
         user_id: int | None = None
         history_msgs: list[dict[str, str]] = []
         last_assistant = ""
-        if not proactive:
+        if not proactive and add_user_turn:
             user_id = memory.add_turn(self.session, "user", user_text)
             for turn in memory.recent(self.session, 10):
                 if turn.id == user_id:
@@ -1486,249 +1692,302 @@ class Connection:
                     last_assistant = turn.content
                 history_msgs.append({"role": turn.role, "content": turn.content})
             history_msgs = history_msgs[-6:]
+        elif not proactive:
+            for turn in memory.recent(self.session, 10):
+                if turn.role == "assistant":
+                    last_assistant = turn.content
+                history_msgs.append({"role": turn.role, "content": turn.content})
+            history_msgs = history_msgs[-6:]
 
-        # Comandos de personalidade são determinísticos e vêm antes de tudo.
-        if text and not proactive:
-            try:
-                handled_style = style.handle(text)
-            except Exception:
-                log.exception("comando de estilo falhou")
-                handled_style = None
-            if handled_style is not None:
-                reply, changed = handled_style
-                await self.send({"type": "style", "changed": changed})
-                await self._deliver(reply)
-                memory.add_turn(self.session, "assistant", reply)
-                await self.send({"type": "engine", "name": "local"})
-                await self.send({"type": "usage", "data": usage_log.snapshot()})
-                return
-
-        # Casa inteligente: comandos em português são determinísticos e não
-        # dependem da LLM (funciona online e offline).
-        if text and not proactive and settings.home.enabled:
-            try:
-                home_result = await home.handle(text)
-            except Exception:
-                log.exception("comando da casa falhou")
-                home_result = None
-            if home_result is not None:
-                if home_result.state is not None:
-                    await _broadcast_home()
-                await self._deliver(home_result.reply)
-                memory.add_turn(self.session, "assistant", home_result.reply)
-                await self.send({"type": "engine", "name": "local"})
-                await self.send({"type": "usage", "data": usage_log.snapshot()})
-                return
-
-        # Ferramentas locais: funções explícitas (arquivos, aprender, esquecer,
-        # consultar a memória) são executadas por código, sem depender da LLM.
-        action = None
-        if text and not proactive:
-            try:
-                action = local_mode.handle(settings, memory, learning, text, style)
-            except Exception as exc:
-                log.exception("ferramenta local falhou")
-                action = local_mode.Action(
-                    kind="file_error",
-                    reply=f"Não consegui completar isso: {exc}",
-                    local=True,
-                )
-            if action is not None and action.local:
-                if action.kind in ("learn", "forget"):
-                    await self.send({"type": "learning"})
-                await self._deliver(action.reply)
-                memory.add_turn(self.session, "assistant", action.reply)
-                await self.send({"type": "engine", "name": "local"})
-                await self.send({"type": "usage", "data": usage_log.snapshot()})
-                return
-
+        action: Any = None
         tool_context = ""
-        tool_ctx = ToolContext(settings, memory, learning, self.session)
+        follow_up = False
+        new_agent_steps: list[object] | None = None
+        if not skip_routing:
 
-        # Rotinas: criação determinística e gatilhos por frase.
-        if text and not proactive and not image and settings.routines.enabled:
-            parsed = routines.parse(text)
-            if parsed is not None:
-                if parsed.kind == "phrase" and parsed.action and settings.agent.enabled:
-                    try:
-                        plan = await agent.plan_text(parsed.action, tool_ctx)
-                        parsed.steps = [
-                            {"tool": step.tool, "args": step.args}
-                            for step in plan.steps
-                        ]
-                    except Exception:
-                        log.debug("não consegui planejar a rotina", exc_info=True)
-                routine = routines.add_parsed(parsed)
-                reply = routines.describe_reply(routine)
-                await self.send({"type": "routines", "changed": True})
-                await self._deliver(reply)
-                memory.add_turn(self.session, "assistant", reply)
-                await self.send({"type": "engine", "name": "local"})
-                await self.send({"type": "usage", "data": usage_log.snapshot()})
-                return
-            matched = routines.trigger(text)
-            if matched:
-                routine = matched[0]
-                run = await routines.run(routine, tool_registry, tool_ctx)
-                if run.context:
-                    tool_context = run.context
-                else:
-                    await self._deliver(run.reply)
-                    memory.add_turn(self.session, "assistant", run.reply)
+            # Comandos de personalidade são determinísticos e vêm antes de tudo.
+            if text and not proactive:
+                try:
+                    handled_style = style.handle(text)
+                except Exception:
+                    log.exception("comando de estilo falhou")
+                    handled_style = None
+                if handled_style is not None:
+                    reply, changed = handled_style
+                    await self.send({"type": "style", "changed": changed})
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
                     await self.send({"type": "engine", "name": "local"})
                     await self.send({"type": "usage", "data": usage_log.snapshot()})
                     return
-            elif routines.looks_like_reminder(text):
-                reply = (
-                    "Para quando? Diga o horário ou o intervalo, por exemplo: "
-                    "“me lembre amanhã às 8h de tomar água” ou “daqui a 10 minutos "
-                    "me lembre de alongar”."
-                )
-                await self._deliver(reply)
-                memory.add_turn(self.session, "assistant", reply)
-                await self.send({"type": "engine", "name": "local"})
-                await self.send({"type": "usage", "data": usage_log.snapshot()})
-                return
 
-        # Aprendizado automático de preferências (também sem LLM).
-        if (
-            text
-            and not proactive
-            and not image
-            and settings.learning.enabled
-            and settings.learning.auto_learn
-        ):
-            try:
-                learned = learning.capture(text, max_items=settings.learning.max_items)
-            except Exception:  # noqa: BLE001
-                learned = []
-            if learned:
+            # Casa inteligente: comandos em português são determinísticos e não
+            # dependem da LLM (funciona online e offline).
+            if text and not proactive and settings.home.enabled:
                 try:
-                    changed = style.absorb_items(learned)
-                except Exception:  # noqa: BLE001 - importar estilo é opcional
-                    changed = []
-                if changed:
-                    await self.send({"type": "style", "changed": changed})
-                await self.send({"type": "learned", "items": learned})
+                    home_result = await home.handle(text)
+                except Exception:
+                    log.exception("comando da casa falhou")
+                    home_result = None
+                if home_result is not None:
+                    if home_result.state is not None:
+                        await _broadcast_home()
+                    await self._deliver(home_result.reply)
+                    memory.add_turn(self.session, "assistant", home_result.reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
 
-        # Agente de ferramentas: pedidos de tarefa e continuações curtas
-        # ("sim", "leia") depois de uma oferta da Miko.
-        follow_up = (
-            bool(text)
-            and not proactive
-            and not image
-            and action is None
-            and is_follow_up(text, last_assistant, bool(self.last_tool_context))
-        )
-        new_agent_steps: list[object] | None = None
-        if (
-            text
-            and not proactive
-            and not image
-            and action is None
-            and not settings.offline.force_local
-            and (follow_up or agent.should_plan(text))
-        ):
-            try:
-                result = await agent.run(
-                    text,
-                    tool_ctx,
-                    history=history_msgs,
-                    tool_context=self.last_tool_context,
-                    follow_up=follow_up,
-                    last_assistant=last_assistant,
-                    last_steps=self.last_agent_steps,
-                )
-            except Exception:
-                log.exception("agente de ferramentas falhou")
-                result = None
-            if result is not None:
-                if result.usage:
-                    usage_log.record(**result.usage)
-                if result.steps:
-                    tool_context = result.context
-                    new_agent_steps = list(result.steps)
-                    await self.send(
-                        {
-                            "type": "tools",
-                            "items": [
-                                {"tool": step.tool, "ok": step.ok}
-                                for step in result.steps
-                            ],
-                        }
+            # Ferramentas locais: funções explícitas (arquivos, aprender, esquecer,
+            # consultar a memória) são executadas por código, sem depender da LLM.
+            action = None
+            if text and not proactive:
+                try:
+                    action = local_mode.handle(settings, memory, learning, text, style)
+                except Exception as exc:
+                    log.exception("ferramenta local falhou")
+                    action = local_mode.Action(
+                        kind="file_error",
+                        reply=f"Não consegui completar isso: {exc}",
+                        local=True,
                     )
-        if follow_up and not tool_context and self.last_tool_context:
-            # "Resuma"/"leia" sem nova ferramenta: o chat usa o último
-            # resultado em vez de dizer que não consegue ler.
-            tool_context = self.last_tool_context
+                if action is not None and action.local:
+                    if action.kind in ("learn", "forget"):
+                        await self.send({"type": "learning"})
+                    await self._deliver(action.reply)
+                    memory.add_turn(self.session, "assistant", action.reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
 
-        # Modo local forçado: responde sem chamar a LLM.
-        if settings.offline.force_local:
-            if image:
-                plan = vision.plan(cloud_blocked=True, offline=True)
-                if plan == "local" or requested_mode in ("read", "objects", "auto"):
-                    try:
-                        result = await self._analyze_image(image, requested_mode)
-                    except VisionError as exc:
-                        if proactive:
-                            await self.send({"type": "vision_skip"})
-                            await self.send(
-                                {"type": "usage", "data": usage_log.snapshot()}
-                            )
-                            return
-                        reply = (
-                            "Estou no modo local e não consegui usar a visão local: "
-                            f"{exc}"
-                        )
-                        await self._deliver(reply)
-                        memory.add_turn(self.session, "assistant", reply)
+            tool_context = ""
+            tool_ctx = ToolContext(
+                settings, memory, learning, self.session, home=home, backups=backups
+            )
+
+            # Rotinas: criação determinística e gatilhos por frase.
+            if text and not proactive and not image and settings.routines.enabled:
+                parsed = routines.parse(text)
+                if parsed is not None:
+                    if parsed.kind == "phrase" and parsed.action and settings.agent.enabled:
+                        try:
+                            plan = await agent.plan_text(parsed.action, tool_ctx)
+                            parsed.steps = [
+                                {"tool": step.tool, "args": step.args}
+                                for step in plan.steps
+                            ]
+                        except Exception:
+                            log.debug("não consegui planejar a rotina", exc_info=True)
+                    routine = routines.add_parsed(parsed)
+                    reply = routines.describe_reply(routine)
+                    await self.send({"type": "routines", "changed": True})
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                matched = routines.trigger(text)
+                if matched:
+                    routine = matched[0]
+                    run = await routines.run(
+                        routine, tool_registry, tool_ctx, runner=tool_runner
+                    )
+                    if run.needs_confirmation:
+                        await self._deliver(run.reply)
+                        memory.add_turn(self.session, "assistant", run.reply)
                         await self.send({"type": "engine", "name": "local"})
                         await self.send({"type": "usage", "data": usage_log.snapshot()})
                         return
+                    if run.context:
+                        tool_context = run.context
+                    else:
+                        await self._deliver(run.reply)
+                        memory.add_turn(self.session, "assistant", run.reply)
+                        await self.send({"type": "engine", "name": "local"})
+                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        return
+                elif routines.looks_like_reminder(text):
+                    reply = (
+                        "Para quando? Diga o horário ou o intervalo, por exemplo: "
+                        "“me lembre amanhã às 8h de tomar água” ou “daqui a 10 minutos "
+                        "me lembre de alongar”."
+                    )
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+
+            # Aprendizado automático de preferências (também sem LLM).
+            if (
+                text
+                and not proactive
+                and not image
+                and settings.learning.enabled
+                and settings.learning.auto_learn
+            ):
+                try:
+                    learned = learning.capture(text, max_items=settings.learning.max_items)
+                except Exception:  # noqa: BLE001
+                    learned = []
+                if learned:
+                    try:
+                        changed = style.absorb_items(learned)
+                    except Exception:  # noqa: BLE001 - importar estilo é opcional
+                        changed = []
+                    if changed:
+                        await self.send({"type": "style", "changed": changed})
+                    await self.send({"type": "learned", "items": learned})
+
+            # Agente de ferramentas: pedidos de tarefa e continuações curtas
+            # ("sim", "leia") depois de uma oferta da Miko.
+            follow_up = (
+                bool(text)
+                and not proactive
+                and not image
+                and action is None
+                and is_follow_up(text, last_assistant, bool(self.last_tool_context))
+            )
+            new_agent_steps: list[object] | None = None
+            if (
+                text
+                and not proactive
+                and not image
+                and action is None
+                and not settings.offline.force_local
+                and (follow_up or agent.should_plan(text))
+            ):
+                try:
+                    result = await agent.run(
+                        text,
+                        tool_ctx,
+                        history=history_msgs,
+                        tool_context=self.last_tool_context,
+                        follow_up=follow_up,
+                        last_assistant=last_assistant,
+                        last_steps=self.last_agent_steps,
+                    )
+                except Exception:
+                    log.exception("agente de ferramentas falhou")
+                    result = None
+                if result is not None:
                     if result.usage:
                         usage_log.record(**result.usage)
-                    await self._send_vision_events(result)
-                    await self.send({"type": "vision_engine", "name": "local"})
-                    signature = result.signature()
-                    if proactive:
-                        if vision.is_similar(self.last_caption, signature):
-                            await self.send({"type": "vision_skip"})
-                            await self.send(
-                                {"type": "usage", "data": usage_log.snapshot()}
-                            )
-                            return
-                        self.last_caption = signature
-                        reply = "Vi uma mudança: " + (
-                            result.caption or result.text or ", ".join(result.objects)
+                    if result.pending is not None:
+                        pending = PendingRun(
+                            id=result.pending.id,
+                            request=result.pending,
+                            steps=list(result.remaining),
+                            original_text=text,
+                            user_text=user_text,
+                            user_id=user_id,
+                            history=history_msgs,
+                            created_at=time.time(),
+                            expires_at=time.time()
+                            + max(10, int(settings.agent.confirmation_ttl or 120)),
                         )
+                        self.pending_run = pending
+                        await self.send(self._tool_confirm_payload(pending))
+                        await self.send(
+                            {
+                                "type": "notice",
+                                "message": "Aguardando sua confirmação para continuar.",
+                            }
+                        )
+                        await self.send({"type": "done"})
+                        return
+                    if result.steps:
+                        tool_context = result.context
+                        new_agent_steps = list(result.steps)
+                        if any(step.tool == "home_control" for step in result.steps):
+                            await _broadcast_home()
+                        await self.send(
+                            {
+                                "type": "tools",
+                                "items": [
+                                    {"tool": step.tool, "ok": step.ok}
+                                    for step in result.steps
+                                ],
+                            }
+                        )
+            if follow_up and not tool_context and self.last_tool_context:
+                # "Resuma"/"leia" sem nova ferramenta: o chat usa o último
+                # resultado em vez de dizer que não consegue ler.
+                tool_context = self.last_tool_context
+
+            # Modo local forçado: responde sem chamar a LLM.
+            if settings.offline.force_local:
+                if image:
+                    plan = vision.plan(cloud_blocked=True, offline=True)
+                    if plan == "local" or requested_mode in ("read", "objects", "auto"):
+                        try:
+                            result = await self._analyze_image(image, requested_mode)
+                        except VisionError as exc:
+                            if proactive:
+                                await self.send({"type": "vision_skip"})
+                                await self.send(
+                                    {"type": "usage", "data": usage_log.snapshot()}
+                                )
+                                return
+                            reply = (
+                                "Estou no modo local e não consegui usar a visão local: "
+                                f"{exc}"
+                            )
+                            await self._deliver(reply)
+                            memory.add_turn(self.session, "assistant", reply)
+                            await self.send({"type": "engine", "name": "local"})
+                            await self.send({"type": "usage", "data": usage_log.snapshot()})
+                            return
+                        if result.usage:
+                            usage_log.record(**result.usage)
+                        await self._send_vision_events(result)
+                        await self.send({"type": "vision_engine", "name": "local"})
+                        signature = result.signature()
+                        if proactive:
+                            if vision.is_similar(self.last_caption, signature):
+                                await self.send({"type": "vision_skip"})
+                                await self.send(
+                                    {"type": "usage", "data": usage_log.snapshot()}
+                                )
+                                return
+                            self.last_caption = signature
+                            reply = "Vi uma mudança: " + (
+                                result.caption or result.text or ", ".join(result.objects)
+                            )
+                        else:
+                            self.last_caption = signature
+                            reply = self._vision_reply(result)
                     else:
-                        self.last_caption = signature
-                        reply = self._vision_reply(result)
+                        reply = (
+                            "Estou no modo local e não consigo analisar a câmera agora. "
+                            "Instale a visão local (Moondream) ou use um modelo com visão."
+                        )
+                    await self._deliver(reply)
+                    memory.add_turn(self.session, "assistant", reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                if proactive:
+                    await self.send({"type": "vision_skip"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+                if action is not None:
+                    reply = action.reply
                 else:
-                    reply = (
-                        "Estou no modo local e não consigo analisar a câmera agora. "
-                        "Instale a visão local (Moondream) ou use um modelo com visão."
+                    reply = local_mode.local_reply(
+                        settings, memory, learning, text or user_text, style
                     )
                 await self._deliver(reply)
                 memory.add_turn(self.session, "assistant", reply)
                 await self.send({"type": "engine", "name": "local"})
                 await self.send({"type": "usage", "data": usage_log.snapshot()})
                 return
-            if proactive:
-                await self.send({"type": "vision_skip"})
-                await self.send({"type": "usage", "data": usage_log.snapshot()})
-                return
-            if action is not None:
-                reply = action.reply
-            else:
-                reply = local_mode.local_reply(
-                    settings, memory, learning, text or user_text, style
-                )
-            await self._deliver(reply)
-            memory.add_turn(self.session, "assistant", reply)
-            await self.send({"type": "engine", "name": "local"})
-            await self.send({"type": "usage", "data": usage_log.snapshot()})
-            return
+
+        if skip_routing:
+            action = None
+            tool_context = tool_context_override or ""
+            follow_up = False
+            new_agent_steps = list(self.last_agent_steps) if self.last_agent_steps else None
 
         engine_hint = await brain.planned()
         local_engine = engine_hint != "cloud"
@@ -2297,8 +2556,44 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
             except json.JSONDecodeError:
                 continue
             kind = message.get("type")
+            if kind == "tool_confirm":
+                await conn.confirm_tool(message)
+                continue
             if kind == "user_text":
                 raw_image = message.get("image")
+                text_value = str(message.get("text", ""))
+                if conn.pending_run is not None and text_value.strip() and not raw_image:
+                    clean = " ".join(text_value.lower().split()).strip(" .,!?;:")
+                    if clean in (
+                        "sim",
+                        "s",
+                        "pode",
+                        "claro",
+                        "confirmo",
+                        "manda",
+                        "ok",
+                        "okay",
+                        "beleza",
+                    ):
+                        await conn.confirm_tool(
+                            {"id": conn.pending_run.id, "allow": True}
+                        )
+                        continue
+                    if clean in (
+                        "nao",
+                        "não",
+                        "n",
+                        "cancela",
+                        "cancelar",
+                        "deixa",
+                        "deixa pra la",
+                        "deixa pra lá",
+                    ):
+                        await conn.confirm_tool(
+                            {"id": conn.pending_run.id, "allow": False}
+                        )
+                        continue
+                    conn.pending_run = None
                 if raw_image and not settings.vision.enabled:
                     await conn.send(
                         {"type": "error", "message": "Visão desativada nas configurações."}
@@ -2311,7 +2606,7 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
                     )
                     continue
                 await conn.handle(
-                    str(message.get("text", "")),
+                    text_value,
                     image=image,
                     mode=message.get("mode"),
                 )

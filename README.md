@@ -330,11 +330,20 @@ A Miko tem uma camada de **ferramentas** e um **planejador**. Em pedidos de tare
 planejador escolhe uma ferramenta local, executa e só então o cérebro normal responde em
 português. Conversa normal não passa pelo planejador.
 
-Ferramentas desta fase (somente leitura):
+Ferramentas disponíveis:
 
-- `files_list`, `files_read`, `files_search`;
-- `memory_recall`, `memory_remember`;
-- `time_now`.
+- leitura: `files_list`, `files_read`, `files_search`;
+- memória: `memory_recall`, `memory_remember`;
+- hora: `time_now`;
+- escrita (opt-in): `files_write`, `files_delete` — só dentro do `workspace`, com confirmação
+  e backup/lixeira;
+- casa (opt-in): `home_status`, `home_control` — controle pede confirmação.
+
+O padrão continua somente leitura. **Configurações → Habilidades → Permissões do agente**
+liga `write` e `home`; toda ação de risco abre um modal com resumo, passos e prévia/diff antes
+de executar. Ações de escrita pelo agente guardam backup em `data/backups/` (restaurável na
+auditoria) e o `files_delete` move para `workspace/.trash`. Comandos explícitos do usuário
+("salve o arquivo X com…") continuam imediatos; o modal vale para o agente/rotinas.
 
 O planejador recebe o histórico recente e o último resultado de ferramenta. Depois de a Miko
 listar um arquivo e perguntar se pode ler, responda “Sim” ou “Leia”: o `files_read` é chamado
@@ -348,13 +357,15 @@ Permissões:
 "agent": {
   "enabled": true,
   "max_steps": 3,
-  "allowed_permissions": ["read", "memory", "time", "routines"]
+  "allowed_permissions": ["read", "memory", "time", "routines"],
+  "confirmation_ttl": 120
 }
 ```
 
 `allowed_permissions` controla o que o planejador pode executar. A lista padrão não inclui
-`write`, `home` nem `network`: o agente não escreve arquivos, não aciona a casa e não acessa a
-rede sozinho. Comandos explícitos de arquivo continuam no caminho determinístico de sempre.
+`write` nem `home`: o agente não escreve arquivos nem aciona a casa sozinho. Ao ligar, cada
+escrita/controle pede confirmação e é registrado em `data/audit.db` (com `content` redigido).
+Comandos explícitos de arquivo continuam no caminho determinístico de sempre.
 
 Rotinas:
 
@@ -377,8 +388,13 @@ quando o app está aberto. Os dados ficam em `data/routines.json`, fora do git. 
 **Configurações → Habilidades** lista as ferramentas, cria/edita rotinas e mostra o que está
 ativo. As rotinas também podem ser criadas pelo chat.
 
-Rotas: `GET /api/tools`, `GET/POST /api/routines`, `POST /api/routines/{id}/toggle`,
-`DELETE /api/routines/{id}`.
+Rotas: `GET /api/tools`, `POST /api/agent/permissions`, `GET /api/tools/audit`,
+`GET /api/tools/backups`, `POST /api/tools/backups/{id}/restore`, `GET/POST /api/routines`,
+`POST /api/routines/{id}/toggle`, `DELETE /api/routines/{id}`.
+
+O WebSocket ganhou `tool_confirm`: o servidor envia a solicitação com passos e preview; o cliente
+responde `{"type": "tool_confirm", "id": ..., "allow": true|false}`. Digitar "sim"/"não" enquanto
+há confirmação pendente também funciona (útil no celular/voz).
 
 ### Reconhecimento de voz
 
@@ -867,9 +883,11 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ brain.py    cadeia nuvem → Ollama → determinístico
    │                    ├─ style.py    personalidade (tom, tamanho, emojis, voz)
    │                    ├─ vision.py   Moondream local → legenda → chat
-   │                    ├─ tools/      registro de ferramentas + permissões
+   │                    ├─ tools/      registro de ferramentas + permissões + confirmação
    │                    ├─ agent/      planejador + loop de ferramentas
    │                    ├─ routines.py lembretes/hábitos + agendador
+   │                    ├─ audit.py    auditoria de ferramentas (SQLite)
+   │                    ├─ backups.py  backups de arquivos sobrescritos
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
    │                    ├─ tts.py      frase → áudio (edge → Piper → Kokoro → SAPI) → cache
    │                    ├─ memory.py   SQLite + FTS5 + fatos
@@ -959,10 +977,11 @@ tests/
   use `miko.local` ou reinicie para atualizar o fallback por IP. Em Android, se `.local` não
   resolver, use o fallback pelo IP.
 - Sem Discord/Telegram, sem agentes/MCP externos (roadmap abaixo).
-- O agente de ferramentas desta fase é **somente leitura** (`files_*`, `memory_*`, `time_now`);
-  escrita, casa e rede ficam fora das permissões padrão. O planejador depende de um modelo que
-  saiba usar tools ou devolver JSON; em modelos locais pequenos, o roteador determinístico
-  continua sendo a rede de segurança.
+- O agente de ferramentas é **somente leitura por padrão**. `write` (escrita/lixeira só no
+  `workspace`) e `home` (casa) são opt-in na UI; toda ação de risco pede confirmação e fica na
+  auditoria. Pastas pessoais e execução de código ficam para a fase futura. O planejador depende
+  de um modelo que saiba usar tools ou devolver JSON; em modelos locais pequenos, o roteador
+  determinístico continua sendo a rede de segurança.
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
 - A Web Speech API depende do navegador/rede; para offline total use faster-whisper.
@@ -979,6 +998,7 @@ tests/
 - [x] Câmera opcional + assistente em tempo real (objetos, aparência e expressões)
 - [x] Ferramentas locais de arquivo (texto, CSV, XLSX, PDF, DOCX, áudio)
 - [x] Ferramentas com planejador (arquivos, memória e hora) e rotinas/lembretes
+- [x] Confirmação de ações de risco, auditoria, backup/lixeira e ferramentas de escrita/casa
 - [x] Edição de planilhas, waveform de áudio, lixeira e OCR no painel
 - [x] Aprendizado de preferências/estilo + modo local sem LLM
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido

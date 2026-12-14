@@ -1,5 +1,5 @@
 /* Miko — cache mínimo do shell. Nunca cacheia API, áudio ou WebSocket. */
-const CACHE = "miko-shell-v26";
+const CACHE = "miko-shell-v27";
 const SHELL = [
   "/",
   "/static/style.css",

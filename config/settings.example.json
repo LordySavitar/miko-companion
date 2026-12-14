@@ -73,7 +73,8 @@
   "agent": {
     "enabled": true,
     "max_steps": 3,
-    "allowed_permissions": ["read", "memory", "time", "routines"]
+    "allowed_permissions": ["read", "memory", "time", "routines"],
+    "confirmation_ttl": 120
   },
   "routines": {
     "enabled": true,

@@ -87,6 +87,7 @@ DEFAULTS: dict[str, Any] = {
         "max_steps": 3,
         "allowed_permissions": ["read", "memory", "time", "routines"],
         "plan_timeout": 25.0,
+        "confirmation_ttl": 120,
     },
     "routines": {"enabled": True, "check_interval": 15, "max_items": 100},
     "home": {
@@ -262,6 +263,7 @@ class AgentConfig:
         default_factory=lambda: ["read", "memory", "time", "routines"]
     )
     plan_timeout: float = 25.0
+    confirmation_ttl: int = 120
 
 
 @dataclass
@@ -436,6 +438,31 @@ class Settings:
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+
+    def save_agent_permissions(self, permissions: list[str]) -> list[str]:
+        """Persiste as permissões do agente (write/home entram como opt-in)."""
+        allowed = {"read", "memory", "time", "routines", "write", "home"}
+        cleaned: list[str] = []
+        for item in permissions or []:
+            value = str(item).strip().lower()
+            if value in allowed and value not in cleaned:
+                cleaned.append(value)
+        self.agent.allowed_permissions = cleaned
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("agent")
+        if not isinstance(block, dict):
+            block = {}
+        block["allowed_permissions"] = cleaned
+        raw["agent"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return cleaned
 
     def save_vision(
         self,

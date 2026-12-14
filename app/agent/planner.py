@@ -29,6 +29,9 @@ Regras:
 - se o pedido for uma continuação curta ("sim", "leia", "pode", "abra", "mostre", "resuma"), use o contexto recente e o resultado da última ferramenta para escolher a ferramenta e os argumentos;
 - se o usuário confirmar uma oferta de leitura ("Quer que eu leia...?"), chame files_read com o caminho do arquivo citado;
 - você consegue ler arquivos com files_read; nunca responda que não consegue ler;
+- para criar, sobrescrever ou acrescentar arquivos no workspace use files_write; para mover para a lixeira use files_delete; o app pede confirmação antes;
+- para a casa use home_status (estado) e home_control (ação); o app pede confirmação no controle;
+- não peça permissão em texto: proponha a ferramenta, que o app cuida da confirmação;
 - se o pedido for conversa normal, saudação ou opinião, use "reply";
 - se faltar um dado essencial (qual arquivo, qual pasta), use "reply" pedindo;
 - não peça permissão: o app decide o que está liberado.

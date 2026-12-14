@@ -23,6 +23,16 @@ class ToolContext:
     memory: Any
     learning: Any
     session: str = "default"
+    home: Any = None
+    backups: Any = None
+
+
+@dataclass
+class ToolPreview:
+    title: str
+    summary: str
+    details: dict[str, Any] = field(default_factory=dict)
+    diff: str = ""
 
 
 @dataclass
@@ -49,6 +59,7 @@ class Tool:
     permissions: tuple[str, ...]
     handler: Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
     requires_confirmation: bool = False
+    preview: Callable[[dict[str, Any], ToolContext], ToolPreview] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
