@@ -70,6 +70,16 @@
     "auto_learn": true,
     "max_items": 200
   },
+  "agent": {
+    "enabled": true,
+    "max_steps": 3,
+    "allowed_permissions": ["read", "memory", "time", "routines"]
+  },
+  "routines": {
+    "enabled": true,
+    "check_interval": 15,
+    "max_items": 100
+  },
   "home": {
     "enabled": true,
     "allow_private": true,

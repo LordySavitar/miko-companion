@@ -82,6 +82,13 @@ DEFAULTS: dict[str, Any] = {
         "max_ocr_pages": 8,
     },
     "learning": {"enabled": True, "auto_learn": True, "max_items": 200},
+    "agent": {
+        "enabled": True,
+        "max_steps": 3,
+        "allowed_permissions": ["read", "memory", "time", "routines"],
+        "plan_timeout": 25.0,
+    },
+    "routines": {"enabled": True, "check_interval": 15, "max_items": 100},
     "home": {
         "enabled": True,
         "allow_private": True,
@@ -248,6 +255,23 @@ class LearningConfig:
 
 
 @dataclass
+class AgentConfig:
+    enabled: bool = True
+    max_steps: int = 3
+    allowed_permissions: list[str] = field(
+        default_factory=lambda: ["read", "memory", "time", "routines"]
+    )
+    plan_timeout: float = 25.0
+
+
+@dataclass
+class RoutinesConfig:
+    enabled: bool = True
+    check_interval: int = 15
+    max_items: int = 100
+
+
+@dataclass
 class HomeConfig:
     enabled: bool = True
     allow_private: bool = True
@@ -326,6 +350,8 @@ class Settings:
     vision: VisionConfig = field(default_factory=VisionConfig)
     files: FilesConfig = field(default_factory=FilesConfig)
     learning: LearningConfig = field(default_factory=LearningConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    routines: RoutinesConfig = field(default_factory=RoutinesConfig)
     home: HomeConfig = field(default_factory=HomeConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
     offline: OfflineConfig = field(default_factory=OfflineConfig)
@@ -377,6 +403,8 @@ class Settings:
             vision=_pick(VisionConfig, merged["vision"]),
             files=_pick(FilesConfig, merged["files"]),
             learning=_pick(LearningConfig, merged["learning"]),
+            agent=_pick(AgentConfig, merged["agent"]),
+            routines=_pick(RoutinesConfig, merged["routines"]),
             home=_pick(HomeConfig, merged["home"]),
             network=_pick(NetworkConfig, merged["network"]),
             offline=_pick(OfflineConfig, merged["offline"]),

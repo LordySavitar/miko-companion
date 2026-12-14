@@ -79,6 +79,12 @@
     btnVisionInstall: $("#btnVisionInstall"),
     btnVisionWarm: $("#btnVisionWarm"),
     infoMemory: $("#infoMemory"),
+    infoTools: $("#infoTools"),
+    infoRoutines: $("#infoRoutines"),
+    routineText: $("#routineText"),
+    btnRoutineCreate: $("#btnRoutineCreate"),
+    routinesList: $("#routinesList"),
+    toolsList: $("#toolsList"),
     infoTokensToday: $("#infoTokensToday"),
     infoTokensTotal: $("#infoTokensTotal"),
     infoTokensCost: $("#infoTokensCost"),
@@ -522,6 +528,15 @@
       case "style":
         refreshConfig().catch(() => {});
         if (window.mikoStyle) window.mikoStyle.refresh();
+        break;
+      case "tools":
+        if (message.items && message.items.length) {
+          addNotice("Usei: " + message.items.map((item) => item.tool).join(", "));
+        }
+        break;
+      case "routines":
+        refreshConfig().catch(() => {});
+        if (message.message) addNotice(message.message);
         break;
       case "notice":
         addNotice(message.message, "notice");
@@ -1950,6 +1965,145 @@
     return cfg.backend === "auto" ? "Automático" : "Edge";
   }
 
+  function routineWhen(item) {
+    if (item.kind === "reminder" && item.at) {
+      const date = new Date(item.at);
+      if (!Number.isNaN(date.getTime())) {
+        return date.toLocaleString("pt-BR", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      }
+      return item.at;
+    }
+    if (item.kind === "daily") return "todos os dias às " + (item.at || "—");
+    if (item.kind === "interval") return "a cada " + item.interval_minutes + " min";
+    if (item.kind === "phrase") return "quando você disser “" + (item.trigger || "") + "”";
+    return "";
+  }
+
+  function renderTools(items) {
+    if (!el.toolsList) return;
+    el.toolsList.innerHTML = "";
+    if (!items.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Nenhuma ferramenta disponível.";
+      el.toolsList.appendChild(hint);
+      return;
+    }
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "tool-row";
+      const main = document.createElement("div");
+      main.className = "routine-main";
+      const title = document.createElement("strong");
+      title.textContent = item.name;
+      const desc = document.createElement("span");
+      desc.textContent = item.description;
+      main.append(title, desc);
+      const perm = document.createElement("span");
+      perm.className = "tool-perm";
+      perm.textContent = (item.permissions || []).join(" · ") || "livre";
+      row.append(main, perm);
+      el.toolsList.appendChild(row);
+    });
+  }
+
+  function renderRoutines(items) {
+    if (!el.routinesList) return;
+    el.routinesList.innerHTML = "";
+    if (!items.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Nenhuma rotina ainda. Crie uma acima ou peça no chat.";
+      el.routinesList.appendChild(hint);
+      return;
+    }
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "routine-row" + (item.enabled ? "" : " paused");
+      row.dataset.id = item.id;
+      const main = document.createElement("div");
+      main.className = "routine-main";
+      const title = document.createElement("strong");
+      title.textContent = item.name || "Rotina";
+      const when = document.createElement("span");
+      const parts = [routineWhen(item)];
+      if (item.steps && item.steps.length) parts.push(item.steps.length + " ferramenta(s)");
+      when.textContent = parts.filter(Boolean).join(" · ");
+      main.append(title, when);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.dataset.action = "toggle";
+      toggle.textContent = item.enabled ? "Pausar" : "Ativar";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.action = "delete";
+      remove.className = "danger";
+      remove.textContent = "Apagar";
+      row.append(main, toggle, remove);
+      el.routinesList.appendChild(row);
+    });
+  }
+
+  async function createRoutine() {
+    const text = el.routineText ? el.routineText.value.trim() : "";
+    if (!text) {
+      addNotice("Escreva a rotina primeiro.", "notice");
+      return;
+    }
+    try {
+      const response = await fetch("/api/routines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      if (el.routineText) el.routineText.value = "";
+      addNotice(data.reply || "Rotina criada.");
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui criar a rotina: " + err.message, "error");
+    }
+  }
+
+  async function handleRoutineAction(event) {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const row = button.closest(".routine-row");
+    if (!row) return;
+    const id = row.dataset.id;
+    try {
+      if (button.dataset.action === "delete") {
+        if (!confirm("Apagar esta rotina?")) return;
+        const response = await fetch("/api/routines/" + encodeURIComponent(id), {
+          method: "DELETE",
+        });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        addNotice("Rotina apagada.");
+      } else {
+        const enabled = row.classList.contains("paused");
+        const response = await fetch(
+          "/api/routines/" + encodeURIComponent(id) + "/toggle",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+          }
+        );
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        addNotice(enabled ? "Rotina ativada." : "Rotina pausada.");
+      }
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui atualizar a rotina: " + err.message, "error");
+    }
+  }
+
   function fillSettings() {
     if (!config) return;
     el.userName.value = (config.user && config.user.name) || "";
@@ -2005,6 +2159,16 @@
     el.infoLearning.textContent = config.learning
       ? (config.learning.total || 0) + " item(ns)"
       : "—";
+    const agentCfg = config.agent || {};
+    const routineCfg = config.routines || {};
+    if (el.infoTools) {
+      el.infoTools.textContent = (agentCfg.tools || []).length + " ferramenta(s)";
+    }
+    if (el.infoRoutines) {
+      el.infoRoutines.textContent = (routineCfg.items || []).length + " rotina(s)";
+    }
+    renderTools(agentCfg.tools || []);
+    renderRoutines(routineCfg.items || []);
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
     if (config.usage) updateUsage(config.usage);
     if (el.voiceTag) el.voiceTag.textContent = "voz: " + voiceLabel();
@@ -2458,6 +2622,7 @@
 
     el.btnSettings.addEventListener("click", () => {
       fillSettings();
+      refreshConfig().catch(() => {});
       refreshLocalStatus();
       refreshVisionStatus();
       loadAvatars();
@@ -2465,6 +2630,20 @@
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
+    if (el.btnRoutineCreate) {
+      el.btnRoutineCreate.addEventListener("click", createRoutine);
+    }
+    if (el.routineText) {
+      el.routineText.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          createRoutine();
+        }
+      });
+    }
+    if (el.routinesList) {
+      el.routinesList.addEventListener("click", handleRoutineAction);
+    }
     if (el.voiceChip) el.voiceChip.addEventListener("click", openVoiceSheet);
     if (el.btnMore) {
       el.btnMore.addEventListener("click", (event) => {

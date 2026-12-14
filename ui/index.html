@@ -130,6 +130,7 @@
       <button type="button" data-target="settingsLocal">Local</button>
       <button type="button" data-target="settingsStyle">Estilo</button>
       <button type="button" data-target="settingsFiles">Arquivos</button>
+      <button type="button" data-target="settingsSkills">Habilidades</button>
       <button type="button" data-target="settingsUsage">Tokens</button>
     </nav>
     <label>Seu nome
@@ -335,6 +336,33 @@
         <button type="button" id="btnFilesSettings">Abrir arquivos</button>
         <button type="button" id="btnLearning">Ver aprendizados</button>
       </div>
+    </div>
+
+    <div class="settings-block" id="settingsSkills">
+      <h3>Habilidades</h3>
+      <dl class="info">
+        <div><dt>Ferramentas</dt><dd id="infoTools">—</dd></div>
+        <div><dt>Rotinas</dt><dd id="infoRoutines">—</dd></div>
+      </dl>
+      <p class="hint">
+        As ferramentas deixam a Miko ler arquivos, procurar textos e consultar a memória
+        quando você pede uma tarefa. As rotinas são lembretes e hábitos criados por você —
+        funcionam mesmo sem internet.
+      </p>
+      <label>Nova rotina
+        <input id="routineText" type="text" maxlength="300"
+          placeholder="me lembre amanhã às 8h de tomar água">
+      </label>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="btnRoutineCreate">Criar rotina</button>
+      </div>
+      <div id="routinesList" class="routines-list"></div>
+      <p class="hint">
+        Aceita “me lembre às 15h de…”, “todos os dias às 7h…”, “a cada 30 minutos…”
+        e “quando eu disser ‘modo trabalho’, faça…”.
+      </p>
+      <h4>Ferramentas disponíveis</h4>
+      <div id="toolsList" class="tools-list"></div>
     </div>
 
     <div class="settings-block" id="settingsUsage">

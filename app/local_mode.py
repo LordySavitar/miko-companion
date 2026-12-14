@@ -346,6 +346,8 @@ def handle(
             target = _clean_path(listed.group(1) or ".")
             target = re.sub(r"^(?:d[ao]|de|em)\s+", "", target, flags=re.IGNORECASE).strip() or "."
             target = re.sub(r"^(?:pasta|diret[óo]rio)\s+", "", target, flags=re.IGNORECASE).strip() or "."
+            if target.lower() in {"atual", "aqui", "local", "raiz", "principal", "trabalho"}:
+                target = "."
             result = files.list_dir(settings, target)
             reply = _list_reply(result)
             return Action(

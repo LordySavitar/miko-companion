@@ -31,6 +31,12 @@ def test_list_read_and_search(env):
     assert "nota.txt" in listed.reply
     assert "docs" in listed.reply
 
+    listed_atual = local_mode.handle(
+        cfg, memory, learning, "liste os arquivos da pasta atual"
+    )
+    assert listed_atual and listed_atual.kind == "list"
+    assert "nota.txt" in listed_atual.reply
+
     read = local_mode.handle(cfg, memory, learning, "leia o arquivo nota.txt")
     assert read and read.kind == "read"
     assert "pizza" in read.reply

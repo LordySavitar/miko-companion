@@ -48,6 +48,17 @@ def _offline_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(main.settings.network, "enabled", False)
     monkeypatch.setattr(main.settings.network, "https", False)
     monkeypatch.setattr(main.settings.network, "mdns", False)
+    # agente e rotinas são testados explicitamente; por padrão ficam desligados
+    monkeypatch.setattr(main.settings.agent, "enabled", False)
+    monkeypatch.setattr(main.settings.routines, "enabled", False)
+    monkeypatch.setattr(
+        main,
+        "routines",
+        main.RoutineService(
+            main.RoutineStore(tmp_path / "routines.json"),
+            main.settings,
+        ),
+    )
     monkeypatch.setattr(main.settings.network, "allowed_hosts", ["testserver"])
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     # personalidade isolada, sem ler data/style.json do usuário

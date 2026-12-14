@@ -323,6 +323,57 @@ Rotas novas (todas locais): `GET /api/files?path=`, `GET /api/files/read`, `GET 
 `GET /api/network/qr`, `DELETE /api/network/devices/{id}`, `POST /api/network/revoke-all`,
 `POST /api/network/config`, `GET /api/ping`.
 
+### Habilidades, ferramentas e rotinas
+
+A Miko tem uma camada de **ferramentas** e um **planejador**. Em pedidos de tarefa
+(“quais arquivos existem na pasta?”, “procure pizza nos arquivos”, “que horas são?”), o
+planejador escolhe uma ferramenta local, executa e só então o cérebro normal responde em
+português. Conversa normal não passa pelo planejador.
+
+Ferramentas desta fase (somente leitura):
+
+- `files_list`, `files_read`, `files_search`;
+- `memory_recall`, `memory_remember`;
+- `time_now`.
+
+Permissões:
+
+```jsonc
+"agent": {
+  "enabled": true,
+  "max_steps": 3,
+  "allowed_permissions": ["read", "memory", "time", "routines"]
+}
+```
+
+`allowed_permissions` controla o que o planejador pode executar. A lista padrão não inclui
+`write`, `home` nem `network`: o agente não escreve arquivos, não aciona a casa e não acessa a
+rede sozinho. Comandos explícitos de arquivo continuam no caminho determinístico de sempre.
+
+Rotinas:
+
+- `reminder` — uma vez (“me lembre amanhã às 8h de tomar água”);
+- `daily` — todos os dias ou em dias específicos (“todos os dias às 7h…”);
+- `interval` — a cada N minutos/horas;
+- `phrase` — gatilho por frase (“quando eu disser ‘modo trabalho’, faça…”). A ação é planejada
+  em passos de ferramenta na criação.
+
+```jsonc
+"routines": {
+  "enabled": true,
+  "check_interval": 15,
+  "max_items": 100
+}
+```
+
+O agendador roda dentro do servidor e entrega o lembrete como uma fala proativa (texto + voz)
+quando o app está aberto. Os dados ficam em `data/routines.json`, fora do git. Na interface:
+**Configurações → Habilidades** lista as ferramentas, cria/edita rotinas e mostra o que está
+ativo. As rotinas também podem ser criadas pelo chat.
+
+Rotas: `GET /api/tools`, `GET/POST /api/routines`, `POST /api/routines/{id}/toggle`,
+`DELETE /api/routines/{id}`.
+
 ### Reconhecimento de voz
 
 - No navegador: Web Speech API, sem instalar nada. Funciona melhor no Chrome/Edge.
@@ -810,6 +861,9 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ brain.py    cadeia nuvem → Ollama → determinístico
    │                    ├─ style.py    personalidade (tom, tamanho, emojis, voz)
    │                    ├─ vision.py   Moondream local → legenda → chat
+   │                    ├─ tools/      registro de ferramentas + permissões
+   │                    ├─ agent/      planejador + loop de ferramentas
+   │                    ├─ routines.py lembretes/hábitos + agendador
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
    │                    ├─ tts.py      frase → áudio (edge → Piper → Kokoro → SAPI) → cache
    │                    ├─ memory.py   SQLite + FTS5 + fatos
@@ -845,6 +899,9 @@ app/
   learning.py  aprendizados (SQLite/FTS5) e captura heurística
   style.py     personalidade (tom, tamanho, emojis, voz) e prévia
   vision.py    visão local: Moondream descreve/lista objetos; OCR e modos da câmera
+  tools/       registro de ferramentas locais, schemas e permissões
+  agent/       planejador (tools/JSON) e loop de execução
+  routines.py  lembretes, rotinas diárias/intervalo e gatilhos por frase
   ocr.py       RapidOCR compartilhado (PDFs, arquivos e câmera)
   embeddings.py  busca semântica local (fastembed + SQLite) e recall híbrido
   brain.py     cadeia nuvem → Ollama → determinístico
@@ -895,7 +952,11 @@ tests/
   anunciado por mDNS e continua válido quando o IP muda. Se o IP mudar com o servidor rodando,
   use `miko.local` ou reinicie para atualizar o fallback por IP. Em Android, se `.local` não
   resolver, use o fallback pelo IP.
-- Sem Discord/Telegram, sem agentes/MCP (roadmap abaixo).
+- Sem Discord/Telegram, sem agentes/MCP externos (roadmap abaixo).
+- O agente de ferramentas desta fase é **somente leitura** (`files_*`, `memory_*`, `time_now`);
+  escrita, casa e rede ficam fora das permissões padrão. O planejador depende de um modelo que
+  saiba usar tools ou devolver JSON; em modelos locais pequenos, o roteador determinístico
+  continua sendo a rede de segurança.
 - Memória usa FTS5 + busca semântica opcional (e5-small); embeddings continuam leves, sem PyTorch.
 - Modelos locais pequenos (7–8B) perdem um pouco da persona; para qualidade máxima use nuvem.
 - A Web Speech API depende do navegador/rede; para offline total use faster-whisper.
@@ -911,6 +972,7 @@ tests/
 
 - [x] Câmera opcional + assistente em tempo real (objetos, aparência e expressões)
 - [x] Ferramentas locais de arquivo (texto, CSV, XLSX, PDF, DOCX, áudio)
+- [x] Ferramentas com planejador (arquivos, memória e hora) e rotinas/lembretes
 - [x] Edição de planilhas, waveform de áudio, lixeira e OCR no painel
 - [x] Aprendizado de preferências/estilo + modo local sem LLM
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido

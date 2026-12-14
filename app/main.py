@@ -29,6 +29,7 @@ from . import avatars, avatars_install, certs, local_mode, local_models
 from . import files as files_service
 from . import ocr as ocr_service
 from . import stt as stt_service
+from .agent import Agent
 from .audio import SentenceBuffer, clean_for_speech
 from .brain import Brain
 from .config import DATA_DIR, UI_DIR, settings
@@ -40,7 +41,9 @@ from .mdns import MdnsAdvertiser
 from .memory import Memory
 from .network import COOKIE_NAME, NetworkManager
 from .prompt import build_messages
+from .routines import RoutineService, RoutineStore
 from .style import ENUMS, Style
+from .tools import ToolContext, build_registry
 from .tts import BACKENDS, PROFILES, TTS
 from .usage import Usage
 from .vision import Vision, VisionError, VisionResult
@@ -60,6 +63,11 @@ tts = TTS(settings)
 home = HomeService(settings)
 network = NetworkManager(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
+tool_registry = build_registry()
+agent = Agent(llm, tool_registry, settings)
+routines = RoutineService(
+    RoutineStore(max_items=settings.routines.max_items), settings
+)
 CONNECTIONS: set[object] = set()
 
 
@@ -70,6 +78,36 @@ async def _broadcast_home() -> None:
             await conn.send(payload)  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 - conexão pode ter caído
             CONNECTIONS.discard(conn)
+
+
+async def _routine_loop() -> None:
+    """Acorda lembretes e rotinas devidos, mesmo sem o usuário falar."""
+    while True:
+        try:
+            await asyncio.sleep(max(5, int(settings.routines.check_interval)))
+            if not settings.routines.enabled:
+                continue
+            for routine in routines.due():
+                ctx = ToolContext(settings, memory, learning, session="routine")
+                try:
+                    run = await routines.run(routine, tool_registry, ctx)
+                    text = run.reply
+                except Exception as exc:  # noqa: BLE001 - rotina não derruba o servidor
+                    log.warning("rotina %s falhou: %s", routine.name, exc)
+                    text = f"Não consegui executar a rotina “{routine.name}”: {exc}"
+                delivered = False
+                for conn in list(CONNECTIONS):
+                    try:
+                        await conn.notify(text, label=routine.name)  # type: ignore[attr-defined]
+                        delivered = True
+                    except Exception:  # noqa: BLE001 - conexão pode ter caído
+                        CONNECTIONS.discard(conn)
+                if delivered:
+                    routines.mark_run(routine)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("falha no agendador de rotinas")
 
 EXTRACT_SYSTEM = """Você mantém a memória de longo prazo de uma companheira virtual.
 Receba uma troca de mensagens e extraia apenas FATOS duráveis e úteis sobre o usuário
@@ -92,6 +130,14 @@ class OfflineIn(BaseModel):
 class LearningIn(BaseModel):
     content: str
     kind: str = "preference"
+
+
+class RoutineIn(BaseModel):
+    text: str = ""
+
+
+class RoutineToggleIn(BaseModel):
+    enabled: bool = True
 
 
 class FileWriteIn(BaseModel):
@@ -275,9 +321,14 @@ async def lifespan(_app: FastAPI):
         )
     if llm.provider != "ollama" and not llm.cfg.api_key:
         log.warning("sem chave em %s: o chat vai falhar até configurar o .env", llm.cfg.api_key_env)
+    routine_task: asyncio.Task | None = None
+    if settings.routines.enabled:
+        routine_task = asyncio.create_task(_routine_loop())
     try:
         yield
     finally:
+        if routine_task is not None:
+            routine_task.cancel()
         if warmup_task is not None and not warmup_task.done():
             warmup_task.cancel()
         if advertiser is not None:
@@ -495,6 +546,16 @@ async def get_config() -> dict[str, object]:
             "roots": roots,
         },
         "learning": {"enabled": settings.learning.enabled, **learning.stats()},
+        "agent": {
+            "enabled": settings.agent.enabled,
+            "max_steps": settings.agent.max_steps,
+            "allowed_permissions": list(settings.agent.allowed_permissions),
+            "tools": tool_registry.describe(),
+        },
+        "routines": {
+            "enabled": settings.routines.enabled,
+            "items": routines.describe(),
+        },
         "home": home.describe(),
         "network": network.describe(),
         "offline": {
@@ -578,6 +639,75 @@ async def wipe_learning() -> dict[str, object]:
 async def forget_learning(payload: LearningIn) -> dict[str, object]:
     removed = learning.forget(payload.content)
     return {"ok": True, "removed": removed, "stats": learning.stats()}
+
+
+# ---------------------------------------------------------------- habilidades
+
+
+@app.get("/api/tools")
+async def get_tools() -> dict[str, object]:
+    return {
+        "tools": tool_registry.describe(),
+        "agent": {
+            "enabled": settings.agent.enabled,
+            "max_steps": settings.agent.max_steps,
+            "allowed_permissions": list(settings.agent.allowed_permissions),
+        },
+    }
+
+
+@app.get("/api/routines")
+async def get_routines() -> dict[str, object]:
+    return {
+        "enabled": settings.routines.enabled,
+        "items": routines.describe(),
+    }
+
+
+@app.post("/api/routines")
+async def create_routine(payload: RoutineIn) -> dict[str, object]:
+    parsed = routines.parse(payload.text)
+    if parsed is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Não entendi a rotina. Tente “me lembre amanhã às 8h de tomar "
+                "água”, “todos os dias às 7h me lembre de beber água” ou “a cada "
+                "30 minutos me lembre de alongar”."
+            ),
+        )
+    if parsed.kind == "phrase" and parsed.action and settings.agent.enabled:
+        try:
+            ctx = ToolContext(settings, memory, learning, "api")
+            plan = await agent.plan_text(parsed.action, ctx)
+            parsed.steps = [
+                {"tool": step.tool, "args": step.args} for step in plan.steps
+            ]
+        except Exception:
+            log.debug("não consegui planejar a rotina", exc_info=True)
+    routine = routines.add_parsed(parsed)
+    return {
+        "ok": True,
+        "item": routine.to_dict(),
+        "reply": routines.describe_reply(routine),
+    }
+
+
+@app.post("/api/routines/{routine_id}/toggle")
+async def toggle_routine(
+    routine_id: str, payload: RoutineToggleIn
+) -> dict[str, object]:
+    routine = routines.set_enabled(routine_id, payload.enabled)
+    if routine is None:
+        raise HTTPException(status_code=404, detail="Rotina não encontrada.")
+    return {"ok": True, "item": routine.to_dict()}
+
+
+@app.delete("/api/routines/{routine_id}")
+async def delete_routine(routine_id: str) -> dict[str, object]:
+    if not routines.delete(routine_id):
+        raise HTTPException(status_code=404, detail="Rotina não encontrada.")
+    return {"ok": True}
 
 
 # -------------------------------------------------------------------- modo local
@@ -1251,6 +1381,16 @@ class Connection:
             if task and not task.done():
                 task.cancel()
 
+    async def notify(self, text: str, label: str = "") -> None:
+        """Entrega uma rotina/lembrete como uma fala proativa."""
+        if self.closed:
+            return
+        self.cancel()
+        if label:
+            await self.send({"type": "notice", "message": "⏰ " + label})
+        await self._deliver(text)
+        memory.add_turn(self.session, "assistant", text)
+
     async def _send_vision_events(self, result: VisionResult) -> None:
         if result.quality:
             await self.send({"type": "vision_quality", **result.quality})
@@ -1391,6 +1531,54 @@ class Connection:
                 await self.send({"type": "usage", "data": usage_log.snapshot()})
                 return
 
+        tool_context = ""
+        tool_ctx = ToolContext(settings, memory, learning, self.session)
+
+        # Rotinas: criação determinística e gatilhos por frase.
+        if text and not proactive and not image and settings.routines.enabled:
+            parsed = routines.parse(text)
+            if parsed is not None:
+                if parsed.kind == "phrase" and parsed.action and settings.agent.enabled:
+                    try:
+                        plan = await agent.plan_text(parsed.action, tool_ctx)
+                        parsed.steps = [
+                            {"tool": step.tool, "args": step.args}
+                            for step in plan.steps
+                        ]
+                    except Exception:
+                        log.debug("não consegui planejar a rotina", exc_info=True)
+                routine = routines.add_parsed(parsed)
+                reply = routines.describe_reply(routine)
+                await self.send({"type": "routines", "changed": True})
+                await self._deliver(reply)
+                memory.add_turn(self.session, "assistant", reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+            matched = routines.trigger(text)
+            if matched:
+                routine = matched[0]
+                run = await routines.run(routine, tool_registry, tool_ctx)
+                if run.context:
+                    tool_context = run.context
+                else:
+                    await self._deliver(run.reply)
+                    memory.add_turn(self.session, "assistant", run.reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+            elif routines.looks_like_reminder(text):
+                reply = (
+                    "Para quando? Diga o horário ou o intervalo, por exemplo: "
+                    "“me lembre amanhã às 8h de tomar água” ou “daqui a 10 minutos "
+                    "me lembre de alongar”."
+                )
+                await self._deliver(reply)
+                memory.add_turn(self.session, "assistant", reply)
+                await self.send({"type": "engine", "name": "local"})
+                await self.send({"type": "usage", "data": usage_log.snapshot()})
+                return
+
         # Aprendizado automático de preferências (também sem LLM).
         if (
             text
@@ -1411,6 +1599,36 @@ class Connection:
                 if changed:
                     await self.send({"type": "style", "changed": changed})
                 await self.send({"type": "learned", "items": learned})
+
+        # Agente de ferramentas: só em pedidos de tarefa, sem imagem e sem
+        # comando determinístico já resolvido.
+        if (
+            text
+            and not proactive
+            and not image
+            and action is None
+            and not settings.offline.force_local
+            and agent.should_plan(text)
+        ):
+            try:
+                result = await agent.run(text, tool_ctx)
+            except Exception:
+                log.exception("agente de ferramentas falhou")
+                result = None
+            if result is not None:
+                if result.usage:
+                    usage_log.record(**result.usage)
+                if result.steps:
+                    tool_context = result.context
+                    await self.send(
+                        {
+                            "type": "tools",
+                            "items": [
+                                {"tool": step.tool, "ok": step.ok}
+                                for step in result.steps
+                            ],
+                        }
+                    )
 
         # Modo local forçado: responde sem chamar a LLM.
         if settings.offline.force_local:
@@ -1510,7 +1728,9 @@ class Connection:
             learnings_block = learning.block(merged, limit=learn_limit)
         else:
             learnings_block = ""
-        tool_context = action.context if action is not None else ""
+        tool_context = tool_context or (
+            action.context if action is not None else ""
+        )
         vision_engine: str | None = None
         caption: str | None = None
         read_text: str | None = None
