@@ -77,9 +77,46 @@ def test_caption_uses_short_prompt_and_reports_usage(monkeypatch):
     assert caption.usage["completion"] == 10
     assert captured["model"] == "moondream"
     assert captured["messages"][0]["images"] == ["AAAA"]
-    assert captured["options"]["num_predict"] == 120
-    assert "Describe this image" in captured["messages"][0]["content"]
+    assert captured["options"]["num_predict"] == 160
+    assert captured["messages"][0]["content"] == "Describe this image."
     assert "persona" not in captured["messages"][0]["content"].lower()
+
+
+def test_caption_falls_back_to_short_prompts(monkeypatch):
+    vision = Vision(_settings("local"))
+    prompts = []
+
+    async def fake_status(force=False):
+        return {
+            "running": True,
+            "installed": True,
+            "models": ["moondream:latest"],
+            "url": "http://127.0.0.1:11434",
+            "error": None,
+        }
+
+    async def fake_post(payload):
+        prompt = payload["messages"][0]["content"]
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            return {"message": {"content": ""}, "eval_count": 1}
+        return {"message": {"content": "A person at a desk."}, "eval_count": 10}
+
+    monkeypatch.setattr(vision, "local_status", fake_status)
+    monkeypatch.setattr(vision, "_post_chat", fake_post)
+
+    caption = asyncio.run(vision.caption(IMAGE))
+    assert caption.text == "A person at a desk."
+    assert prompts == ["Describe this image.", "What do you see in this image?"]
+
+
+def test_objects_from_caption_translates_known_words():
+    vision = Vision(_settings("local"))
+    objects = vision._objects_from_caption(
+        "A person in a blue shirt at a table with a laptop and a cup of coffee."
+    )
+    assert objects == ["pessoa", "camisa", "mesa", "notebook", "xícara de café"]
+    assert vision._objects_from_caption("") == []
 
 
 def test_caption_unavailable(monkeypatch):

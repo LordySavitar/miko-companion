@@ -243,6 +243,11 @@ O servidor aquece a conexão do edge-tts no startup/reconexão. Ainda assim, o e
 mais lento que o tempo real em alguns momentos; para conversa contínua e 100% local, use
 **Piper** no seletor de motor.
 
+**Volume:** os motores têm níveis de saída diferentes (Piper é o mais alto; Kokoro, Edge e SAPI
+saem vários dB abaixo). O player mede o RMS de cada áudio e aplica ganho para todos ficarem no
+mesmo volume percebido, com um compressor segurando os picos. Isso vale para a fala e para o
+botão **▶ Ouvir**, no desktop e no celular.
+
 ### Kokoro pt-BR (local, opcional)
 
 O **Kokoro-82M** roda em ONNX/CPU, sem PyTorch, com a voz feminina `pf_dora`. Ele fica no meio
@@ -379,8 +384,9 @@ imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
 
 - **OCR:** o RapidOCR já instalado para PDFs também lê quadros da câmera. O padrão é `pt`
   (também há `en`); o texto aparece em um painel com **Copiar**, **Salvar .txt** e **Perguntar**.
-- **Objetos:** o Moondream devolve uma lista curta de objetos (em inglês) e a Miko traduz os
-  nomes mais comuns para português. Sem detector de caixas nesta versão.
+- **Objetos:** a Miko extrai da própria legenda os objetos que conhece e traduz os nomes para
+  português. O Moondream atual não devolve uma lista confiável quando perguntado diretamente. Sem
+  detector de caixas nesta versão.
 - **Modos:**
   - `auto` — tenta OCR; se houver texto, usa o texto; se não, descreve e lista objetos;
   - `read` — só OCR;
@@ -406,9 +412,13 @@ instalado e há botão para aquecer.
 
 Como funciona:
 
-1. o Moondream recebe o quadro e um prompt curto em inglês (2K de contexto, sem persona/histórico);
+1. o Moondream recebe o quadro e o prompt curto `Describe this image.` (2K de contexto, sem
+   persona/histórico). Se o build do modelo devolver vazio, há fallbacks igualmente curtos;
 2. ele devolve uma descrição objetiva da cena;
 3. o cérebro normal (nuvem, Ollama ou modo local) responde em português, com memória e estilo.
+
+> O Moondream no Ollama 0.40.x fica em silêncio com prompts longos, então o texto enviado ao
+> modelo é sempre uma frase curta. O idioma da resposta continua sendo o do cérebro normal.
 
 O seletor **Provedor de visão** tem três modos:
 

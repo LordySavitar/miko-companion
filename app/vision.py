@@ -3,6 +3,9 @@
 O Moondream tem contexto pequeno (2K) e é mais forte em inglês, então ele recebe
 apenas a imagem + um prompt curto de descrição. A legenda volta para o fluxo
 normal do chat, que mantém persona, memória e português.
+
+O build atual do Moondream no Ollama 0.40.x devolve uma resposta vazia com prompts
+longos; por isso o prompt fica em uma frase curta e há fallbacks também curtos.
 """
 
 from __future__ import annotations
@@ -24,37 +27,82 @@ log = logging.getLogger("miko.vision")
 
 HEALTH_TTL = 20.0
 
-CAPTION_PROMPT_EN = (
-    "Describe this image briefly. "
-    "Mention people, objects, clothing, setting and facial expression if visible. "
-    "Only describe what you can clearly see. If the image is dark, blurry, or "
-    "you are unsure, say that you cannot see clearly instead of guessing."
-)
-CAPTION_PROMPT_PT = (
-    "Describe this image briefly in Portuguese. "
-    "Mention people, objects, clothing, setting and facial expression if visible. "
-    "Descreva apenas o que consegue ver claramente. Se a imagem estiver escura, "
-    "desfocada ou você não tiver certeza, diga que não consegue ver bem em vez de adivinhar."
-)
-OBJECTS_PROMPT = (
-    "List only the objects you can clearly see in this image, as a comma-separated "
-    "list in English. Use short names, up to 8 items. Do not describe. "
-    "If the image is dark, blurry, or you are unsure, return an empty list. "
-    "Do not guess. Example: person, table, cup, laptop, chair."
+CAPTION_PROMPTS = (
+    "Describe this image.",
+    "What do you see in this image?",
+    "Descreva a imagem.",
 )
 
 # Moondream responde melhor em inglês; traduzimos os rótulos mais comuns.
+# O dicionário também é usado para extrair objetos da legenda, já que o modelo
+# atual não devolve uma lista confiável quando perguntado diretamente.
 OBJECTS_PT = {
     "person": "pessoa",
     "people": "pessoas",
     "man": "homem",
     "woman": "mulher",
     "child": "criança",
+    "boy": "menino",
+    "girl": "menina",
+    "baby": "bebê",
     "face": "rosto",
+    "smiley face": "rosto sorridente",
+    "expression": "expressão",
+    "smile": "sorriso",
+    "smiling": "sorrindo",
+    "happy": "feliz",
+    "sad": "triste",
+    "serious": "sério",
+    "surprised": "surpreso",
+    "angry": "bravo",
+    "tired": "cansado",
+    "sleepy": "sonolento",
+    "laughing": "rindo",
+    "crying": "chorando",
+    "neutral": "neutro",
+    "hair": "cabelo",
+    "eye": "olho",
+    "eyes": "olhos",
+    "nose": "nariz",
+    "mouth": "boca",
+    "beard": "barba",
+    "mustache": "bigode",
+    "earring": "brinco",
+    "necklace": "colar",
+    "bracelet": "pulseira",
+    "glasses": "óculos",
+    "mask": "máscara",
+    "hat": "chapéu",
+    "cap": "boné",
+    "head": "cabeça",
+    "shoulder": "ombro",
+    "arm": "braço",
     "hand": "mão",
+    "finger": "dedo",
+    "leg": "perna",
+    "foot": "pé",
+    "skin": "pele",
+    "shirt": "camisa",
+    "clothing": "roupa",
+    "jacket": "jaqueta",
+    "coat": "casaco",
+    "dress": "vestido",
+    "pants": "calça",
+    "skirt": "saia",
+    "sweater": "suéter",
+    "uniform": "uniforme",
+    "shoe": "sapato",
+    "shoes": "sapatos",
+    "watch": "relógio",
+    "clock": "relógio",
+    "ring": "anel",
+    "wallet": "carteira",
+    "key": "chave",
+    "keys": "chaves",
     "dog": "cachorro",
     "cat": "gato",
     "bird": "pássaro",
+    "pet": "animal de estimação",
     "cup": "xícara",
     "urn": "xícara",
     "mug": "caneca",
@@ -67,46 +115,128 @@ OBJECTS_PT = {
     "bowl": "tigela",
     "saucer": "pires",
     "table": "mesa",
+    "desk": "mesa de trabalho",
     "chair": "cadeira",
     "sofa": "sofá",
     "couch": "sofá",
     "bed": "cama",
+    "pillow": "travesseiro",
+    "blanket": "cobertor",
+    "curtain": "cortina",
+    "shelf": "prateleira",
+    "cabinet": "armário",
     "door": "porta",
     "window": "janela",
+    "wall": "parede",
+    "floor": "chão",
+    "ceiling": "teto",
+    "room": "ambiente",
+    "kitchen": "cozinha",
+    "bedroom": "quarto",
+    "office": "escritório",
+    "lamp": "lâmpada",
+    "mirror": "espelho",
+    "sculpture": "escultura",
+    "statue": "estátua",
+    "art": "arte",
+    "vase": "vaso",
+    "sink": "pia",
+    "towel": "toalha",
+    "soap": "sabonete",
+    "toothbrush": "escova de dentes",
+    "refrigerator": "geladeira",
+    "stove": "fogão",
     "laptop": "notebook",
     "computer": "computador",
+    "monitor": "monitor",
     "keyboard": "teclado",
     "mouse": "mouse",
     "phone": "celular",
+    "tablet": "tablet",
+    "camera": "câmera",
+    "microphone": "microfone",
+    "speaker": "alto-falante",
+    "charger": "carregador",
+    "cable": "cabo",
+    "router": "roteador",
+    "headphones": "fones",
     "tv": "televisão",
+    "remote": "controle remoto",
+    "game": "jogo",
+    "controller": "controle",
     "book": "livro",
+    "notebook": "caderno",
     "paper": "papel",
+    "newspaper": "jornal",
+    "magazine": "revista",
     "pen": "caneta",
     "pencil": "lápis",
+    "box": "caixa",
     "bag": "bolsa",
     "backpack": "mochila",
+    "toy": "brinquedo",
+    "ball": "bola",
     "car": "carro",
+    "motorcycle": "moto",
     "bicycle": "bicicleta",
     "bike": "bicicleta",
+    "bus": "ônibus",
+    "truck": "caminhão",
+    "train": "trem",
+    "airplane": "avião",
+    "boat": "barco",
+    "road": "estrada",
+    "sidewalk": "calçada",
+    "street": "rua",
+    "park": "parque",
+    "beach": "praia",
+    "mountain": "montanha",
+    "river": "rio",
+    "sea": "mar",
+    "sky": "céu",
+    "sun": "sol",
+    "cloud": "nuvem",
+    "rain": "chuva",
+    "snow": "neve",
+    "building": "prédio",
+    "house": "casa",
+    "apartment": "apartamento",
+    "store": "loja",
+    "restaurant": "restaurante",
+    "school": "escola",
+    "hospital": "hospital",
+    "church": "igreja",
+    "sign": "placa",
+    "plant": "planta",
+    "flower": "flor",
+    "tree": "árvore",
     "food": "comida",
+    "fruit": "fruta",
+    "vegetable": "legume",
+    "rice": "arroz",
+    "bean": "feijão",
+    "meat": "carne",
+    "cheese": "queijo",
+    "egg": "ovo",
+    "milk": "leite",
+    "juice": "suco",
+    "soda": "refrigerante",
+    "snack": "lanche",
+    "sandwich": "sanduíche",
+    "pizza": "pizza",
     "cake": "bolo",
     "bread": "pão",
     "apple": "maçã",
     "banana": "banana",
+    "orange": "laranja",
+    "grape": "uva",
     "coffee": "café",
     "tea": "chá",
     "water": "água",
-    "plant": "planta",
-    "flower": "flor",
-    "tree": "árvore",
-    "sky": "céu",
-    "building": "prédio",
-    "street": "rua",
-    "sign": "placa",
-    "text": "texto",
     "screen": "tela",
-    "wall": "parede",
-    "floor": "chão",
+    "poster": "pôster",
+    "logo": "logotipo",
+    "painting": "pintura",
     "urn of coffee": "xícara de café",
     "cup of coffee": "xícara de café",
 }
@@ -236,13 +366,6 @@ class Vision:
 
     # ------------------------------------------------------------- legenda
 
-    def _prompt(self) -> str:
-        return (
-            CAPTION_PROMPT_PT
-            if (self.cfg.caption_language or "en").lower().startswith("pt")
-            else CAPTION_PROMPT_EN
-        )
-
     def _image_base64(self, image: str) -> str:
         data = (image or "").strip()
         if not data.startswith("data:image/") or "," not in data:
@@ -265,7 +388,7 @@ class Vision:
             "messages": [
                 {
                     "role": "user",
-                    "content": self._prompt(),
+                    "content": CAPTION_PROMPTS[0],
                     "images": [self._image_base64(image)],
                 }
             ],
@@ -273,22 +396,23 @@ class Vision:
             "keep_alive": self.cfg.keep_alive or "5m",
             "options": {
                 "temperature": 0.2,
-                "num_predict": 120,
+                "num_predict": 160,
                 "num_ctx": 2048,
             },
         }
         text = ""
-        for attempt in range(2):
-            if attempt == 1:
-                # Alguns prompts deixam o Moondream em silêncio; tenta a
-                # formulação em inglês antes de desistir.
-                payload["messages"][0]["content"] = CAPTION_PROMPT_EN
+        data: dict[str, Any] = {}
+        for prompt in CAPTION_PROMPTS:
+            payload["messages"][0]["content"] = prompt
             data = await self._post_chat(payload)
             text = str((data.get("message") or {}).get("content") or "").strip()
             if text:
                 break
         if not text:
-            raise VisionError("O modelo de visão não descreveu a imagem.")
+            raise VisionError(
+                "A visão local não descreveu a imagem; tente de novo com mais "
+                "luz ou outro ângulo."
+            )
         usage = {
             "prompt": int(data.get("prompt_eval_count") or 0),
             "completion": int(data.get("eval_count") or 0),
@@ -355,36 +479,40 @@ class Vision:
         limit = max(1, int(self.cfg.objects_max or 8))
         return caption or (text if not objects else ""), objects[:limit]
 
-    async def _list_objects(self, image: str) -> tuple[list[str], dict[str, Any]]:
-        payload = {
-            "model": self.cfg.local_model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": OBJECTS_PROMPT,
-                    "images": [self._image_base64(image)],
-                }
-            ],
-            "stream": False,
-            "keep_alive": self.cfg.keep_alive or "5m",
-            "options": {
-                "temperature": 0.1,
-                "num_predict": 100,
-                "num_ctx": 2048,
-            },
-        }
-        data = await self._post_chat(payload)
-        raw = str((data.get("message") or {}).get("content") or "").strip()
-        _, objects = self._objects_from_text(raw)
-        usage = {
-            "prompt": int(data.get("prompt_eval_count") or 0),
-            "completion": int(data.get("eval_count") or 0),
-            "cost": None,
-            "estimated": False,
-        }
-        if not usage["prompt"] and not usage["completion"]:
-            usage = {}
-        return objects, usage
+    def _objects_from_caption(self, caption: str) -> list[str]:
+        """Extrai objetos conhecidos da legenda.
+
+        O Moondream atual não devolve uma lista confiável quando perguntado
+        diretamente; a legenda em inglês é estável e o dicionário traduz os
+        objetos mais comuns. Termos compostos têm prioridade e não são contados
+        duas vezes.
+        """
+        text = (caption or "").lower()
+        if not text:
+            return []
+        pairs: list[tuple[str, str]] = list(OBJECTS_PT.items())
+        # Também aceita uma legenda já em português.
+        pairs.extend((value, value) for value in set(OBJECTS_PT.values()))
+        candidates = sorted(pairs, key=lambda item: len(item[0]), reverse=True)
+        used: list[tuple[int, int]] = []
+        found: list[tuple[int, str]] = []
+        seen: set[str] = set()
+        for key, label in candidates:
+            if not key or label in seen:
+                continue
+            pattern = r"(?<![0-9a-zà-ÿ])" + re.escape(key) + r"(?![0-9a-zà-ÿ])"
+            match = re.search(pattern, text)
+            if not match:
+                continue
+            start, end = match.span()
+            if any(start < used_end and end > used_start for used_start, used_end in used):
+                continue
+            used.append((start, end))
+            seen.add(label)
+            found.append((start, label[:40]))
+        found.sort(key=lambda item: item[0])
+        limit = max(1, int(self.cfg.objects_max or 8))
+        return [label for _, label in found[:limit]]
 
     async def read_text(self, image: str) -> ocr.OcrResult:
         if not ocr.available():
@@ -396,48 +524,9 @@ class Vision:
             raise VisionError(str(exc)) from exc
 
     async def caption_objects(self, image: str) -> tuple[Caption, list[str]]:
-        info = await self.local_status()
-        if not info["running"]:
-            raise VisionError("O Ollama não está rodando para a visão local.")
-        if not info["installed"]:
-            raise VisionError(
-                f"O modelo de visão '{self.cfg.local_model}' não está instalado."
-            )
-        caption_result: Caption | None = None
-        caption_error: VisionError | None = None
-        objects: list[str] = []
-        object_usage: dict[str, Any] = {}
-        results = await asyncio.gather(
-            self.caption(image),
-            self._list_objects(image),
-            return_exceptions=True,
-        )
-        caption_value, object_value = results
-        if isinstance(caption_value, Caption):
-            caption_result = caption_value
-        elif isinstance(caption_value, VisionError):
-            caption_error = caption_value
-        if isinstance(object_value, tuple) and len(object_value) == 2:
-            objects = list(object_value[0])
-            object_usage = dict(object_value[1])
-        if caption_result is None:
-            if not objects:
-                raise caption_error or VisionError("A visão local não respondeu.")
-            caption_result = Caption(
-                text=", ".join(objects),
-                engine="local",
-                model=self.cfg.local_model,
-                usage=object_usage,
-            )
-        else:
-            usage = dict(caption_result.usage or {})
-            for key in ("prompt", "completion"):
-                usage[key] = int(usage.get(key) or 0) + int(object_usage.get(key) or 0)
-            if usage["prompt"] or usage["completion"]:
-                usage["cost"] = None
-                usage["estimated"] = False
-            caption_result.usage = usage
-        return caption_result, objects
+        """Uma chamada ao Moondream; os objetos saem da própria legenda."""
+        caption = await self.caption(image)
+        return caption, self._objects_from_caption(caption.text)
 
     def _quality(self, image: str) -> dict[str, Any]:
         try:

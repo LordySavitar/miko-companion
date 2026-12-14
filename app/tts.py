@@ -325,7 +325,10 @@ class TTS:
         force_piper: bool = False,
         force_sapi: bool = False,
         force_kokoro: bool = False,
+        force_edge: bool = False,
     ) -> list[str]:
+        if force_edge:
+            return ["edge"]
         if force_piper:
             return ["piper"] if self.piper_ready() else []
         if force_sapi:
@@ -370,12 +373,14 @@ class TTS:
         force_piper: bool = False,
         force_sapi: bool = False,
         force_kokoro: bool = False,
+        force_edge: bool = False,
     ) -> str | None:
         engines = self._engines(
             offline,
             force_piper=force_piper,
             force_sapi=force_sapi,
             force_kokoro=force_kokoro,
+            force_edge=force_edge,
         )
         return engines[0] if engines else None
 
@@ -473,7 +478,7 @@ class TTS:
         return None
 
     def _params(self, profile: str | None = None) -> tuple[str, str, str, str]:
-        if profile and self.edge_enabled and profile in PROFILES:
+        if profile and profile in PROFILES:
             chosen = PROFILES[profile]
             return chosen["voice"], chosen["rate"], chosen["pitch"], chosen["volume"]
         return self.cfg.voice, self.cfg.rate, self.cfg.pitch, self.cfg.volume
@@ -489,9 +494,11 @@ class TTS:
         force_piper: bool = False,
         force_sapi: bool = False,
         force_kokoro: bool = False,
+        force_edge: bool = False,
     ) -> tuple[bytes, str] | None:
         text = text.strip()
-        if not text or self.backend == "none":
+        forced = force_edge or force_piper or force_sapi or force_kokoro
+        if not text or (self.backend == "none" and not forced):
             return None
 
         for engine in self._engines(
@@ -499,6 +506,7 @@ class TTS:
             force_piper=force_piper,
             force_sapi=force_sapi,
             force_kokoro=force_kokoro,
+            force_edge=force_edge,
         ):
             voice = rate = pitch = volume = ""
             length_scale = 1.0
@@ -587,6 +595,10 @@ class TTS:
             return await self.synth(PREVIEW_TEXT, force_kokoro=True)
         if profile in ("offline", "piper"):
             return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
+        if profile in PROFILES:
+            # O perfil é do Edge; força o motor para o preview não sair com a
+            # voz do backend atual (ex.: Kokoro).
+            return await self.synth(PREVIEW_TEXT, profile=profile, force_edge=True)
         return await self.synth(PREVIEW_TEXT, profile=profile)
 
     async def warmup(self, *, force: bool = False, offline: bool = False) -> dict[str, object]:

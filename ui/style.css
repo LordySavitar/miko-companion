@@ -1680,7 +1680,7 @@ body.pairing .app { filter: blur(2px); pointer-events: none; }
 @media (max-width: 1023px) and (orientation: landscape) and (max-height: 540px) {
   .app { padding: 6px; gap: 6px; height: 100dvh; }
   .topbar { flex-wrap: nowrap; }
-  .topbar .tag { display: none; }
+  .topbar .tag:not(.voice-chip) { display: none; }
   main {
     grid-template-columns: minmax(220px, 36%) 1fr;
     grid-template-rows: 1fr;

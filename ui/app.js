@@ -145,12 +145,17 @@
 
   // ------------------------------------------------------------------ áudio
 
+  const VOICE_TARGET_RMS = 0.133; // ~-17,5 dBFS
+  const VOICE_MAX_GAIN = 4;
+
   class VoicePlayer {
     constructor() {
       this.ctx = null;
       this.analyser = null;
+      this.limiter = null;
       this.queue = [];
       this.current = null;
+      this.previewSource = null;
       this.onstate = null;
     }
 
@@ -159,14 +164,50 @@
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return false;
         this.ctx = new AC();
+        this.limiter = this.ctx.createDynamicsCompressor();
+        this.limiter.threshold.value = -3;
+        this.limiter.knee.value = 6;
+        this.limiter.ratio.value = 8;
+        this.limiter.attack.value = 0.003;
+        this.limiter.release.value = 0.2;
         this.analyser = this.ctx.createAnalyser();
         this.analyser.fftSize = 512;
         this.analyser.smoothingTimeConstant = 0.6;
         this.data = new Uint8Array(this.analyser.fftSize);
+        this.limiter.connect(this.analyser);
         this.analyser.connect(this.ctx.destination);
       }
       if (this.ctx.state === "suspended") this.ctx.resume();
       return true;
+    }
+
+    // Kokoro, Edge e SAPI saem bem mais baixos que o Piper. Medimos o RMS e
+    // aplicamos ganho para todos ficarem no mesmo volume; o compressor segura
+    // os picos sem distorcer.
+    gainFor(audio) {
+      let sum = 0;
+      let count = 0;
+      for (let ch = 0; ch < audio.numberOfChannels; ch += 1) {
+        const data = audio.getChannelData(ch);
+        for (let i = 0; i < data.length; i += 4) {
+          sum += data[i] * data[i];
+          count += 1;
+        }
+      }
+      if (!count) return 1;
+      const rms = Math.sqrt(sum / count);
+      if (rms < 1e-5) return 1;
+      return Math.min(VOICE_MAX_GAIN, Math.max(0.5, VOICE_TARGET_RMS / rms));
+    }
+
+    makeSource(audio, gain) {
+      const source = this.ctx.createBufferSource();
+      source.buffer = audio;
+      const node = this.ctx.createGain();
+      node.gain.value = gain;
+      source.connect(node);
+      node.connect(this.limiter);
+      return source;
     }
 
     async enqueue(b64, mime) {
@@ -181,7 +222,7 @@
       }
       const duration = this.trimmedDuration(audio);
       if (duration < 0.05) return;
-      this.queue.push({ buffer: audio, duration });
+      this.queue.push({ buffer: audio, duration, gain: this.gainFor(audio) });
       if (!this.current) this.next();
     }
 
@@ -219,9 +260,7 @@
         if (this.onstate) this.onstate(false);
         return;
       }
-      const source = this.ctx.createBufferSource();
-      source.buffer = item.buffer;
-      source.connect(this.analyser);
+      const source = this.makeSource(item.buffer, item.gain);
       source.onended = () => {
         if (this.current === source) this.current = null;
         this.next();
@@ -241,7 +280,34 @@
         }
         this.current = null;
       }
+      this.stopPreview();
       if (this.onstate) this.onstate(false);
+    }
+
+    stopPreview() {
+      if (!this.previewSource) return;
+      try {
+        this.previewSource.stop();
+      } catch (_) {
+        /* já parado */
+      }
+      this.previewSource = null;
+    }
+
+    async preview(url, onEnded) {
+      if (!this.ensure()) throw new Error("AudioContext indisponível");
+      this.stopPreview();
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const bytes = await response.arrayBuffer();
+      const audio = await this.ctx.decodeAudioData(bytes);
+      const source = this.makeSource(audio, this.gainFor(audio));
+      this.previewSource = source;
+      source.onended = () => {
+        if (this.previewSource === source) this.previewSource = null;
+        if (onEnded) onEnded();
+      };
+      source.start(0);
     }
 
     level() {
@@ -526,8 +592,6 @@
     }
   }
 
-  let previewAudio = null;
-
   function backendLabel(id) {
     const cfg = (config && config.tts) || {};
     const item = (cfg.backends || []).find((entry) => entry.id === id);
@@ -648,6 +712,7 @@
 
   async function selectTtsBackend(backend) {
     if (!backend) return;
+    if (config && config.tts && config.tts.backend === backend) return;
     try {
       const response = await fetch("/api/tts/backend", {
         method: "POST",
@@ -666,6 +731,7 @@
   }
 
   async function selectVoiceProfile(profile) {
+    if (config && config.tts && config.tts.profile === profile) return;
     try {
       const response = await fetch("/api/tts/profile", {
         method: "POST",
@@ -685,25 +751,22 @@
     }
   }
 
-  function previewVoice(profile, button) {
-    if (previewAudio) {
-      previewAudio.pause();
-      previewAudio = null;
-    }
+  async function previewVoice(profile, button) {
     const wasPlaying = button.classList.contains("playing");
     document.querySelectorAll(".voice-samples button").forEach((b) => b.classList.remove("playing"));
+    player.stopPreview();
     if (wasPlaying) return;
     button.classList.add("playing");
-    previewAudio = new Audio("/api/tts/preview?profile=" + encodeURIComponent(profile));
-    previewAudio.addEventListener("ended", () => button.classList.remove("playing"));
-    previewAudio.addEventListener("error", () => {
+    try {
+      player.stop();
+      await player.preview(
+        "/api/tts/preview?profile=" + encodeURIComponent(profile),
+        () => button.classList.remove("playing")
+      );
+    } catch (err) {
       button.classList.remove("playing");
-      addNotice("Não consegui tocar a voz " + profile + ".", "error");
-    });
-    previewAudio.play().catch(() => {
-      button.classList.remove("playing");
-      addNotice("O navegador bloqueou o áudio; clique de novo.", "error");
-    });
+      addNotice("Não consegui tocar a voz " + profile + ": " + err.message, "error");
+    }
   }
 
   let lastVisionText = "";

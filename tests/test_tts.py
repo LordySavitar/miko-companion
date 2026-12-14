@@ -486,6 +486,41 @@ def test_preview_offline_forces_piper(env, monkeypatch):
     assert result[1] == "audio/wav"
 
 
+def test_preview_edge_profile_forces_edge(env, monkeypatch):
+    tts = TTS(_settings(backend="kokoro"))
+    monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
+    seen = {}
+
+    async def fake_edge(text, voice, rate, pitch, volume):
+        seen.update(voice=voice, rate=rate, pitch=pitch, volume=volume)
+        return b"ID3" + b"\x00" * 100, "audio/mpeg"
+
+    monkeypatch.setattr(tts, "_edge_synth", fake_edge)
+
+    result = asyncio.run(tts.preview("thalita"))
+    assert result is not None
+    assert result[1] == "audio/mpeg"
+    assert seen == {
+        "voice": "pt-BR-ThalitaNeural",
+        "rate": "+4%",
+        "pitch": "+8Hz",
+        "volume": "+0%",
+    }
+
+
+def test_preview_works_when_backend_is_none(env, monkeypatch):
+    tts = TTS(_settings(backend="none"))
+    monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
+    monkeypatch.setattr(
+        tts._kokoro,
+        "synthesize",
+        lambda text, speed: (b"RIFF" + b"\x00" * 100, "audio/wav"),
+    )
+    result = asyncio.run(tts.preview("kokoro"))
+    assert result is not None
+    assert result[1] == "audio/wav"
+
+
 def test_describe_reports_offline_voice(env, monkeypatch):
     tts = TTS(_settings())
     monkeypatch.setattr(tts, "piper_ready", lambda: True)

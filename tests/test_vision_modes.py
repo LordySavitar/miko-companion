@@ -272,38 +272,24 @@ def test_objects_from_text_parses_json_and_translates():
     assert listed == ["xícara de café", "colher", "mesa"]
 
 
-def test_caption_objects_runs_caption_and_objects(monkeypatch):
+def test_caption_objects_uses_caption_for_objects(monkeypatch):
     vision = Vision(Settings())
-
-    async def fake_status(force=False):
-        return {
-            "running": True,
-            "installed": True,
-            "models": ["moondream:latest"],
-            "url": "http://127.0.0.1:11434",
-            "error": None,
-        }
 
     async def fake_caption(image):
         return Caption(
-            text="Uma mesa.",
+            text="A table with a cup.",
             engine="local",
             model="moondream",
             usage={"prompt": 10, "completion": 4, "cost": None, "estimated": False},
         )
 
-    async def fake_objects(image):
-        return ["copo"], {"prompt": 5, "completion": 2, "cost": None, "estimated": False}
-
-    monkeypatch.setattr(vision, "local_status", fake_status)
     monkeypatch.setattr(vision, "caption", fake_caption)
-    monkeypatch.setattr(vision, "_list_objects", fake_objects)
 
     caption, objects = asyncio.run(vision.caption_objects(IMAGE))
-    assert caption.text == "Uma mesa."
-    assert objects == ["copo"]
-    assert caption.usage["prompt"] == 15
-    assert caption.usage["completion"] == 6
+    assert caption.text == "A table with a cup."
+    assert objects == ["mesa", "xícara"]
+    assert caption.usage["prompt"] == 10
+    assert caption.usage["completion"] == 4
 
 
 def _data_url(image: Image.Image) -> str:
