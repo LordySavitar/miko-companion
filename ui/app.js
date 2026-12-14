@@ -94,6 +94,45 @@
     toolConfirmAllow: $("#toolConfirmAllow"),
     toolConfirmDeny: $("#toolConfirmDeny"),
     toolConfirmClose: $("#toolConfirmClose"),
+    toolConfirmPreviews: $("#toolConfirmPreviews"),
+    btnSkillNew: $("#btnSkillNew"),
+    btnSkillRefresh: $("#btnSkillRefresh"),
+    skillsList: $("#skillsList"),
+    skillEditorDialog: $("#skillEditorDialog"),
+    skillEditorTitle: $("#skillEditorTitle"),
+    skillEditorClose: $("#skillEditorClose"),
+    skillName: $("#skillName"),
+    skillDescription: $("#skillDescription"),
+    skillTriggerType: $("#skillTriggerType"),
+    skillPhrasesWrap: $("#skillPhrasesWrap"),
+    skillPhrases: $("#skillPhrases"),
+    skillInputs: $("#skillInputs"),
+    skillSteps: $("#skillSteps"),
+    skillOutput: $("#skillOutput"),
+    skillConfirm: $("#skillConfirm"),
+    skillEditorResult: $("#skillEditorResult"),
+    skillEditorHint: $("#skillEditorHint"),
+    skillValidate: $("#skillValidate"),
+    skillSave: $("#skillSave"),
+    skillRunDialog: $("#skillRunDialog"),
+    skillRunTitle: $("#skillRunTitle"),
+    skillRunClose: $("#skillRunClose"),
+    skillRunDesc: $("#skillRunDesc"),
+    skillRunInputs: $("#skillRunInputs"),
+    skillRunResult: $("#skillRunResult"),
+    skillDryRun: $("#skillDryRun"),
+    skillExecute: $("#skillExecute"),
+    skillVersionsDialog: $("#skillVersionsDialog"),
+    skillVersionsTitle: $("#skillVersionsTitle"),
+    skillVersionsClose: $("#skillVersionsClose"),
+    skillVersionsList: $("#skillVersionsList"),
+    skillProposalDialog: $("#skillProposalDialog"),
+    skillProposalTitle: $("#skillProposalTitle"),
+    skillProposalClose: $("#skillProposalClose"),
+    skillProposalSummary: $("#skillProposalSummary"),
+    skillProposalPreview: $("#skillProposalPreview"),
+    skillProposalDeny: $("#skillProposalDeny"),
+    skillProposalAllow: $("#skillProposalAllow"),
     routineText: $("#routineText"),
     btnRoutineCreate: $("#btnRoutineCreate"),
     routinesList: $("#routinesList"),
@@ -553,6 +592,13 @@
       case "routines":
         refreshConfig().catch(() => {});
         if (message.message) addNotice(message.message);
+        break;
+      case "skills":
+        refreshSkills().catch(() => {});
+        refreshConfig().catch(() => {});
+        break;
+      case "skill_proposal":
+        showSkillProposal(message);
         break;
       case "notice":
         addNotice(message.message, "notice");
@@ -2194,10 +2240,32 @@
         el.toolConfirmSteps.appendChild(box);
       });
     }
+    if (el.toolConfirmPreviews) {
+      el.toolConfirmPreviews.innerHTML = "";
+      const previews = Array.isArray(message.previews) ? message.previews : [];
+      previews.forEach((preview) => {
+        const block = document.createElement("div");
+        block.className = "tool-preview-block";
+        const title = document.createElement("strong");
+        title.textContent = preview.title || preview.tool || "Prévia";
+        const summary = document.createElement("span");
+        summary.textContent = preview.summary || "";
+        block.append(title, summary);
+        if (preview.diff) {
+          const pre = document.createElement("pre");
+          pre.className = "tool-diff";
+          pre.textContent = preview.diff;
+          block.appendChild(pre);
+        }
+        el.toolConfirmPreviews.appendChild(block);
+      });
+    }
     const diff = message.preview && message.preview.diff;
     if (el.toolConfirmDiff) {
-      el.toolConfirmDiff.hidden = !diff;
-      el.toolConfirmDiff.textContent = diff || "";
+      const hasBlocks =
+        el.toolConfirmPreviews && el.toolConfirmPreviews.children.length > 0;
+      el.toolConfirmDiff.hidden = !diff || hasBlocks;
+      el.toolConfirmDiff.textContent = hasBlocks ? "" : diff || "";
     }
     if (el.toolConfirmExpiry) {
       const ttl = Number(message.expires_in) || 0;
@@ -2307,6 +2375,599 @@
       await refreshConfig();
     } catch (err) {
       addNotice("Não consegui atualizar a rotina: " + err.message, "error");
+    }
+  }
+
+  let skillsCache = [];
+  let editingSkill = null;
+  let runSkill = null;
+  let versionsSkill = null;
+  let pendingSkillProposal = null;
+
+  function skillTriggerLabel(skill) {
+    const trigger = (skill && skill.trigger) || {};
+    if (trigger.type === "phrase") {
+      const phrases = trigger.phrases || [];
+      return "por frase: " + (phrases.join(", ") || "—");
+    }
+    if (trigger.type === "manual") return "manual";
+    return trigger.type || "manual";
+  }
+
+  function renderSkills() {
+    if (!el.skillsList) return;
+    el.skillsList.innerHTML = "";
+    if (!skillsCache.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent =
+        "Nenhuma habilidade ainda. Crie uma acima ou peça à Miko no chat: " +
+        "“quando eu disser ‘resumo do dia’, leia NOTA.txt e me resuma”.";
+      el.skillsList.appendChild(hint);
+      return;
+    }
+    skillsCache.forEach((skill) => {
+      const card = document.createElement("div");
+      card.className = "skill-card" + (skill.enabled ? "" : " paused");
+      card.dataset.id = skill.id;
+      const head = document.createElement("div");
+      head.className = "skill-head";
+      const name = document.createElement("strong");
+      name.textContent = skill.name || skill.id;
+      const badge = document.createElement("span");
+      badge.className = "skill-badge";
+      badge.textContent =
+        "v" + (skill.version || 1) + " · " + (skill.enabled ? "ativa" : "pausada");
+      head.append(name, badge);
+      card.appendChild(head);
+      if (skill.description) {
+        const desc = document.createElement("p");
+        desc.className = "skill-desc";
+        desc.textContent = skill.description;
+        card.appendChild(desc);
+      }
+      const meta = document.createElement("div");
+      meta.className = "skill-meta";
+      const parts = [
+        skillTriggerLabel(skill),
+        (skill.steps || []).length + " passo(s)",
+        "perm: " + ((skill.permissions || []).join(", ") || "—"),
+      ];
+      if (skill.last_run) {
+        parts.push(
+          "último: " + formatAuditTime(skill.last_run) + " (" + (skill.last_status || "—") + ")"
+        );
+      }
+      meta.textContent = parts.join(" · ");
+      card.appendChild(meta);
+      const actions = document.createElement("div");
+      actions.className = "skill-actions";
+      [
+        ["run", "Executar", "primary"],
+        ["test", "Testar", ""],
+        ["edit", "Editar", ""],
+        ["versions", "Versões", ""],
+        ["toggle", skill.enabled ? "Pausar" : "Ativar", ""],
+        ["duplicate", "Duplicar", ""],
+        ["delete", "Apagar", "danger"],
+      ].forEach(([action, label, cls]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.action = action;
+        button.textContent = label;
+        if (cls) button.className = cls;
+        actions.appendChild(button);
+      });
+      card.appendChild(actions);
+      el.skillsList.appendChild(card);
+    });
+  }
+
+  async function refreshSkills() {
+    if (!el.skillsList) return;
+    try {
+      const response = await fetch("/api/skills");
+      if (!response.ok) return;
+      const data = await response.json();
+      skillsCache = data.items || [];
+      renderSkills();
+    } catch (_) {
+      /* habilidades são opcionais na tela */
+    }
+  }
+
+  function parseJsonField(value, fallback) {
+    const text = (value || "").trim();
+    if (!text) return fallback;
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      throw new Error("JSON inválido: " + err.message);
+    }
+  }
+
+  function syncSkillTriggerFields() {
+    if (!el.skillPhrasesWrap) return;
+    el.skillPhrasesWrap.hidden = (el.skillTriggerType?.value || "manual") !== "phrase";
+  }
+
+  function openSkillEditor(skill) {
+    editingSkill = skill || null;
+    if (el.skillEditorTitle) {
+      el.skillEditorTitle.textContent = skill ? "Editar habilidade" : "Nova habilidade";
+    }
+    if (el.skillName) el.skillName.value = skill?.name || "";
+    if (el.skillDescription) el.skillDescription.value = skill?.description || "";
+    if (el.skillTriggerType) el.skillTriggerType.value = skill?.trigger?.type || "manual";
+    if (el.skillPhrases) {
+      el.skillPhrases.value = ((skill?.trigger?.phrases) || []).join(", ");
+    }
+    if (el.skillInputs) el.skillInputs.value = JSON.stringify(skill?.inputs || [], null, 2);
+    if (el.skillSteps) {
+      el.skillSteps.value = JSON.stringify(
+        skill?.steps || [{ id: "hora", tool: "time_now", args: {} }],
+        null,
+        2
+      );
+    }
+    if (el.skillOutput) el.skillOutput.value = skill?.output || "";
+    if (el.skillConfirm) el.skillConfirm.value = skill?.confirm || "on_risk";
+    syncSkillTriggerFields();
+    if (el.skillEditorResult) {
+      el.skillEditorResult.hidden = true;
+      el.skillEditorResult.textContent = "";
+    }
+    if (el.skillEditorHint) el.skillEditorHint.textContent = "";
+    if (el.skillEditorDialog && !el.skillEditorDialog.open) {
+      el.skillEditorDialog.showModal();
+    }
+  }
+
+  function skillDefinitionFromForm() {
+    const inputs = parseJsonField(el.skillInputs?.value, []);
+    const steps = parseJsonField(el.skillSteps?.value, []);
+    if (!Array.isArray(inputs) || !Array.isArray(steps)) {
+      throw new Error("Entradas e passos precisam ser listas JSON.");
+    }
+    const type = el.skillTriggerType?.value || "manual";
+    const phrases =
+      type === "phrase"
+        ? (el.skillPhrases?.value || "")
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : [];
+    const definition = {
+      name: (el.skillName?.value || "").trim(),
+      description: (el.skillDescription?.value || "").trim(),
+      trigger: { type, phrases },
+      inputs,
+      steps,
+      output: (el.skillOutput?.value || "").trim(),
+      confirm: el.skillConfirm?.value || "on_risk",
+      enabled: editingSkill ? Boolean(editingSkill.enabled) : true,
+    };
+    if (editingSkill) definition.id = editingSkill.id;
+    return definition;
+  }
+
+  function formatSkillPlan(plan) {
+    if (!plan) return "Sem plano.";
+    const lines = [];
+    if (plan.errors && plan.errors.length) {
+      lines.push("Erros: " + plan.errors.join("; "));
+    }
+    if (plan.warnings && plan.warnings.length) {
+      lines.push("Avisos: " + plan.warnings.join("; "));
+    }
+    lines.push("Permissões: " + ((plan.permissions || []).join(", ") || "nenhuma"));
+    lines.push(
+      "Confirmação: " +
+        (plan.needs_confirmation ? "vai pedir confirmação" : "não precisa")
+    );
+    (plan.steps || []).forEach((step) => {
+      lines.push(
+        "- " +
+          step.id +
+          " (" +
+          step.tool +
+          "): " +
+          (step.summary || "") +
+          (step.requires_confirmation ? " [confirmação]" : "")
+      );
+    });
+    (plan.previews || []).forEach((preview) => {
+      lines.push("");
+      lines.push(
+        (preview.title || preview.tool || "Prévia") + ": " + (preview.summary || "")
+      );
+      if (preview.diff) lines.push(preview.diff);
+    });
+    return lines.join("\n");
+  }
+
+  async function validateSkillForm() {
+    try {
+      const definition = skillDefinitionFromForm();
+      const response = await fetch("/api/skills/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ definition, inputs: {} }),
+      });
+      const data = await response.json().catch(() => ({}));
+      let text = "";
+      if (data.plan) {
+        text = formatSkillPlan(data.plan);
+      } else {
+        const parts = [];
+        if (data.errors && data.errors.length) parts.push("Erros:\n- " + data.errors.join("\n- "));
+        if (data.warnings && data.warnings.length) {
+          parts.push("Avisos:\n- " + data.warnings.join("\n- "));
+        }
+        text = parts.join("\n\n") || "Habilidade válida.";
+      }
+      if (el.skillEditorResult) {
+        el.skillEditorResult.hidden = false;
+        el.skillEditorResult.textContent = text;
+      }
+      if (el.skillEditorHint) {
+        el.skillEditorHint.textContent = data.ok
+          ? "Habilidade válida."
+          : "Corrija os erros antes de salvar.";
+      }
+      return data;
+    } catch (err) {
+      if (el.skillEditorResult) {
+        el.skillEditorResult.hidden = false;
+        el.skillEditorResult.textContent = err.message;
+      }
+      addNotice(err.message, "error");
+      return null;
+    }
+  }
+
+  async function saveSkillForm() {
+    try {
+      const definition = skillDefinitionFromForm();
+      const editing = Boolean(editingSkill);
+      const url = editing
+        ? "/api/skills/" + encodeURIComponent(editingSkill.id)
+        : "/api/skills";
+      const response = await fetch(url, {
+        method: editing ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ definition }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const errors = (data.errors || []).join("\n");
+        if (el.skillEditorResult) {
+          el.skillEditorResult.hidden = false;
+          el.skillEditorResult.textContent =
+            "Erros:\n- " + (errors || data.detail || "HTTP " + response.status);
+        }
+        addNotice("Não consegui salvar a habilidade.", "error");
+        return;
+      }
+      if (el.skillEditorDialog && el.skillEditorDialog.open) {
+        el.skillEditorDialog.close();
+      }
+      addNotice(
+        "Habilidade salva: " +
+          (data.item?.name || definition.name) +
+          (data.warnings && data.warnings.length
+            ? " (" + data.warnings.join("; ") + ")"
+            : "")
+      );
+      await refreshSkills();
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui salvar: " + err.message, "error");
+    }
+  }
+
+  function renderSkillInputs(skill) {
+    if (!el.skillRunInputs) return;
+    el.skillRunInputs.innerHTML = "";
+    const inputs = skill.inputs || [];
+    if (!inputs.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Essa habilidade não precisa de entradas.";
+      el.skillRunInputs.appendChild(hint);
+      return;
+    }
+    inputs.forEach((input) => {
+      const label = document.createElement("label");
+      const text = (input.label || input.name) + (input.required ? " *" : "");
+      if (input.type === "boolean") {
+        const control = document.createElement("input");
+        control.type = "checkbox";
+        control.checked = Boolean(input.default);
+        control.dataset.input = input.name;
+        control.dataset.type = "boolean";
+        label.append(control, document.createTextNode(" " + text));
+      } else if (input.type === "choice") {
+        label.textContent = text;
+        const control = document.createElement("select");
+        control.dataset.input = input.name;
+        control.dataset.type = "choice";
+        (input.options || []).forEach((option) => {
+          const node = document.createElement("option");
+          node.value = option;
+          node.textContent = option;
+          if (input.default === option) node.selected = true;
+          control.appendChild(node);
+        });
+        label.appendChild(control);
+      } else {
+        label.textContent = text;
+        const control = document.createElement("input");
+        control.type = input.type === "integer" || input.type === "number" ? "number" : "text";
+        if (input.type === "integer") control.step = "1";
+        if (input.type === "number") control.step = "any";
+        control.dataset.input = input.name;
+        control.dataset.type = input.type || "string";
+        if (input.default !== undefined && input.default !== null) {
+          control.value = String(input.default);
+        }
+        label.appendChild(control);
+      }
+      el.skillRunInputs.appendChild(label);
+    });
+  }
+
+  function collectSkillInputs() {
+    const values = {};
+    document.querySelectorAll("#skillRunInputs [data-input]").forEach((control) => {
+      const name = control.dataset.input;
+      const type = control.dataset.type || "string";
+      if (type === "boolean") {
+        values[name] = Boolean(control.checked);
+      } else if (control.value === "") {
+        /* não envia campo vazio */
+      } else if (type === "integer" || type === "number") {
+        const number = Number(control.value);
+        values[name] = Number.isNaN(number) ? control.value : number;
+      } else {
+        values[name] = control.value;
+      }
+    });
+    return values;
+  }
+
+  function openSkillRun(skill, autoTest) {
+    runSkill = skill;
+    if (el.skillRunTitle) {
+      el.skillRunTitle.textContent = (autoTest ? "Testar: " : "Executar: ") + skill.name;
+    }
+    if (el.skillRunDesc) {
+      el.skillRunDesc.textContent =
+        skill.description ||
+        "Preencha as entradas. Testar valida sem executar; Executar envia para a Miko.";
+    }
+    renderSkillInputs(skill);
+    if (el.skillRunResult) {
+      el.skillRunResult.hidden = true;
+      el.skillRunResult.textContent = "";
+    }
+    if (el.skillRunDialog && !el.skillRunDialog.open) {
+      el.skillRunDialog.showModal();
+    }
+    if (autoTest) dryRunSkill();
+  }
+
+  async function dryRunSkill() {
+    if (!runSkill) return;
+    try {
+      const inputs = collectSkillInputs();
+      const response = await fetch(
+        "/api/skills/" + encodeURIComponent(runSkill.id) + "/dry-run",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ inputs }),
+        }
+      );
+      const data = await response.json().catch(() => ({}));
+      if (el.skillRunResult) {
+        el.skillRunResult.hidden = false;
+        el.skillRunResult.textContent =
+          response.ok && data.plan
+            ? formatSkillPlan(data.plan)
+            : data.detail || "Não consegui testar (HTTP " + response.status + ").";
+      }
+    } catch (err) {
+      addNotice("Não consegui testar: " + err.message, "error");
+    }
+  }
+
+  function executeSkill() {
+    if (!runSkill) return;
+    const inputs = collectSkillInputs();
+    const skill = runSkill;
+    if (el.skillRunDialog && el.skillRunDialog.open) el.skillRunDialog.close();
+    const summary = Object.keys(inputs).length
+      ? " " + JSON.stringify(inputs).slice(0, 160)
+      : "";
+    addMessage("user", "▶ Habilidade: " + skill.name + summary);
+    if (!send({ type: "skill_run", id: skill.id, inputs })) {
+      addNotice("Sem conexão com o servidor.", "error");
+    }
+  }
+
+  async function openSkillVersions(skill) {
+    versionsSkill = skill;
+    if (el.skillVersionsTitle) el.skillVersionsTitle.textContent = "Versões: " + skill.name;
+    if (el.skillVersionsList) {
+      el.skillVersionsList.innerHTML = "";
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Carregando versões…";
+      el.skillVersionsList.appendChild(hint);
+    }
+    if (el.skillVersionsDialog && !el.skillVersionsDialog.open) {
+      el.skillVersionsDialog.showModal();
+    }
+    try {
+      const response = await fetch(
+        "/api/skills/" + encodeURIComponent(skill.id) + "/versions"
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!el.skillVersionsList) return;
+      el.skillVersionsList.innerHTML = "";
+      (data.items || []).forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "audit-row";
+        const main = document.createElement("div");
+        main.className = "routine-main";
+        const title = document.createElement("strong");
+        title.textContent = "v" + item.version;
+        const desc = document.createElement("span");
+        desc.textContent =
+          formatAuditTime(item.updated_at) +
+          " · " +
+          (item.name || "") +
+          " · " +
+          (item.steps || 0) +
+          " passo(s)";
+        main.append(title, desc);
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.dataset.action = "restore-version";
+        restore.dataset.version = item.version;
+        restore.textContent = "Restaurar";
+        row.append(main, restore);
+        el.skillVersionsList.appendChild(row);
+      });
+      if (!(data.items || []).length) {
+        const empty = document.createElement("p");
+        empty.className = "hint";
+        empty.textContent = "Sem versões registradas.";
+        el.skillVersionsList.appendChild(empty);
+      }
+    } catch (err) {
+      addNotice("Não consegui carregar versões: " + err.message, "error");
+    }
+  }
+
+  async function handleSkillVersionAction(event) {
+    const button = event.target.closest('button[data-action="restore-version"]');
+    if (!button || !versionsSkill) return;
+    const version = button.dataset.version;
+    if (!confirm("Restaurar a versão " + version + "? Isso cria uma nova versão.")) return;
+    try {
+      const response = await fetch(
+        "/api/skills/" +
+          encodeURIComponent(versionsSkill.id) +
+          "/versions/" +
+          encodeURIComponent(version) +
+          "/restore",
+        { method: "POST" }
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      addNotice("Versão " + version + " restaurada.");
+      if (el.skillVersionsDialog && el.skillVersionsDialog.open) {
+        el.skillVersionsDialog.close();
+      }
+      await refreshSkills();
+    } catch (err) {
+      addNotice("Não consegui restaurar: " + err.message, "error");
+    }
+  }
+
+  async function handleSkillAction(event) {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const card = button.closest(".skill-card");
+    if (!card) return;
+    const skill = skillsCache.find((item) => item.id === card.dataset.id);
+    if (!skill) return;
+    const action = button.dataset.action;
+    if (action === "run" || action === "test") {
+      openSkillRun(skill, action === "test");
+      return;
+    }
+    if (action === "edit") {
+      openSkillEditor(skill);
+      return;
+    }
+    if (action === "versions") {
+      openSkillVersions(skill);
+      return;
+    }
+    try {
+      if (action === "toggle") {
+        const response = await fetch(
+          "/api/skills/" + encodeURIComponent(skill.id) + "/toggle",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: !skill.enabled }),
+          }
+        );
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        addNotice(skill.enabled ? "Habilidade pausada." : "Habilidade ativada.");
+      } else if (action === "duplicate") {
+        const response = await fetch(
+          "/api/skills/" + encodeURIComponent(skill.id) + "/duplicate",
+          { method: "POST" }
+        );
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        addNotice("Habilidade duplicada (pausada).");
+      } else if (action === "delete") {
+        if (!confirm("Apagar a habilidade “" + skill.name + "”?")) return;
+        const response = await fetch(
+          "/api/skills/" + encodeURIComponent(skill.id),
+          { method: "DELETE" }
+        );
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        addNotice("Habilidade apagada.");
+      }
+      await refreshSkills();
+      await refreshConfig();
+    } catch (err) {
+      addNotice("Não consegui atualizar a habilidade: " + err.message, "error");
+    }
+  }
+
+  function showSkillProposal(message) {
+    if (!el.skillProposalDialog) return;
+    pendingSkillProposal = message;
+    const skill = message.skill || {};
+    if (el.skillProposalSummary) {
+      const trigger =
+        skill.trigger && skill.trigger.type === "phrase"
+          ? "por frase: " + (skill.trigger.phrases || []).join(", ")
+          : "manual";
+      const steps = (skill.steps || []).map((step) => step.id + " (" + step.tool + ")");
+      el.skillProposalSummary.textContent =
+        (skill.name || "Habilidade") +
+        " · " +
+        trigger +
+        " · passos: " +
+        steps.join(", ");
+    }
+    if (el.skillProposalPreview) {
+      el.skillProposalPreview.textContent = JSON.stringify(
+        { skill: message.skill, dry_run: message.dry_run },
+        null,
+        2
+      );
+    }
+    if (!el.skillProposalDialog.open) el.skillProposalDialog.showModal();
+    if (el.skillProposalDeny) el.skillProposalDeny.focus();
+  }
+
+  function answerSkillProposal(allow) {
+    const current = pendingSkillProposal;
+    pendingSkillProposal = null;
+    if (el.skillProposalDialog && el.skillProposalDialog.open) {
+      el.skillProposalDialog.close();
+    }
+    if (current && current.id) {
+      send({ type: "skill_proposal", id: current.id, allow: Boolean(allow) });
     }
   }
 
@@ -2833,6 +3494,7 @@
       fillSettings();
       refreshConfig().catch(() => {});
       refreshToolAudit().catch(() => {});
+      refreshSkills().catch(() => {});
       refreshLocalStatus();
       refreshVisionStatus();
       loadAvatars();
@@ -2844,6 +3506,55 @@
     if (el.permHome) el.permHome.addEventListener("change", onPermissionToggle);
     if (el.toolAuditList) {
       el.toolAuditList.addEventListener("click", handleAuditAction);
+    }
+    if (el.btnSkillNew) {
+      el.btnSkillNew.addEventListener("click", () => openSkillEditor(null));
+    }
+    if (el.btnSkillRefresh) {
+      el.btnSkillRefresh.addEventListener("click", () => refreshSkills());
+    }
+    if (el.skillsList) {
+      el.skillsList.addEventListener("click", handleSkillAction);
+    }
+    if (el.skillEditorClose) {
+      el.skillEditorClose.addEventListener("click", () => {
+        if (el.skillEditorDialog?.open) el.skillEditorDialog.close();
+      });
+    }
+    if (el.skillTriggerType) {
+      el.skillTriggerType.addEventListener("change", syncSkillTriggerFields);
+    }
+    if (el.skillValidate) el.skillValidate.addEventListener("click", validateSkillForm);
+    if (el.skillSave) el.skillSave.addEventListener("click", saveSkillForm);
+    if (el.skillRunClose) {
+      el.skillRunClose.addEventListener("click", () => {
+        if (el.skillRunDialog?.open) el.skillRunDialog.close();
+      });
+    }
+    if (el.skillDryRun) el.skillDryRun.addEventListener("click", dryRunSkill);
+    if (el.skillExecute) el.skillExecute.addEventListener("click", executeSkill);
+    if (el.skillVersionsClose) {
+      el.skillVersionsClose.addEventListener("click", () => {
+        if (el.skillVersionsDialog?.open) el.skillVersionsDialog.close();
+      });
+    }
+    if (el.skillVersionsList) {
+      el.skillVersionsList.addEventListener("click", handleSkillVersionAction);
+    }
+    if (el.skillProposalAllow) {
+      el.skillProposalAllow.addEventListener("click", () => answerSkillProposal(true));
+    }
+    if (el.skillProposalDeny) {
+      el.skillProposalDeny.addEventListener("click", () => answerSkillProposal(false));
+    }
+    if (el.skillProposalClose) {
+      el.skillProposalClose.addEventListener("click", () => answerSkillProposal(false));
+    }
+    if (el.skillProposalDialog) {
+      el.skillProposalDialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        answerSkillProposal(false);
+      });
     }
     if (el.toolConfirmAllow) {
       el.toolConfirmAllow.addEventListener("click", () => answerToolConfirm(true));

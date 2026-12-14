@@ -349,6 +349,13 @@
         quando você pede uma tarefa. As rotinas são lembretes e hábitos criados por você —
         funcionam mesmo sem internet.
       </p>
+      <h4>Habilidades (receitas)</h4>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="btnSkillNew">Nova habilidade</button>
+        <button type="button" id="btnSkillRefresh">Atualizar</button>
+      </div>
+      <div id="skillsList" class="skills-list"></div>
+      <h4>Rotinas</h4>
       <label>Nova rotina
         <input id="routineText" type="text" maxlength="300"
           placeholder="me lembre amanhã às 8h de tomar água">
@@ -412,12 +419,109 @@
     <p id="toolConfirmSummary" class="hint"></p>
     <div id="toolConfirmPermissions" class="tool-confirm-perms"></div>
     <div id="toolConfirmSteps" class="tool-confirm-steps"></div>
+    <div id="toolConfirmPreviews" class="tool-confirm-previews"></div>
     <pre id="toolConfirmDiff" class="tool-diff" hidden></pre>
     <div class="settings-actions">
       <button type="button" id="toolConfirmDeny">Cancelar</button>
       <button type="button" class="primary" id="toolConfirmAllow">Permitir</button>
     </div>
     <p class="hint" id="toolConfirmExpiry"></p>
+  </div>
+</dialog>
+
+<dialog id="skillEditorDialog" class="settings skill-editor">
+  <div class="settings-head">
+    <h2 id="skillEditorTitle">Nova habilidade</h2>
+    <button type="button" class="icon" id="skillEditorClose" aria-label="Fechar">✕</button>
+  </div>
+  <div class="settings-body">
+    <label>Nome
+      <input id="skillName" type="text" maxlength="80" placeholder="Resumo do dia">
+    </label>
+    <label>Descrição
+      <input id="skillDescription" type="text" maxlength="200" placeholder="O que essa habilidade faz">
+    </label>
+    <label>Gatilho
+      <select id="skillTriggerType">
+        <option value="manual">Manual (botão / executar)</option>
+        <option value="phrase">Por frase</option>
+      </select>
+    </label>
+    <label id="skillPhrasesWrap">Frases de gatilho (separadas por vírgula)
+      <input id="skillPhrases" type="text" maxlength="300" placeholder="resumo do dia, resumo">
+    </label>
+    <label>Entradas (JSON)
+      <textarea id="skillInputs" rows="3" spellcheck="false"
+        placeholder='[{"name":"arquivo","type":"string","required":true}]'></textarea>
+    </label>
+    <label>Passos (JSON)
+      <textarea id="skillSteps" rows="7" spellcheck="false"
+        placeholder='[{"id":"ler","tool":"files_read","args":{"path":"NOTA.txt"}}]'></textarea>
+    </label>
+    <label>Saída (opcional)
+      <input id="skillOutput" type="text" maxlength="300" placeholder="{{steps.ler.summary}}">
+    </label>
+    <label>Confirmação
+      <select id="skillConfirm">
+        <option value="on_risk">Só quando houver risco</option>
+        <option value="always">Sempre</option>
+      </select>
+    </label>
+    <p class="hint">
+      Ferramentas: <code>files_list</code>, <code>files_read</code>, <code>files_search</code>,
+      <code>files_write</code>, <code>files_delete</code>, <code>memory_recall</code>,
+      <code>memory_remember</code>, <code>time_now</code>, <code>home_status</code>,
+      <code>home_control</code>. Use <code>{{inputs.nome}}</code>,
+      <code>{{steps.id.summary}}</code> e <code>{{steps.id.data.text}}</code>.
+      Permissões são calculadas pelas ferramentas usadas.
+    </p>
+    <pre id="skillEditorResult" class="tool-diff" hidden></pre>
+    <div class="settings-actions">
+      <button type="button" id="skillValidate">Validar / Testar</button>
+      <button type="button" class="primary" id="skillSave">Salvar</button>
+    </div>
+    <p class="hint" id="skillEditorHint"></p>
+  </div>
+</dialog>
+
+<dialog id="skillRunDialog" class="settings skill-run">
+  <div class="settings-head">
+    <h2 id="skillRunTitle">Executar habilidade</h2>
+    <button type="button" class="icon" id="skillRunClose" aria-label="Fechar">✕</button>
+  </div>
+  <div class="settings-body">
+    <p class="hint" id="skillRunDesc"></p>
+    <div id="skillRunInputs" class="skill-inputs"></div>
+    <pre id="skillRunResult" class="tool-diff" hidden></pre>
+    <div class="settings-actions">
+      <button type="button" id="skillDryRun">Testar</button>
+      <button type="button" class="primary" id="skillExecute">Executar</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="skillVersionsDialog" class="settings skill-versions">
+  <div class="settings-head">
+    <h2 id="skillVersionsTitle">Versões</h2>
+    <button type="button" class="icon" id="skillVersionsClose" aria-label="Fechar">✕</button>
+  </div>
+  <div class="settings-body">
+    <div id="skillVersionsList" class="audit-list"></div>
+  </div>
+</dialog>
+
+<dialog id="skillProposalDialog" class="settings skill-proposal">
+  <div class="settings-head">
+    <h2 id="skillProposalTitle">Proposta de habilidade</h2>
+    <button type="button" class="icon" id="skillProposalClose" aria-label="Fechar">✕</button>
+  </div>
+  <div class="settings-body">
+    <p class="hint" id="skillProposalSummary"></p>
+    <pre id="skillProposalPreview" class="tool-diff"></pre>
+    <div class="settings-actions">
+      <button type="button" id="skillProposalDeny">Cancelar</button>
+      <button type="button" class="primary" id="skillProposalAllow">Salvar e ativar</button>
+    </div>
   </div>
 </dialog>
 

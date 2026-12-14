@@ -60,6 +60,7 @@ class Tool:
     handler: Callable[[dict[str, Any], ToolContext], Awaitable[ToolResult]]
     requires_confirmation: bool = False
     preview: Callable[[dict[str, Any], ToolContext], ToolPreview] | None = None
+    read_only: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

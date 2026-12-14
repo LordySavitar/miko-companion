@@ -90,6 +90,7 @@ DEFAULTS: dict[str, Any] = {
         "confirmation_ttl": 120,
     },
     "routines": {"enabled": True, "check_interval": 15, "max_items": 100},
+    "skills": {"enabled": True, "max_steps": 10, "max_inputs": 8, "max_versions": 20},
     "home": {
         "enabled": True,
         "allow_private": True,
@@ -274,6 +275,14 @@ class RoutinesConfig:
 
 
 @dataclass
+class SkillsConfig:
+    enabled: bool = True
+    max_steps: int = 10
+    max_inputs: int = 8
+    max_versions: int = 20
+
+
+@dataclass
 class HomeConfig:
     enabled: bool = True
     allow_private: bool = True
@@ -354,6 +363,7 @@ class Settings:
     learning: LearningConfig = field(default_factory=LearningConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     routines: RoutinesConfig = field(default_factory=RoutinesConfig)
+    skills: SkillsConfig = field(default_factory=SkillsConfig)
     home: HomeConfig = field(default_factory=HomeConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
     offline: OfflineConfig = field(default_factory=OfflineConfig)
@@ -407,6 +417,7 @@ class Settings:
             learning=_pick(LearningConfig, merged["learning"]),
             agent=_pick(AgentConfig, merged["agent"]),
             routines=_pick(RoutinesConfig, merged["routines"]),
+            skills=_pick(SkillsConfig, merged["skills"]),
             home=_pick(HomeConfig, merged["home"]),
             network=_pick(NetworkConfig, merged["network"]),
             offline=_pick(OfflineConfig, merged["offline"]),

@@ -81,6 +81,12 @@
     "check_interval": 15,
     "max_items": 100
   },
+  "skills": {
+    "enabled": true,
+    "max_steps": 10,
+    "max_inputs": 8,
+    "max_versions": 20
+  },
   "home": {
     "enabled": true,
     "allow_private": true,

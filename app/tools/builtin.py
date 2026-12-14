@@ -456,6 +456,7 @@ def builtin_tools() -> list[Tool]:
             },
             permissions=("read",),
             handler=files_list,
+            read_only=True,
         ),
         Tool(
             name="files_read",
@@ -472,6 +473,7 @@ def builtin_tools() -> list[Tool]:
             },
             permissions=("read",),
             handler=files_read,
+            read_only=True,
         ),
         Tool(
             name="files_search",
@@ -489,6 +491,7 @@ def builtin_tools() -> list[Tool]:
             },
             permissions=("read",),
             handler=files_search,
+            read_only=True,
         ),
         Tool(
             name="memory_remember",
@@ -519,6 +522,7 @@ def builtin_tools() -> list[Tool]:
             },
             permissions=("memory",),
             handler=memory_recall,
+            read_only=True,
         ),
         Tool(
             name="time_now",
@@ -526,6 +530,7 @@ def builtin_tools() -> list[Tool]:
             parameters={"type": "object", "properties": {}, "required": []},
             permissions=("time",),
             handler=time_now,
+            read_only=True,
         ),
         Tool(
             name="files_write",
@@ -583,6 +588,7 @@ def builtin_tools() -> list[Tool]:
             parameters={"type": "object", "properties": {}, "required": []},
             permissions=("home",),
             handler=home_status,
+            read_only=True,
         ),
         Tool(
             name="home_control",

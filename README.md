@@ -396,6 +396,57 @@ O WebSocket ganhou `tool_confirm`: o servidor envia a solicitação com passos e
 responde `{"type": "tool_confirm", "id": ..., "allow": true|false}`. Digitar "sim"/"não" enquanto
 há confirmação pendente também funciona (útil no celular/voz).
 
+### Habilidades declarativas (receitas)
+
+Além de rotinas simples, a Miko aceita **habilidades** em JSON versionado — sem código
+arbitrário. Uma habilidade tem gatilho (`manual` ou `phrase`), entradas, passos de ferramenta,
+saída e permissões declaradas:
+
+```json
+{
+  "name": "Salvar resumo",
+  "trigger": { "type": "manual", "phrases": [] },
+  "inputs": [],
+  "steps": [
+    { "id": "ler", "tool": "files_read", "args": { "path": "NOTA.txt" } },
+    {
+      "id": "gravar",
+      "tool": "files_write",
+      "args": {
+        "path": "resumo.txt",
+        "mode": "overwrite",
+        "content": "{{steps.ler.data.text}}"
+      }
+    }
+  ],
+  "output": "{{steps.gravar.summary}}",
+  "confirm": "on_risk"
+}
+```
+
+- **Variáveis:** `{{inputs.nome}}`, `{{steps.id.summary}}`, `{{steps.id.ok}}`,
+  `{{steps.id.error}}`, `{{steps.id.data.chave}}`; sem expressões ou eval.
+- **Confirmação:** passos somente leitura podem rodar antes para montar a prévia; qualquer
+  passo com efeito colateral para no modal `tool_confirm` com o diff já resolvido.
+  Aprovar executa o restante (tudo ou nada para efeitos); cancelar não altera nada.
+- **Dry-run:** `POST /api/skills/{id}/dry-run` valida e mostra passos/permissões/riscos sem
+  executar. A UI tem **Testar** e **Executar**.
+- **Versões:** cada edição cria uma versão em `data/skills/<id>/versions/`; restaurar cria uma
+  nova versão. Exclusão vai para `data/skills/.trash/`.
+- **Criação pela Miko:** “quando eu disser ‘resumo do dia’, leia NOTA.txt e me resuma” gera um
+  rascunho; nada é salvo até o clique em **Salvar e ativar** no modal de proposta.
+- **Migração:** rotinas antigas de frase com passos viram habilidades na primeira carga
+  (backup `data/routines.json.pre-skills.bak`); lembretes/diários/intervalo continuam rotinas.
+- **Auditoria:** cada passo usa `source="skill:<id>@v<versão>"`; `meta.json` guarda último
+  status e as 20 últimas execuções.
+- **Limites:** `skills.max_steps` (10), `skills.max_inputs` (8), `skills.max_versions` (20),
+  timeout de 30 s por passo.
+
+Rotas: `GET/POST /api/skills`, `POST /api/skills/validate`, `PUT/DELETE /api/skills/{id}`,
+`POST /api/skills/{id}/toggle`, `/duplicate`, `/dry-run`, `GET /api/skills/{id}/versions`,
+`POST /api/skills/{id}/versions/{n}/restore`. WebSocket: `skill_run`, `skill_proposal` e o
+`tool_confirm` já existente.
+
 ### Reconhecimento de voz
 
 - No navegador: Web Speech API, sem instalar nada. Funciona melhor no Chrome/Edge.
@@ -886,6 +937,7 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ tools/      registro de ferramentas + permissões + confirmação
    │                    ├─ agent/      planejador + loop de ferramentas
    │                    ├─ routines.py lembretes/hábitos + agendador
+   │                    ├─ skills/     habilidades declarativas: modelo, store, runner e validação
    │                    ├─ audit.py    auditoria de ferramentas (SQLite)
    │                    ├─ backups.py  backups de arquivos sobrescritos
    │                    ├─ local_mode.py  intenções de arquivo/aprendizado sem LLM
@@ -926,6 +978,7 @@ app/
   tools/       registro de ferramentas locais, schemas e permissões
   agent/       planejador (tools/JSON) e loop de execução
   routines.py  lembretes, rotinas diárias/intervalo e gatilhos por frase
+  skills/      habilidades declarativas (JSON versionado, dry-run, confirmação)
   ocr.py       RapidOCR compartilhado (PDFs, arquivos e câmera)
   embeddings.py  busca semântica local (fastembed + SQLite) e recall híbrido
   brain.py     cadeia nuvem → Ollama → determinístico
@@ -977,6 +1030,8 @@ tests/
   use `miko.local` ou reinicie para atualizar o fallback por IP. Em Android, se `.local` não
   resolver, use o fallback pelo IP.
 - Sem Discord/Telegram, sem agentes/MCP externos (roadmap abaixo).
+- Habilidades declarativas não executam código nem acessam a rede; passos com efeito colateral
+  pedem confirmação no chat/UI e não rodam sozinhos pelo agendador nesta fase.
 - O agente de ferramentas é **somente leitura por padrão**. `write` (escrita/lixeira só no
   `workspace`) e `home` (casa) são opt-in na UI; toda ação de risco pede confirmação e fica na
   auditoria. Pastas pessoais e execução de código ficam para a fase futura. O planejador depende
@@ -999,6 +1054,7 @@ tests/
 - [x] Ferramentas locais de arquivo (texto, CSV, XLSX, PDF, DOCX, áudio)
 - [x] Ferramentas com planejador (arquivos, memória e hora) e rotinas/lembretes
 - [x] Confirmação de ações de risco, auditoria, backup/lixeira e ferramentas de escrita/casa
+- [x] Habilidades declarativas (receitas) com dry-run, versões, proposta da Miko e UI
 - [x] Edição de planilhas, waveform de áudio, lixeira e OCR no painel
 - [x] Aprendizado de preferências/estilo + modo local sem LLM
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido

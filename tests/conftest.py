@@ -1,7 +1,12 @@
 import pytest
 
 from app import main
+from app.agent import Agent
+from app.audit import ToolAudit
+from app.backups import BackupStore
+from app.skills import SkillExecutor, SkillService, SkillStore
 from app.style import Style
+from app.tools import ToolRunner
 
 
 async def _no_ollama(force: bool = False) -> dict:
@@ -58,6 +63,33 @@ def _offline_defaults(monkeypatch, tmp_path):
             main.RoutineStore(tmp_path / "routines.json"),
             main.settings,
         ),
+    )
+    audit = ToolAudit(tmp_path / "audit.db")
+    backups = BackupStore(tmp_path / "backups")
+    monkeypatch.setattr(main, "audit", audit)
+    monkeypatch.setattr(main, "backups", backups)
+    tool_runner = ToolRunner(
+        main.tool_registry, main.tool_policy, audit, backups
+    )
+    monkeypatch.setattr(main, "tool_runner", tool_runner)
+    monkeypatch.setattr(
+        main,
+        "agent",
+        Agent(main.llm, main.tool_registry, main.settings, runner=tool_runner),
+    )
+    skill_store = SkillStore(
+        tmp_path / "skills", max_versions=main.settings.skills.max_versions
+    )
+    monkeypatch.setattr(main, "skill_store", skill_store)
+    monkeypatch.setattr(
+        main,
+        "skill_service",
+        SkillService(skill_store, main.settings, main.tool_registry),
+    )
+    monkeypatch.setattr(
+        main,
+        "skill_executor",
+        SkillExecutor(main.tool_registry, tool_runner, main.settings),
     )
     monkeypatch.setattr(main.settings.network, "allowed_hosts", ["testserver"])
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
