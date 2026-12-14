@@ -48,6 +48,54 @@ def _to_number(text: str) -> float | None:
         return None
 
 
+def coerce_input(item: Any, raw: Any) -> tuple[Any, str | None]:
+    """Converte uma única entrada, devolvendo (valor, erro)."""
+    name = getattr(item, "name", "")
+    kind = getattr(item, "type", "string")
+    options = getattr(item, "options", []) or []
+    if kind == "string":
+        if isinstance(raw, (dict, list)):
+            return None, f"A entrada “{name}” precisa ser texto."
+        return str(raw), None
+    if kind == "integer":
+        if isinstance(raw, bool):
+            return None, f"A entrada “{name}” precisa ser inteiro."
+        if isinstance(raw, int):
+            return raw, None
+        number = _to_number(str(raw))
+        if number is None or not number.is_integer():
+            return None, f"A entrada “{name}” precisa ser inteiro."
+        return int(number), None
+    if kind == "number":
+        if isinstance(raw, bool):
+            return None, f"A entrada “{name}” precisa ser número."
+        if isinstance(raw, (int, float)):
+            return float(raw), None
+        number = _to_number(str(raw))
+        if number is None:
+            return None, f"A entrada “{name}” precisa ser número."
+        return number, None
+    if kind == "boolean":
+        if isinstance(raw, bool):
+            return raw, None
+        if isinstance(raw, (int, float)) and raw in (0, 1):
+            return bool(raw), None
+        text = str(raw).strip().lower()
+        if text in ("true", "sim", "s", "1", "yes", "on"):
+            return True, None
+        if text in ("false", "nao", "não", "n", "0", "no", "off"):
+            return False, None
+        return None, f"A entrada “{name}” precisa ser verdadeiro/falso."
+    if kind == "choice":
+        value = str(raw)
+        if options and value not in options:
+            return None, (
+                f"A entrada “{name}” precisa ser uma de: " + ", ".join(options)
+            )
+        return value, None
+    return None, f"Tipo de entrada desconhecido em “{name}”: {kind}."
+
+
 def coerce_inputs(
     skill: Skill, provided: dict[str, Any] | None
 ) -> tuple[dict[str, Any], list[str]]:
@@ -62,57 +110,11 @@ def coerce_inputs(
             continue
         if missing:
             continue
-        if item.type == "string":
-            if isinstance(raw, (dict, list)):
-                errors.append(f"A entrada “{item.name}” precisa ser texto.")
-                continue
-            values[item.name] = str(raw)
-        elif item.type == "integer":
-            if isinstance(raw, bool):
-                errors.append(f"A entrada “{item.name}” precisa ser inteiro.")
-                continue
-            if isinstance(raw, int):
-                values[item.name] = raw
-            else:
-                number = _to_number(str(raw))
-                if number is None or not number.is_integer():
-                    errors.append(f"A entrada “{item.name}” precisa ser inteiro.")
-                    continue
-                values[item.name] = int(number)
-        elif item.type == "number":
-            if isinstance(raw, bool):
-                errors.append(f"A entrada “{item.name}” precisa ser número.")
-                continue
-            if isinstance(raw, (int, float)):
-                values[item.name] = float(raw)
-            else:
-                number = _to_number(str(raw))
-                if number is None:
-                    errors.append(f"A entrada “{item.name}” precisa ser número.")
-                    continue
-                values[item.name] = number
-        elif item.type == "boolean":
-            if isinstance(raw, bool):
-                values[item.name] = raw
-            elif isinstance(raw, (int, float)) and raw in (0, 1):
-                values[item.name] = bool(raw)
-            elif str(raw).strip().lower() in ("true", "sim", "s", "1", "yes", "on"):
-                values[item.name] = True
-            elif str(raw).strip().lower() in ("false", "nao", "não", "n", "0", "no", "off"):
-                values[item.name] = False
-            else:
-                errors.append(f"A entrada “{item.name}” precisa ser verdadeiro/falso.")
-        elif item.type == "choice":
-            value = str(raw)
-            if item.options and value not in item.options:
-                errors.append(
-                    f"A entrada “{item.name}” precisa ser uma de: "
-                    + ", ".join(item.options)
-                )
-                continue
-            values[item.name] = value
-        else:
-            errors.append(f"Tipo de entrada desconhecido em “{item.name}”: {item.type}.")
+        value, error = coerce_input(item, raw)
+        if error:
+            errors.append(error)
+            continue
+        values[item.name] = value
     return values, errors
 
 

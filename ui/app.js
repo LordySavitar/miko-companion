@@ -2306,7 +2306,18 @@
       title.textContent = item.name || "Rotina";
       const when = document.createElement("span");
       const parts = [routineWhen(item)];
-      if (item.steps && item.steps.length) parts.push(item.steps.length + " ferramenta(s)");
+      const routineSteps = item.steps || [];
+      const skillSteps = routineSteps.filter((step) => step && step.skill);
+      if (skillSteps.length) {
+        parts.push(
+          "habilidade: " + skillSteps.map((step) => step.skill).join(", ")
+        );
+      } else if (routineSteps.length) {
+        parts.push(routineSteps.length + " passo(s)");
+      }
+      if (item.last_run) {
+        parts.push("último: " + formatAuditTime(item.last_run));
+      }
       when.textContent = parts.filter(Boolean).join(" · ");
       main.append(title, when);
       const toggle = document.createElement("button");
@@ -2379,6 +2390,7 @@
   }
 
   let skillsCache = [];
+  let routinesCache = [];
   let editingSkill = null;
   let runSkill = null;
   let versionsSkill = null;
@@ -2438,7 +2450,14 @@
           "último: " + formatAuditTime(skill.last_run) + " (" + (skill.last_status || "—") + ")"
         );
       }
+      const scheduled = routinesCache.filter((routine) =>
+        (routine.steps || []).some((step) => step && step.skill === skill.id)
+      );
+      if (scheduled.length) {
+        parts.push("agendada: " + scheduled.map((routine) => routineWhen(routine)).join("; "));
+      }
       meta.textContent = parts.join(" · ");
+      if (skill.last_summary) meta.title = skill.last_summary;
       card.appendChild(meta);
       const actions = document.createElement("div");
       actions.className = "skill-actions";
@@ -3038,7 +3057,9 @@
       el.infoRoutines.textContent = (routineCfg.items || []).length + " rotina(s)";
     }
     renderTools(agentCfg.tools || [], allowed);
-    renderRoutines(routineCfg.items || []);
+    routinesCache = routineCfg.items || [];
+    renderRoutines(routinesCache);
+    renderSkills();
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
     if (config.usage) updateUsage(config.usage);
     if (el.voiceTag) el.voiceTag.textContent = "voz: " + voiceLabel();

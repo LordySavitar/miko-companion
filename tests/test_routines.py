@@ -81,6 +81,29 @@ def test_parse_phrase(tmp_path):
     assert parsed.action == "liste meus arquivos"
 
 
+def test_parse_skill_schedule(tmp_path):
+    service = _service(tmp_path)
+    daily = service.parse(
+        "todos os dias às 8h execute a habilidade resumo do dia"
+    )
+    assert daily is not None
+    assert daily.kind == "daily"
+    assert daily.at == "08:00"
+    assert daily.message == "resumo do dia"
+    assert daily.skill_ref == "resumo do dia"
+
+    interval = service.parse("a cada 30 minutos rode a habilidade resumo do dia")
+    assert interval is not None
+    assert interval.kind == "interval"
+    assert interval.interval_minutes == 30
+    assert interval.skill_ref == "resumo do dia"
+
+    reminder = service.parse("todos os dias às 8h me lembre de beber água")
+    assert reminder is not None
+    assert reminder.skill_ref == ""
+    assert reminder.message == "beber água"
+
+
 def test_create_persist_and_delete(tmp_path):
     service = _service(tmp_path)
     routine, reply = service.create("me lembre amanhã às 8h de tomar água")

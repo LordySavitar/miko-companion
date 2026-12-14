@@ -60,6 +60,26 @@ class SkillService:
         matches.sort(key=lambda item: item[0], reverse=True)
         return matches[0][1]
 
+    def resolve_reference(self, text: str) -> Skill | None:
+        """Encontra uma habilidade habilitada citada por id, nome ou frase."""
+        folded = fold_text(text)
+        if not folded:
+            return None
+        best: Skill | None = None
+        best_len = 0
+        for skill in self.store.list():
+            if not skill.enabled:
+                continue
+            needles = [skill.id, skill.name, *(skill.trigger.get("phrases") or [])]
+            for needle in needles:
+                folded_needle = fold_text(str(needle))
+                if len(folded_needle) < 3 or folded_needle not in folded:
+                    continue
+                if len(folded_needle) > best_len:
+                    best = skill
+                    best_len = len(folded_needle)
+        return best
+
     # ------------------------------------------------------------- normalização
 
     def _normalize(self, data: dict[str, Any], *, skill_id: str | None = None) -> Skill:

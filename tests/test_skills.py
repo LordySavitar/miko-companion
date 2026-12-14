@@ -369,6 +369,271 @@ def test_skills_api(tmp_path):
         assert deleted.status_code == 200
 
 
+def test_routine_runs_skill_and_blocks_risky_skill(tmp_path):
+    *_, registry, runner, executor, _store, service, ctx = _env(tmp_path)
+    workspace = tmp_path / "workspace"
+    routines = main.RoutineService(
+        main.RoutineStore(tmp_path / "routines.json"), main.settings
+    )
+    parsed = routines.parse(
+        "todos os dias às 8h execute a habilidade Que horas"
+    )
+    assert parsed is not None and parsed.skill_ref == "Que horas"
+    skill, _ = service.create(_time_skill(name="Que horas"))
+    parsed.steps = [{"skill": skill.id, "inputs": {}}]
+    parsed.message = skill.name
+    routine = routines.add_parsed(parsed)
+
+    run = asyncio.run(
+        routines.run(
+            routine,
+            registry,
+            ctx,
+            runner=runner,
+            skill_executor=executor,
+            skill_service=service,
+        )
+    )
+    assert run.needs_confirmation is False
+    assert "Habilidade Que horas" in run.reply
+    loaded = service.get(skill.id)
+    assert loaded is not None and loaded.last_status == "completed"
+    assert loaded.last_run is not None
+
+    risky, _ = service.create(_write_skill())
+    parsed2 = routines.parse(
+        "a cada 60 minutos rode a habilidade Salvar resumo"
+    )
+    parsed2.steps = [{"skill": risky.id, "inputs": {}}]
+    parsed2.message = risky.name
+    routine2 = routines.add_parsed(parsed2)
+    run2 = asyncio.run(
+        routines.run(
+            routine2,
+            registry,
+            ctx,
+            runner=runner,
+            skill_executor=executor,
+            skill_service=service,
+        )
+    )
+    assert run2.needs_confirmation is True
+    assert "confirmação" in run2.reply
+    assert not (workspace / "resumo.txt").exists()
+    blocked = service.get(risky.id)
+    assert blocked is not None
+    assert blocked.last_status == "confirmation_required"
+    assert blocked.last_run is not None
+
+
+def test_schedule_skill_through_routine_api(monkeypatch):
+    monkeypatch.setattr(main.settings.routines, "enabled", True)
+    insight = {
+        "name": "Resumo do dia",
+        "trigger": {"type": "manual", "phrases": []},
+        "steps": [{"id": "hora", "tool": "time_now", "args": {}}],
+    }
+    skill, result = main.skill_service.create(insight)
+    assert skill is not None and result.ok
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/routines",
+            json={"text": "todos os dias às 8h execute a habilidade Resumo do dia"},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        item = body["item"]
+        assert item["kind"] == "daily"
+        assert item["at"] == "08:00"
+        assert item["message"] == "Resumo do dia"
+        assert item["steps"] == [{"skill": skill.id, "inputs": {}}]
+        assert "habilidade" in body["reply"].lower()
+
+        bad = client.post(
+            "/api/routines",
+            json={"text": "todos os dias às 8h execute a habilidade Fantasma"},
+        )
+        assert bad.status_code == 400
+        assert "não encontrei" in bad.json()["detail"].lower()
+
+        with_input = {
+            "name": "Ler arquivo",
+            "trigger": {"type": "manual", "phrases": []},
+            "inputs": [
+                {"name": "arquivo", "label": "Arquivo", "type": "string", "required": True}
+            ],
+            "steps": [
+                {"id": "ler", "tool": "files_read", "args": {"path": "{{inputs.arquivo}}"}}
+            ],
+        }
+        main.skill_service.create(with_input)
+        blocked = client.post(
+            "/api/routines",
+            json={"text": "a cada 30 minutos execute a habilidade Ler arquivo"},
+        )
+        assert blocked.status_code == 400
+        assert "entradas obrigatórias" in blocked.json()["detail"].lower()
+
+
+def test_chat_schedules_skill_routine(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.settings.routines, "enabled", True)
+    monkeypatch.setattr(main.settings.skills, "enabled", True)
+    monkeypatch.setattr(main.settings.offline, "force_local", True)
+    monkeypatch.setattr(main.tts, "backend", "none")
+    monkeypatch.setattr(main, "memory", Memory(tmp_path / "memory.db"))
+    skill, result = main.skill_service.create(_time_skill(name="Que horas"))
+    assert skill is not None and result.ok
+    conn = main.Connection(_FakeWS(), "sess-sched")
+
+    async def scenario():
+        await conn.handle("todos os dias às 8h execute a habilidade Que horas")
+        await conn.task
+
+    asyncio.run(scenario())
+    stored = main.routines.all()
+    assert len(stored) == 1
+    routine = stored[0]
+    assert routine.kind == "daily"
+    assert routine.at == "08:00"
+    assert routine.steps == [{"skill": skill.id, "inputs": {}}]
+    assert routine.message == "Que horas"
+    tokens = "".join(
+        str(item.get("text") or "")
+        for item in conn.ws.sent
+        if item.get("type") == "token"
+    )
+    assert "Que horas" in tokens
+    assert "habilidade" in tokens.lower()
+
+
+def test_chat_skill_collects_required_inputs(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "NOTA.txt").write_text("texto secreto", encoding="utf-8")
+    monkeypatch.setattr(main.settings.files, "roots", [str(workspace)])
+    monkeypatch.setattr(main.settings.files, "enabled", True)
+    monkeypatch.setattr(
+        main.settings.agent,
+        "allowed_permissions",
+        ["read", "memory", "time", "routines"],
+    )
+    monkeypatch.setattr(main.settings.skills, "enabled", True)
+    monkeypatch.setattr(main.settings.offline, "force_local", True)
+    monkeypatch.setattr(main.tts, "backend", "none")
+    monkeypatch.setattr(main, "memory", Memory(tmp_path / "memory.db"))
+    definition = {
+        "name": "Ler arquivo",
+        "trigger": {"type": "phrase", "phrases": ["ler arquivo"]},
+        "inputs": [
+            {
+                "name": "arquivo",
+                "label": "Arquivo",
+                "type": "string",
+                "required": True,
+            }
+        ],
+        "steps": [
+            {"id": "ler", "tool": "files_read", "args": {"path": "{{inputs.arquivo}}"}}
+        ],
+        "output": "{{steps.ler.summary}}",
+    }
+    skill, result = main.skill_service.create(definition)
+    assert skill is not None and result.ok
+    conn = main.Connection(_FakeWS(), "sess-inputs")
+
+    async def scenario():
+        await conn.handle("ler arquivo")
+        await conn.task
+        assert conn.pending_inputs is not None
+        assert conn.pending_inputs.missing == ["arquivo"]
+        assert any(
+            "informe Arquivo" in str(item.get("text") or "")
+            for item in conn.ws.sent
+            if item.get("type") == "token"
+        )
+        conn.ws.sent.clear()
+        await conn.handle("NOTA.txt")
+        await conn.task
+        assert conn.pending_inputs is None
+        first_tokens = "".join(
+            str(item.get("text") or "")
+            for item in conn.ws.sent
+            if item.get("type") == "token"
+        )
+        assert "texto secreto" in first_tokens
+
+        # coleta cancelada não executa nada
+        conn.ws.sent.clear()
+        await conn.handle("ler arquivo")
+        await conn.task
+        assert conn.pending_inputs is not None
+        await conn.handle("cancelar")
+        await conn.task
+        assert conn.pending_inputs is None
+
+    asyncio.run(scenario())
+    tokens = "".join(
+        str(item.get("text") or "")
+        for item in conn.ws.sent
+        if item.get("type") == "token"
+    )
+    assert "cancelei" in tokens.lower()
+    loaded = main.skill_service.get(skill.id)
+    assert loaded is not None and loaded.last_status == "completed"
+
+
+def test_chat_skill_retries_invalid_input(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.settings.skills, "enabled", True)
+    monkeypatch.setattr(main.settings.offline, "force_local", True)
+    monkeypatch.setattr(main.tts, "backend", "none")
+    monkeypatch.setattr(main, "memory", Memory(tmp_path / "memory.db"))
+    definition = {
+        "name": "Pedir numero",
+        "trigger": {"type": "phrase", "phrases": ["pedir numero"]},
+        "inputs": [
+            {
+                "name": "numero",
+                "label": "Numero",
+                "type": "integer",
+                "required": True,
+            }
+        ],
+        "steps": [{"id": "hora", "tool": "time_now", "args": {}}],
+        "output": "Numero {{inputs.numero}}",
+    }
+    skill, result = main.skill_service.create(definition)
+    assert skill is not None and result.ok
+    conn = main.Connection(_FakeWS(), "sess-retry")
+
+    async def tokens() -> str:
+        return "".join(
+            str(item.get("text") or "")
+            for item in conn.ws.sent
+            if item.get("type") == "token"
+        )
+
+    async def scenario():
+        await conn.handle("pedir numero")
+        await conn.task
+        assert conn.pending_inputs is not None
+        conn.ws.sent.clear()
+        await conn.handle("abc")
+        await conn.task
+        assert conn.pending_inputs is not None
+        bad = await tokens()
+        assert "inteiro" in bad.lower()
+        assert "informe Numero" in bad
+        conn.ws.sent.clear()
+        await conn.handle("7")
+        await conn.task
+        assert conn.pending_inputs is None
+        good = await tokens()
+        assert "Numero 7" in good
+
+    asyncio.run(scenario())
+
+
 class _FakeWS:
     def __init__(self) -> None:
         self.sent: list[dict] = []

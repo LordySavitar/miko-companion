@@ -55,7 +55,7 @@ from .skills import (
     SkillService,
     SkillStore,
 )
-from .skills.validate import required_inputs
+from .skills.validate import coerce_input, required_inputs
 from .style import ENUMS, Style
 from .tools import (
     ToolContext,
@@ -122,7 +122,12 @@ async def _routine_loop() -> None:
                 )
                 try:
                     run = await routines.run(
-                        routine, tool_registry, ctx, runner=tool_runner
+                        routine,
+                        tool_registry,
+                        ctx,
+                        runner=tool_runner,
+                        skill_executor=skill_executor,
+                        skill_service=skill_service,
                     )
                     text = run.reply
                 except Exception as exc:  # noqa: BLE001 - rotina não derruba o servidor
@@ -754,6 +759,62 @@ async def restore_tool_backup(backup_id: str) -> dict[str, object]:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
+def _resolve_routine_skill(parsed: Any) -> str | None:
+    """Converte uma rotina que cita uma habilidade em passo `{"skill": id}`."""
+    ref = getattr(parsed, "skill_ref", "")
+    if not ref:
+        return None
+    if not settings.skills.enabled:
+        return "Habilidades declarativas estão desativadas nas configurações."
+    skill = skill_service.resolve_reference(ref)
+    if skill is None:
+        return (
+            f"Não encontrei uma habilidade ativa com “{ref}”. "
+            "Confira o nome em Configurações → Habilidades."
+        )
+    missing = required_inputs(skill)
+    if missing:
+        labels = []
+        for name in missing:
+            item = next((i for i in skill.inputs if i.name == name), None)
+            labels.append(item.label if item and item.label else name)
+        return (
+            f"A habilidade “{skill.name}” precisa de entradas obrigatórias "
+            f"({', '.join(labels)}). Por enquanto execute pelo painel Habilidades."
+        )
+    parsed.steps = [{"skill": skill.id, "inputs": {}}]
+    parsed.message = skill.name
+    prefix = {
+        "daily": "Diário: ",
+        "interval": "Intervalo: ",
+        "phrase": "Quando: ",
+    }.get(parsed.kind, "")
+    parsed.name = (prefix + skill.name)[:64]
+    return None
+
+
+def _routine_skill_note(parsed: Any) -> str:
+    for step in getattr(parsed, "steps", []) or []:
+        if not isinstance(step, dict) or not step.get("skill"):
+            continue
+        skill = skill_service.get(str(step.get("skill") or ""))
+        if skill is None:
+            continue
+        risky = skill.confirm == "always" or any(
+            bool(
+                (tool := tool_registry.get(item.tool))
+                and tool.requires_confirmation
+            )
+            for item in skill.steps
+        )
+        if risky:
+            return (
+                " Quando chegar a hora, se precisar de confirmação eu aviso "
+                "em vez de executar sozinha."
+            )
+    return ""
+
+
 @app.get("/api/routines")
 async def get_routines() -> dict[str, object]:
     return {
@@ -774,7 +835,15 @@ async def create_routine(payload: RoutineIn) -> dict[str, object]:
                 "30 minutos me lembre de alongar”."
             ),
         )
-    if parsed.kind == "phrase" and parsed.action and settings.agent.enabled:
+    skill_error = _resolve_routine_skill(parsed)
+    if skill_error:
+        raise HTTPException(status_code=400, detail=skill_error)
+    if (
+        parsed.kind == "phrase"
+        and parsed.action
+        and not parsed.skill_ref
+        and settings.agent.enabled
+    ):
         try:
             ctx = ToolContext(settings, memory, learning, "api", home=home, backups=backups)
             plan = await agent.plan_text(parsed.action, ctx)
@@ -787,7 +856,7 @@ async def create_routine(payload: RoutineIn) -> dict[str, object]:
     return {
         "ok": True,
         "item": routine.to_dict(),
-        "reply": routines.describe_reply(routine),
+        "reply": routines.describe_reply(routine) + _routine_skill_note(parsed),
     }
 
 
@@ -1614,6 +1683,21 @@ class PendingRun:
     source: str = "agent"
 
 
+@dataclass
+class PendingInputs:
+    id: str
+    skill_id: str
+    version: int
+    collected: dict[str, Any]
+    missing: list[str]
+    original_text: str
+    user_text: str
+    user_id: int | None
+    history: list[dict[str, str]] = field(default_factory=list)
+    created_at: float = 0.0
+    expires_at: float = 0.0
+
+
 def _public_args(tool: str, args: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in (args or {}).items():
@@ -1640,6 +1724,7 @@ class Connection:
         self.last_agent_steps: list[object] = []
         self.pending_run: PendingRun | None = None
         self.pending_skill: dict[str, Any] | None = None
+        self.pending_inputs: PendingInputs | None = None
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -1934,39 +2019,41 @@ class Connection:
             )
         )
 
-    async def run_skill(
-        self, skill_id: str, inputs: dict[str, Any] | None = None
-    ) -> None:
-        if not settings.skills.enabled:
-            await self.send(
-                {"type": "notice", "message": "Habilidades desativadas nas configurações."}
-            )
-            await self.send({"type": "done"})
-            return
-        skill = skill_service.get(skill_id)
-        if skill is None or not skill.enabled:
-            await self.send(
-                {"type": "notice", "message": "Habilidade não encontrada ou pausada."}
-            )
-            await self.send({"type": "done"})
-            return
-        clean_inputs = dict(inputs or {})
+    @staticmethod
+    def _skill_instruction(skill: Skill, inputs: dict[str, Any]) -> str:
         instruction = (
             f"Execute a habilidade “{skill.name}” e responda com o resultado."
         )
-        if clean_inputs:
+        if inputs:
             summary = ", ".join(
-                f"{key}={str(value)[:80]}" for key, value in clean_inputs.items()
+                f"{key}={str(value)[:80]}" for key, value in inputs.items()
             )
             instruction += " com " + summary[:240]
-        user_id = memory.add_turn(self.session, "user", instruction)
+        return instruction
+
+    async def _execute_skill_request(
+        self,
+        skill: Skill,
+        inputs: dict[str, Any] | None,
+        *,
+        instruction: str,
+        user_text: str,
+        user_id: int | None,
+        history: list[dict[str, str]] | None = None,
+    ) -> None:
+        clean_inputs = dict(inputs or {})
         ctx = ToolContext(
             settings, memory, learning, self.session, home=home, backups=backups
         )
         execution = await skill_executor.run(skill, clean_inputs, ctx)
         if execution.status == "pending":
             pending = self._pending_from_skill(
-                skill, execution, instruction, instruction, user_id, []
+                skill,
+                execution,
+                instruction,
+                user_text,
+                user_id,
+                list(history or []),
             )
             self.pending_run = pending
             await self.send(self._tool_confirm_payload(pending))
@@ -2020,6 +2107,179 @@ class Connection:
                 add_user_turn=False,
                 tool_context_override=execution.context,
             )
+        )
+
+    async def run_skill(
+        self, skill_id: str, inputs: dict[str, Any] | None = None
+    ) -> None:
+        if not settings.skills.enabled:
+            await self.send(
+                {"type": "notice", "message": "Habilidades desativadas nas configurações."}
+            )
+            await self.send({"type": "done"})
+            return
+        skill = skill_service.get(skill_id)
+        if skill is None or not skill.enabled:
+            await self.send(
+                {"type": "notice", "message": "Habilidade não encontrada ou pausada."}
+            )
+            await self.send({"type": "done"})
+            return
+        clean_inputs = dict(inputs or {})
+        instruction = self._skill_instruction(skill, clean_inputs)
+        user_id = memory.add_turn(self.session, "user", instruction)
+        await self._execute_skill_request(
+            skill,
+            clean_inputs,
+            instruction=instruction,
+            user_text=instruction,
+            user_id=user_id,
+            history=[],
+        )
+
+    # ------------------------------------------------- coleta de entradas no chat
+
+    @staticmethod
+    def _input_label(item: Any) -> str:
+        return str(getattr(item, "label", "") or getattr(item, "name", ""))
+
+    def _input_prompt(self, skill: Skill, item: Any, *, first: bool) -> str:
+        label = self._input_label(item)
+        hints: list[str] = []
+        kind = getattr(item, "type", "string")
+        if kind == "choice" and getattr(item, "options", None):
+            hints.append("opções: " + ", ".join(item.options))
+        elif kind == "boolean":
+            hints.append("sim ou não")
+        elif kind == "integer":
+            hints.append("número inteiro")
+        elif kind == "number":
+            hints.append("número")
+        description = getattr(item, "description", "")
+        if description:
+            hints.append(description)
+        suffix = f" ({'; '.join(hints)})" if hints else ""
+        if first:
+            return (
+                f"Para executar “{skill.name}”, informe {label}.{suffix} "
+                "Se quiser sair, diga “cancelar”."
+            )
+        return f"Agora informe {label}.{suffix}"
+
+    def _start_pending_inputs(
+        self,
+        skill: Skill,
+        missing: list[str],
+        original_text: str,
+        user_id: int | None,
+        history: list[dict[str, str]],
+    ) -> PendingInputs:
+        now = time.time()
+        ttl = max(30, int(settings.agent.confirmation_ttl or 120))
+        pending = PendingInputs(
+            id=uuid.uuid4().hex[:12],
+            skill_id=skill.id,
+            version=skill.version,
+            collected={},
+            missing=list(missing),
+            original_text=original_text,
+            user_text=original_text,
+            user_id=user_id,
+            history=list(history or []),
+            created_at=now,
+            expires_at=now + ttl,
+        )
+        self.pending_inputs = pending
+        return pending
+
+    async def _local_reply(self, reply: str) -> None:
+        await self._deliver(reply)
+        memory.add_turn(self.session, "assistant", reply)
+        await self.send({"type": "engine", "name": "local"})
+        await self.send({"type": "usage", "data": usage_log.snapshot()})
+
+    async def _ask_pending_inputs(self, pending: PendingInputs) -> None:
+        skill = skill_service.get(pending.skill_id)
+        if skill is None or not skill.enabled:
+            self.pending_inputs = None
+            await self._local_reply("Essa habilidade não está mais disponível.")
+            return
+        name = pending.missing[0] if pending.missing else ""
+        item = next((entry for entry in skill.inputs if entry.name == name), None)
+        if item is None:
+            self.pending_inputs = None
+            await self._local_reply(
+                "Não consegui continuar a coleta dessa habilidade."
+            )
+            return
+        first = not pending.collected
+        await self._local_reply(
+            self._input_prompt(skill, item, first=first)
+        )
+
+    async def _answer_pending_inputs(self, text: str) -> None:
+        pending = self.pending_inputs
+        if pending is None:
+            return
+        user_text = text.strip()
+        if not user_text:
+            return
+        memory.add_turn(self.session, "user", user_text)
+        clean = " ".join(user_text.lower().split()).strip(" .,!?;:")
+        if time.time() > pending.expires_at:
+            self.pending_inputs = None
+            await self._local_reply(
+                "A coleta de dados expirou. Peça de novo quando quiser."
+            )
+            return
+        if clean in (
+            "cancelar",
+            "cancela",
+            "cancele",
+            "deixa",
+            "deixa pra la",
+            "deixa pra lá",
+            "sair",
+            "pare",
+            "para",
+        ):
+            self.pending_inputs = None
+            await self._local_reply("Tudo bem, cancelei a habilidade.")
+            return
+        skill = skill_service.get(pending.skill_id)
+        if skill is None or not skill.enabled:
+            self.pending_inputs = None
+            await self._local_reply("Essa habilidade não está mais disponível.")
+            return
+        name = pending.missing[0] if pending.missing else ""
+        item = next((entry for entry in skill.inputs if entry.name == name), None)
+        if item is None:
+            self.pending_inputs = None
+            await self._local_reply(
+                "Não consegui continuar a coleta dessa habilidade."
+            )
+            return
+        value, error = coerce_input(item, user_text)
+        if error:
+            prompt = self._input_prompt(
+                skill, item, first=not pending.collected
+            )
+            await self._local_reply(f"{error} {prompt}")
+            return
+        pending.collected[name] = value
+        pending.missing.pop(0)
+        if pending.missing:
+            await self._ask_pending_inputs(pending)
+            return
+        self.pending_inputs = None
+        instruction = self._skill_instruction(skill, pending.collected)
+        await self._execute_skill_request(
+            skill,
+            pending.collected,
+            instruction=instruction,
+            user_text=pending.user_text,
+            user_id=pending.user_id,
+            history=pending.history,
         )
 
     async def answer_skill_proposal(self, payload: dict[str, Any]) -> None:
@@ -2108,6 +2368,13 @@ class Connection:
         text = text.strip()
         if not text and not image:
             return
+        if self.pending_inputs is not None and text and not image:
+            self.pending_run = None
+            self.pending_skill = None
+            self.cancel()
+            self.task = asyncio.create_task(self._answer_pending_inputs(text))
+            return
+        self.pending_inputs = None
         self.pending_run = None
         self.pending_skill = None
         self.cancel()
@@ -2243,15 +2510,14 @@ class Connection:
                     skill_matched = True
                     missing_inputs = required_inputs(matched_skill)
                     if missing_inputs:
-                        reply = (
-                            f"A habilidade “{matched_skill.name}” precisa de "
-                            + ", ".join(missing_inputs)
-                            + ". Execute pelo painel Configurações → Habilidades."
+                        pending_inputs = self._start_pending_inputs(
+                            matched_skill,
+                            missing_inputs,
+                            user_text,
+                            user_id,
+                            history_msgs,
                         )
-                        await self._deliver(reply)
-                        memory.add_turn(self.session, "assistant", reply)
-                        await self.send({"type": "engine", "name": "local"})
-                        await self.send({"type": "usage", "data": usage_log.snapshot()})
+                        await self._ask_pending_inputs(pending_inputs)
                         return
                     execution = await skill_executor.run(matched_skill, {}, tool_ctx)
                     if execution.status == "pending":
@@ -2301,9 +2567,19 @@ class Connection:
             ):
                 parsed = routines.parse(text)
                 if parsed is not None:
+                    skill_error = _resolve_routine_skill(parsed)
+                    if skill_error:
+                        await self._deliver(skill_error)
+                        memory.add_turn(self.session, "assistant", skill_error)
+                        await self.send({"type": "engine", "name": "local"})
+                        await self.send(
+                            {"type": "usage", "data": usage_log.snapshot()}
+                        )
+                        return
                     if (
                         parsed.kind == "phrase"
                         and parsed.action
+                        and not parsed.skill_ref
                         and settings.skills.enabled
                         and settings.agent.enabled
                     ):
@@ -2404,7 +2680,9 @@ class Connection:
                         except Exception:
                             log.debug("não consegui planejar a rotina", exc_info=True)
                     routine = routines.add_parsed(parsed)
-                    reply = routines.describe_reply(routine)
+                    reply = routines.describe_reply(routine) + _routine_skill_note(
+                        parsed
+                    )
                     await self.send({"type": "routines", "changed": True})
                     await self._deliver(reply)
                     memory.add_turn(self.session, "assistant", reply)
@@ -2415,7 +2693,12 @@ class Connection:
                 if matched:
                     routine = matched[0]
                     run = await routines.run(
-                        routine, tool_registry, tool_ctx, runner=tool_runner
+                        routine,
+                        tool_registry,
+                        tool_ctx,
+                        runner=tool_runner,
+                        skill_executor=skill_executor,
+                        skill_service=skill_service,
                     )
                     if run.needs_confirmation:
                         await self._deliver(run.reply)

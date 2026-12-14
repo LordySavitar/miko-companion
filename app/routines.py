@@ -64,7 +64,8 @@ TIME = re.compile(
 TIME_H = re.compile(r"\b(\d{1,2})h(?:\s*(\d{2}))?\b", re.IGNORECASE)
 INTERVAL = re.compile(
     r"\ba\s+cada\s+(\d+)\s+(minutos?|min|horas?|h)\s*,?\s*"
-    r"(?:me\s+)?(?:lembre|avise|diga|mande)\s*(?:de\s+|que\s+|para\s+)?(.+)$",
+    r"(?:me\s+)?(?:lembre|avise|diga|mande|execute|executa|rode|roda|use|usa|"
+    r"fa[çc]a|realize|realiza)\s*(?:de\s+|que\s+|para\s+)?(.+)$",
     re.IGNORECASE,
 )
 PHRASE = re.compile(
@@ -150,6 +151,7 @@ class ParsedRoutine:
     weekdays: list[int] = field(default_factory=list)
     action: str = ""
     steps: list[dict[str, Any]] = field(default_factory=list)
+    skill_ref: str = ""
 
 
 @dataclass
@@ -176,6 +178,50 @@ def _clean_message(text: str) -> str:
         flags=re.IGNORECASE,
     )
     return value.strip(" .,;:!?-")
+
+
+SKILL_VERBS = (
+    "execute|executa|rode|roda|inicie|inicia|chame|chama|use|usa|realize|"
+    "realiza|fa[çc]a"
+)
+SKILL_STRONG_VERBS = (
+    "execute|executa|rode|roda|inicie|inicia|chame|chama"
+)
+SKILL_VERB = re.compile(
+    rf"^(?:{SKILL_VERBS})\s+(?:(?:a|o)\s+)?(?:habilidade|skill)\s+(.+)$",
+    re.IGNORECASE,
+)
+SKILL_VERB_PLAIN = re.compile(
+    rf"^(?:{SKILL_STRONG_VERBS})\s+(?:(?:a|o)\s+)?(.+)$", re.IGNORECASE
+)
+SKILL_WORD = re.compile(
+    r"^(?:(?:a|o)\s+)?(?:habilidade|skill)\s+(.+)$", re.IGNORECASE
+)
+SKILL_PREFIX_VERB = re.compile(
+    rf"\b(?:{SKILL_STRONG_VERBS})\b", re.IGNORECASE
+)
+
+
+def _skill_action(text: str) -> tuple[bool, str]:
+    """Separa comandos do tipo “execute a habilidade X” do texto comum."""
+    value = " ".join((text or "").split()).strip(" .,;:!?-")
+    if not value:
+        return False, ""
+    match = (
+        SKILL_VERB.match(value)
+        or SKILL_VERB_PLAIN.match(value)
+        or SKILL_WORD.match(value)
+    )
+    if not match:
+        return False, ""
+    ref = (
+        match.group(1)
+        .strip()
+        .strip(" .,;:!?-")
+        .strip("\"'“”‘’")
+        .strip()
+    )
+    return bool(ref), ref
 
 
 def _name_for(kind: str, message: str, trigger: str = "") -> str:
@@ -365,18 +411,31 @@ class RoutineService:
             unit = _fold(interval.group(2))
             minutes = amount * (60 if unit.startswith("h") else 1)
             message = _clean_message(interval.group(3))
+            skill_intent, skill_ref = _skill_action(message)
+            if not skill_intent:
+                prefix = raw[: interval.start(3)]
+                if SKILL_PREFIX_VERB.search(prefix):
+                    ref = message.strip("\"'“”‘’ .,;:!?-")
+                    if ref:
+                        skill_intent, skill_ref = True, ref
+            if skill_intent:
+                message = skill_ref
             if message:
                 return ParsedRoutine(
                     kind="interval",
                     name=_name_for("interval", message),
                     message=message,
                     interval_minutes=minutes,
+                    skill_ref=skill_ref if skill_intent else "",
                 )
 
         phrase = PHRASE.search(raw) or PHRASE_SIMPLE.search(raw)
         if phrase:
             trigger = _clean_message(phrase.group(1))
             action = _clean_message(phrase.group(2))
+            skill_intent, skill_ref = _skill_action(action)
+            if skill_intent:
+                action = skill_ref
             if trigger and action:
                 return ParsedRoutine(
                     kind="phrase",
@@ -384,6 +443,7 @@ class RoutineService:
                     message=action,
                     trigger=trigger,
                     action=action,
+                    skill_ref=skill_ref if skill_intent else "",
                 )
 
         if DAILY.search(raw):
@@ -423,6 +483,9 @@ class RoutineService:
                     message,
                     flags=re.IGNORECASE,
                 ).strip()
+                skill_intent, skill_ref = _skill_action(message)
+                if skill_intent:
+                    message = skill_ref
                 if message:
                     return ParsedRoutine(
                         kind="daily",
@@ -430,6 +493,7 @@ class RoutineService:
                         message=message,
                         at=f"{hour:02d}:{minute:02d}",
                         weekdays=sorted(set(weekdays)),
+                        skill_ref=skill_ref if skill_intent else "",
                     )
 
         if REMINDER_WORD.search(raw):
@@ -535,6 +599,9 @@ class RoutineService:
 
     @staticmethod
     def describe_reply(routine: Routine) -> str:
+        has_skill = any(
+            isinstance(step, dict) and step.get("skill") for step in routine.steps
+        )
         if routine.kind == "reminder":
             try:
                 when = datetime.fromisoformat(routine.at).strftime("%d/%m às %H:%M")
@@ -546,14 +613,29 @@ class RoutineService:
             if routine.weekdays:
                 names = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
                 days = " (" + ", ".join(names[day] for day in routine.weekdays) + ")"
+            if has_skill:
+                return (
+                    f"Pronto! Todos os dias às {routine.at}{days} vou executar a "
+                    f"habilidade “{routine.message}”."
+                )
             return (
                 f"Pronto! Todos os dias às {routine.at}{days} vou te lembrar de "
                 f"{routine.message}."
             )
         if routine.kind == "interval":
+            if has_skill:
+                return (
+                    f"Pronto! A cada {routine.interval_minutes} minutos vou executar "
+                    f"a habilidade “{routine.message}”."
+                )
             return (
                 f"Pronto! A cada {routine.interval_minutes} minutos vou te lembrar de "
                 f"{routine.message}."
+            )
+        if has_skill:
+            return (
+                f"Pronto! Quando você disser “{routine.trigger}”, vou executar a "
+                f"habilidade “{routine.message}”."
             )
         return (
             f"Pronto! Quando você disser “{routine.trigger}”, eu vou: "
@@ -620,6 +702,8 @@ class RoutineService:
         registry: ToolRegistry,
         ctx: ToolContext,
         runner: Any = None,
+        skill_executor: Any = None,
+        skill_service: Any = None,
     ) -> RoutineRun:
         if not routine.steps:
             return RoutineRun(reply=routine.message or routine.name)
@@ -627,6 +711,53 @@ class RoutineService:
         results: list[Any] = []
         for step in routine.steps:
             if not isinstance(step, dict):
+                continue
+            if step.get("skill"):
+                skill_id = str(step.get("skill") or "")
+                if skill_executor is None or skill_service is None:
+                    lines.append(f"Habilidade {skill_id}: indisponível.")
+                    continue
+                skill = skill_service.get(skill_id)
+                if skill is None or not skill.enabled:
+                    lines.append(f"Habilidade “{skill_id}” não encontrada ou pausada.")
+                    continue
+                execution = await skill_executor.run(
+                    skill, dict(step.get("inputs") or {}), ctx
+                )
+                if execution.status == "pending":
+                    skill_service.record_run(
+                        skill,
+                        ok=False,
+                        status="confirmation_required",
+                        summary="Precisa de confirmação manual.",
+                        version=execution.version,
+                    )
+                    return RoutineRun(
+                        reply=(
+                            f"A rotina “{routine.name}” precisa de confirmação para "
+                            f"executar a habilidade “{skill.name}”. Execute pelo chat "
+                            "ou pelo painel Habilidades."
+                        ),
+                        needs_confirmation=True,
+                    )
+                skill_service.record_run(
+                    skill,
+                    ok=execution.status == "completed",
+                    status=execution.status,
+                    summary=execution.output or execution.error or execution.context,
+                    version=execution.version,
+                )
+                results.append(execution)
+                if execution.status == "error":
+                    lines.append(
+                        f"Habilidade {skill.name} falhou: "
+                        + (execution.error or execution.context or "erro")
+                    )
+                else:
+                    lines.append(
+                        f"Habilidade {skill.name}: "
+                        + (execution.output or execution.context)
+                    )
                 continue
             name = str(step.get("tool") or "")
             args = step.get("args") or {}

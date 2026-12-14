@@ -435,6 +435,17 @@ saída e permissões declaradas:
   nova versão. Exclusão vai para `data/skills/.trash/`.
 - **Criação pela Miko:** “quando eu disser ‘resumo do dia’, leia NOTA.txt e me resuma” gera um
   rascunho; nada é salvo até o clique em **Salvar e ativar** no modal de proposta.
+- **Entradas pelo chat:** habilidade por frase com entrada obrigatória pergunta uma por uma no
+  chat (texto, número, sim/não ou escolha), valida cada resposta e executa ao final; diga
+  “cancelar” para sair. Agendar uma habilidade que exige entradas obrigatórias é recusado com
+  orientação para executá-la pelo painel.
+- **Agendamento:** uma rotina pode conter o passo `{"skill": "<id>", "inputs": {}}`. No chat:
+  “todos os dias às 8h execute a habilidade Resumo do dia” ou “a cada 30 minutos rode a
+  habilidade Resumo do dia”; a mesma sintaxe funciona em **Configurações → Rotinas**. A UI
+  mostra a habilidade agendada na rotina e no cartão da habilidade, além do último status.
+  Habilidades com escrita/casa/risco (ou `confirm: "always"`) **não rodam sozinhas pelo
+  agendador**: ele registra `confirmation_required`, não altera arquivos e avisa no chat para
+  executar/confirmar manualmente. Só habilidades somente leitura rodam automáticas.
 - **Migração:** rotinas antigas de frase com passos viram habilidades na primeira carga
   (backup `data/routines.json.pre-skills.bak`); lembretes/diários/intervalo continuam rotinas.
 - **Auditoria:** cada passo usa `source="skill:<id>@v<versão>"`; `meta.json` guarda último
