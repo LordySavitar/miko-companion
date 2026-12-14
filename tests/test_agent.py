@@ -1,7 +1,15 @@
 import asyncio
+import json
 from typing import Any
 
-from app.agent import Agent, ToolPlanner
+from app.agent import (
+    Agent,
+    PlanStep,
+    StepResult,
+    ToolPlanner,
+    is_follow_up,
+    resolve_follow_up,
+)
 from app.agent.planner import _parse_plan_data
 from app.config import Settings
 from app.tools import Tool, ToolContext, ToolRegistry, ToolResult
@@ -146,3 +154,92 @@ def test_agent_should_plan():
     assert agent.should_plan("quais arquivos eu tenho?") is True
     assert agent.should_plan("oi, tudo bem?") is False
     assert agent.should_plan("bom dia") is False
+    assert agent.should_plan("leia", follow_up=True) is True
+    assert agent.should_plan("leia") is False
+
+
+def test_follow_up_detection():
+    offer = "Sim, tem um arquivo chamado NOTA.txt na pasta. Quer que eu leia o conteúdo dele?"
+    assert is_follow_up("Sim", offer, has_tool_context=True) is True
+    assert is_follow_up("Leia", offer, has_tool_context=True) is True
+    assert is_follow_up("pode ler", offer, has_tool_context=False) is True
+    assert is_follow_up("Sim", "Quer que eu te conte uma piada?", False) is False
+    assert is_follow_up("Qual a capital da França?", offer, True) is False
+
+
+def test_follow_up_resolver_reads_single_file():
+    offer = "Sim, tem um arquivo chamado NOTA.txt na pasta. Quer que eu leia o conteúdo dele?"
+    context = "Ferramenta files_list (ok):\nPasta: .\n- 📄 NOTA.txt (text, 12 B)"
+    steps = resolve_follow_up("Leia", offer, context, [])
+    assert steps == [PlanStep("files_read", {"path": "NOTA.txt"})]
+
+    step = StepResult(
+        tool="files_list",
+        args={},
+        ok=True,
+        summary="Pasta: .",
+        data={"entries": [{"name": "NOTA.txt", "path": "NOTA.txt", "is_dir": False}]},
+    )
+    steps = resolve_follow_up("Sim", offer, "", [step])
+    assert steps == [PlanStep("files_read", {"path": "NOTA.txt"})]
+    assert resolve_follow_up("Sim", "Quer que eu te conte uma piada?", "", []) is None
+
+
+def test_follow_up_resolver_does_not_guess_between_files():
+    offer = "Tem dois arquivos: A.txt e B.txt. Quer que eu leia?"
+    context = "Pasta: .\n- 📄 A.txt\n- 📄 B.txt"
+    assert resolve_follow_up("Sim", offer, context, []) is None
+
+
+def test_planner_receives_history_and_tool_context():
+    llm = FakeLLM(data={"steps": []})
+    llm.fail_plan = True
+    planner = ToolPlanner(llm, _registry(), Settings())
+    offer = "Quer que eu leia o conteúdo de NOTA.txt?"
+    asyncio.run(
+        planner.plan(
+            "Leia",
+            _ctx(),
+            history=[{"role": "assistant", "content": offer}],
+            tool_context="Pasta: .\n- 📄 NOTA.txt (text, 12 B)",
+        )
+    )
+    messages = llm.calls[0][1]
+    joined = json.dumps(messages, ensure_ascii=False)
+    assert "Quer que eu leia" in joined
+    assert "Resultado da última ferramenta" in joined
+    assert "NOTA.txt" in joined
+
+
+async def _read_handler(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    return ToolResult(True, "conteúdo de " + str(args.get("path")))
+
+
+def _read_registry() -> ToolRegistry:
+    return ToolRegistry(
+        [
+            Tool(
+                name="files_read",
+                description="Lê um arquivo.",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+                permissions=("read",),
+                handler=_read_handler,
+            )
+        ]
+    )
+
+
+def test_agent_follow_up_uses_deterministic_read():
+    llm = FakeLLM()
+    agent = Agent(llm, _read_registry(), Settings())
+    offer = "Sim, tem um arquivo chamado NOTA.txt na pasta. Quer que eu leia o conteúdo dele?"
+    result = asyncio.run(
+        agent.run("Sim", _ctx(), follow_up=True, last_assistant=offer)
+    )
+    assert result.steps[0].tool == "files_read"
+    assert "NOTA.txt" in result.context
+    assert llm.calls == []

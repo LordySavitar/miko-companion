@@ -151,6 +151,12 @@ def test_service_relative_brightness(tmp_path):
     assert "70%" in result.reply
 
 
+def test_service_confirm_without_pending_is_left_to_chat(tmp_path):
+    service, _ = _service(tmp_path)
+    assert asyncio.run(service.handle("sim")) is None
+    assert asyncio.run(service.handle("não")) is None
+
+
 def test_service_critical_action_needs_confirmation(tmp_path):
     service, adapter = _service(tmp_path)
     lock = service.registry.add_device(

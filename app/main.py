@@ -29,7 +29,7 @@ from . import avatars, avatars_install, certs, local_mode, local_models
 from . import files as files_service
 from . import ocr as ocr_service
 from . import stt as stt_service
-from .agent import Agent
+from .agent import Agent, is_follow_up
 from .audio import SentenceBuffer, clean_for_speech
 from .brain import Brain
 from .config import DATA_DIR, UI_DIR, settings
@@ -1367,6 +1367,8 @@ class Connection:
         self.worker: asyncio.Task | None = None
         self.closed = False
         self.last_caption: str | None = None
+        self.last_tool_context: str = ""
+        self.last_agent_steps: list[object] = []
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -1473,8 +1475,17 @@ class Connection:
             return
 
         user_id: int | None = None
+        history_msgs: list[dict[str, str]] = []
+        last_assistant = ""
         if not proactive:
             user_id = memory.add_turn(self.session, "user", user_text)
+            for turn in memory.recent(self.session, 10):
+                if turn.id == user_id:
+                    continue
+                if turn.role == "assistant":
+                    last_assistant = turn.content
+                history_msgs.append({"role": turn.role, "content": turn.content})
+            history_msgs = history_msgs[-6:]
 
         # Comandos de personalidade são determinísticos e vêm antes de tudo.
         if text and not proactive:
@@ -1600,18 +1611,34 @@ class Connection:
                     await self.send({"type": "style", "changed": changed})
                 await self.send({"type": "learned", "items": learned})
 
-        # Agente de ferramentas: só em pedidos de tarefa, sem imagem e sem
-        # comando determinístico já resolvido.
+        # Agente de ferramentas: pedidos de tarefa e continuações curtas
+        # ("sim", "leia") depois de uma oferta da Miko.
+        follow_up = (
+            bool(text)
+            and not proactive
+            and not image
+            and action is None
+            and is_follow_up(text, last_assistant, bool(self.last_tool_context))
+        )
+        new_agent_steps: list[object] | None = None
         if (
             text
             and not proactive
             and not image
             and action is None
             and not settings.offline.force_local
-            and agent.should_plan(text)
+            and (follow_up or agent.should_plan(text))
         ):
             try:
-                result = await agent.run(text, tool_ctx)
+                result = await agent.run(
+                    text,
+                    tool_ctx,
+                    history=history_msgs,
+                    tool_context=self.last_tool_context,
+                    follow_up=follow_up,
+                    last_assistant=last_assistant,
+                    last_steps=self.last_agent_steps,
+                )
             except Exception:
                 log.exception("agente de ferramentas falhou")
                 result = None
@@ -1620,6 +1647,7 @@ class Connection:
                     usage_log.record(**result.usage)
                 if result.steps:
                     tool_context = result.context
+                    new_agent_steps = list(result.steps)
                     await self.send(
                         {
                             "type": "tools",
@@ -1629,6 +1657,10 @@ class Connection:
                             ],
                         }
                     )
+        if follow_up and not tool_context and self.last_tool_context:
+            # "Resuma"/"leia" sem nova ferramenta: o chat usa o último
+            # resultado em vez de dizer que não consegue ler.
+            tool_context = self.last_tool_context
 
         # Modo local forçado: responde sem chamar a LLM.
         if settings.offline.force_local:
@@ -1731,6 +1763,12 @@ class Connection:
         tool_context = tool_context or (
             action.context if action is not None else ""
         )
+        if tool_context:
+            self.last_tool_context = tool_context
+            if new_agent_steps is not None:
+                self.last_agent_steps = new_agent_steps
+            elif action is not None or not follow_up:
+                self.last_agent_steps = []
         vision_engine: str | None = None
         caption: str | None = None
         read_text: str | None = None

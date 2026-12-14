@@ -336,6 +336,12 @@ Ferramentas desta fase (somente leitura):
 - `memory_recall`, `memory_remember`;
 - `time_now`.
 
+O planejador recebe o histórico recente e o último resultado de ferramenta. Depois de a Miko
+listar um arquivo e perguntar se pode ler, responda “Sim” ou “Leia”: o `files_read` é chamado
+no arquivo citado (se houver só um, sem depender do planejador). “Sim”/“Não” só são tratados
+como confirmação da casa quando existe uma ação de casa pendente; caso contrário, seguem para
+o agente/chat.
+
 Permissões:
 
 ```jsonc

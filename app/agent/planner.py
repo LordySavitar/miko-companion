@@ -26,6 +26,9 @@ Regras:
 - use no máximo __MAX_STEPS__ passos;
 - use apenas as ferramentas da lista;
 - não invente caminhos, nomes de arquivos ou fatos;
+- se o pedido for uma continuação curta ("sim", "leia", "pode", "abra", "mostre", "resuma"), use o contexto recente e o resultado da última ferramenta para escolher a ferramenta e os argumentos;
+- se o usuário confirmar uma oferta de leitura ("Quer que eu leia...?"), chame files_read com o caminho do arquivo citado;
+- você consegue ler arquivos com files_read; nunca responda que não consegue ler;
 - se o pedido for conversa normal, saudação ou opinião, use "reply";
 - se faltar um dado essencial (qual arquivo, qual pasta), use "reply" pedindo;
 - não peça permissão: o app decide o que está liberado.
@@ -102,7 +105,14 @@ class ToolPlanner:
             cleaned.append(step)
         return cleaned
 
-    async def plan(self, text: str, ctx: ToolContext) -> PlanResult:
+    async def plan(
+        self,
+        text: str,
+        ctx: ToolContext,
+        *,
+        history: list[dict[str, str]] | None = None,
+        tool_context: str = "",
+    ) -> PlanResult:
         text = (text or "").strip()
         if not text:
             return PlanResult()
@@ -114,10 +124,26 @@ class ToolPlanner:
             + "\nFerramentas disponíveis:\n"
             + self._catalog()
         )
-        messages: list[dict[str, object]] = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": text},
-        ]
+        messages: list[dict[str, object]] = [{"role": "system", "content": system}]
+        if tool_context:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": "Resultado da última ferramenta:\n" + tool_context[:8000],
+                }
+            )
+        for item in (history or [])[-6:]:
+            role = str(item.get("role") or "user")
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            messages.append(
+                {
+                    "role": "assistant" if role == "assistant" else "user",
+                    "content": content,
+                }
+            )
+        messages.append({"role": "user", "content": text})
         usage: dict[str, Any] = {}
 
         # 1) tenta function calling nativo (OpenAI/OpenRouter/Ollama)

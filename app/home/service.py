@@ -119,11 +119,10 @@ class HomeService:
             if intent.kind == "unknown":
                 return None
             if intent.kind == "confirm":
-                return HomeResult(
-                    "Não há nada pendente para confirmar.", kind="clarify"
-                )
+                # Sem confirmação pendente, deixa o "sim" seguir para o agente/chat.
+                return None
             if intent.kind == "cancel":
-                return HomeResult("Não há nada para cancelar.", kind="clarify")
+                return None
             if intent.kind == "clarify":
                 return HomeResult(intent.reply or "Não entendi qual aparelho.", kind="clarify")
             if intent.kind == "status":

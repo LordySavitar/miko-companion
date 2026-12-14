@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import Settings
 from ..llm import LLM
 from ..tools import ToolContext, ToolRegistry
-from .planner import PlanResult, ToolPlanner
+from .planner import PlanResult, PlanStep, ToolPlanner
 
 MAX_CONTEXT = 12_000
 
@@ -51,6 +53,164 @@ TASK_HINTS = (
     "traga",
 )
 
+# Continuações curtas depois de uma oferta da Miko ("Quer que eu leia...?").
+FOLLOW_UP_WORDS = {
+    "sim",
+    "s",
+    "pode",
+    "claro",
+    "quero",
+    "ok",
+    "okay",
+    "beleza",
+    "manda",
+    "isso",
+    "leia",
+    "ler",
+    "mostre",
+    "mostra",
+    "abra",
+    "abre",
+    "resuma",
+    "resumir",
+    "continue",
+    "por favor",
+    "pode ler",
+    "sim por favor",
+    "leia ele",
+    "leia ela",
+    "leia isso",
+    "leia esse",
+    "leia essa",
+    "leia o arquivo",
+    "leia o conteudo",
+    "leia o conteúdo",
+    "manda ver",
+}
+FILE_CUES = (
+    "ler",
+    "leia",
+    "conteudo",
+    "conteúdo",
+    "arquivo",
+    "pasta",
+    "documento",
+    "abrir",
+    "abra",
+    "resumir",
+    "resuma",
+    "resumo",
+    "listar",
+    "liste",
+    "lista",
+    "procurar",
+    "mostrar",
+    "mostre",
+    "pdf",
+    "txt",
+    "planilha",
+    "csv",
+    "docx",
+    "xlsx",
+    "md",
+)
+FILE_RE = re.compile(
+    r"([\wÀ-ÿ][\wÀ-ÿ\-]*\.(?:txt|md|markdown|csv|tsv|pdf|docx|xlsx|xlsm|json|"
+    r"ya?ml|py|js|html?|css|log|xml|sql))\b",
+    re.IGNORECASE,
+)
+
+
+def _fold(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", (text or "").lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _norm(text: str) -> str:
+    return " ".join((text or "").lower().split()).strip(" .,!?;:")
+
+
+def _extract_filenames(text: str) -> list[str]:
+    names: list[str] = []
+    for match in FILE_RE.finditer(text or ""):
+        name = match.group(1).strip().strip("\"'“”‘’")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _extract_filename(text: str) -> str | None:
+    names = _extract_filenames(text)
+    return names[0] if len(names) == 1 else None
+
+
+def is_follow_up(
+    text: str, last_assistant: str = "", has_tool_context: bool = False
+) -> bool:
+    """Detecta 'Sim'/'Leia' depois de uma oferta de arquivo/ferramenta."""
+    clean = _norm(text)
+    if not clean or len(clean.split()) > 6:
+        return False
+    if clean not in FOLLOW_UP_WORDS and not re.match(
+        r"^(sim|s|leia|ler|pode|claro|quero|ok|okay|beleza|manda|mostre|mostra|"
+        r"abra|abre|resuma|resumir|continue)\b",
+        clean,
+    ):
+        return False
+    assistant = _fold(last_assistant)
+    has_file = _extract_filename(last_assistant) is not None
+    if not has_file and not any(term in assistant for term in FILE_CUES):
+        return False
+    return bool(has_tool_context or has_file)
+
+
+def resolve_follow_up(
+    text: str,
+    last_assistant: str = "",
+    last_tool_context: str = "",
+    last_steps: list[Any] | None = None,
+) -> list[PlanStep] | None:
+    """Caminho determinístico para 'Sim'/'Leia' após listar um único arquivo."""
+    if not is_follow_up(
+        text,
+        last_assistant,
+        bool(last_tool_context) or bool(_extract_filename(last_assistant)),
+    ):
+        return None
+    clean = _norm(text)
+    if not re.match(
+        r"^(sim|s|pode|claro|quero|ok|okay|beleza|manda|isso|leia|ler|mostre|"
+        r"mostra|abra|abre|continue|por favor)\b",
+        clean,
+    ):
+        return None
+    for step in reversed(last_steps or []):
+        if isinstance(step, dict):
+            tool = step.get("tool") or ""
+            data = step.get("data")
+        else:
+            tool = getattr(step, "tool", "")
+            data = getattr(step, "data", None)
+        if tool != "files_list" or not isinstance(data, dict):
+            continue
+        entries = data.get("entries") or []
+        files = [
+            entry
+            for entry in entries
+            if isinstance(entry, dict) and not entry.get("is_dir") and entry.get("path")
+        ]
+        if len(files) == 1:
+            return [PlanStep("files_read", {"path": str(files[0]["path"])})]
+        if len(files) > 1:
+            return None
+    name = _extract_filename(last_assistant)
+    if name:
+        return [PlanStep("files_read", {"path": name})]
+    matches = re.findall(r"-\s*📄\s*(.+?)\s*\(", last_tool_context or "")
+    if len(matches) == 1:
+        return [PlanStep("files_read", {"path": matches[0].strip()})]
+    return None
+
 
 @dataclass
 class StepResult:
@@ -81,9 +241,11 @@ class Agent:
         self.settings = settings
         self.planner = ToolPlanner(llm, registry, settings)
 
-    def should_plan(self, text: str) -> bool:
+    def should_plan(self, text: str, *, follow_up: bool = False) -> bool:
         if not self.settings.agent.enabled:
             return False
+        if follow_up:
+            return True
         clean = " ".join((text or "").lower().split())
         if len(clean) < 12:
             return False
@@ -95,16 +257,39 @@ class Agent:
         """Usado ao criar uma rotina: só os passos, sem executar."""
         return await self.planner.plan(text, ctx)
 
-    async def run(self, text: str, ctx: ToolContext) -> AgentResult:
-        plan = await self.planner.plan(text, ctx)
-        if not plan.steps:
-            return AgentResult(
-                reply=plan.reply,
-                usage=plan.usage,
-                planned=bool(plan.reply),
+    async def run(
+        self,
+        text: str,
+        ctx: ToolContext,
+        *,
+        history: list[dict[str, str]] | None = None,
+        tool_context: str = "",
+        follow_up: bool = False,
+        last_assistant: str = "",
+        last_steps: list[Any] | None = None,
+    ) -> AgentResult:
+        planned: list[PlanStep] = []
+        usage: dict[str, Any] = {}
+        if follow_up:
+            direct = resolve_follow_up(
+                text, last_assistant, tool_context, last_steps
             )
+            if direct:
+                planned = direct
+        if not planned:
+            plan = await self.planner.plan(
+                text, ctx, history=history, tool_context=tool_context
+            )
+            usage = plan.usage
+            if not plan.steps:
+                return AgentResult(
+                    reply=plan.reply,
+                    usage=usage,
+                    planned=bool(plan.reply),
+                )
+            planned = plan.steps
         steps: list[StepResult] = []
-        for step in plan.steps:
+        for step in planned:
             result = await self.registry.execute(step.tool, step.args, ctx)
             steps.append(
                 StepResult(
@@ -119,7 +304,7 @@ class Agent:
         return AgentResult(
             steps=steps,
             context=self._format(steps),
-            usage=plan.usage,
+            usage=usage,
             planned=True,
         )
 

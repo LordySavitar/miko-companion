@@ -36,3 +36,11 @@ def test_messages_end_with_current_turn():
     assert messages[0]["role"] == "system"
     assert messages[-1] == {"role": "user", "content": "tudo bem?"}
     assert [m["role"] for m in messages[1:]] == ["user", "assistant", "user"]
+
+
+def test_tools_note_appears_when_agent_enabled():
+    settings = Settings()
+    settings.agent.enabled = True
+    prompt = build_system(settings, [], [])
+    assert "Ferramentas locais" in prompt
+    assert "Nunca diga que não consegue ler" in prompt

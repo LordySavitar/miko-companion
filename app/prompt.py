@@ -24,6 +24,19 @@ def _recalled_block(turns: list[Turn]) -> str:
     return f"\n\n# Lembranças de conversas antigas\n{lines}"
 
 
+def _tools_block(settings: Settings) -> str:
+    agent = getattr(settings, "agent", None)
+    if not agent or not agent.enabled:
+        return ""
+    return (
+        "\n\n# Ferramentas locais\n"
+        "Você consegue listar e ler arquivos da pasta de trabalho, procurar textos, "
+        "consultar a memória e ver a hora usando o agente de ferramentas. "
+        "Quando o resultado de uma ferramenta aparecer no contexto, use-o. "
+        "Nunca diga que não consegue ler ou abrir arquivos; se faltar o nome, pergunte qual."
+    )
+
+
 def _tool_block(context: str) -> str:
     if not context:
         return ""
@@ -52,6 +65,7 @@ def build_system(
     return (
         settings.persona_text()
         + style
+        + _tools_block(settings)
         + _facts_block(facts)
         + _recalled_block(recalled)
         + learnings

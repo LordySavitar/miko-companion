@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from .loop import Agent, AgentResult, StepResult
+from .loop import (
+    Agent,
+    AgentResult,
+    StepResult,
+    is_follow_up,
+    resolve_follow_up,
+)
 from .planner import PlanResult, PlanStep, ToolPlanner
 
 __all__ = [
@@ -12,4 +18,6 @@ __all__ = [
     "PlanStep",
     "StepResult",
     "ToolPlanner",
+    "is_follow_up",
+    "resolve_follow_up",
 ]
