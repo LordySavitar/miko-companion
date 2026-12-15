@@ -20,13 +20,7 @@
     let level = 0, targetLevel = 0;
     let presence = "idle";
     let emotion = "neutral";
-    let musicActive = false;
-    let musicWeight = 0;
-    let musicBpm = 0;
-    let musicEnergy = 0;
-    let musicMood = "neutral";
-    let musicBeatPhase = 0;
-    let musicBeatAt = 0;
+    const dance = window.MikoDance.create();
     let blink = 0, blinkTimer = 2 + Math.random() * 3;
     let look = { x: 0, y: 0 };
 
@@ -83,23 +77,26 @@
       const cx = w / 2;
       const cy = h * 0.54;
       const R = 118 * s;
-      const musicBpmSafe = musicBpm > 0 ? musicBpm : 96;
-      const nowSec = performance.now() / 1000;
-      const beat =
-        musicBeatPhase +
-        Math.max(0, nowSec - musicBeatAt) * (musicBpmSafe / 60);
-      const beatWave = Math.sin(beat * Math.PI * 2);
+      const motion = dance.motion();
+      const resolved = dance.resolveExpression({
+        presence,
+        voiceEmotion: emotion,
+        musicMood: motion.mood,
+        musicWeight: motion.weight,
+      });
+      const musicFace = resolved.musicFaceWeight;
       const musicBob =
-        musicWeight *
-        Math.pow(Math.max(0, Math.sin(beat * Math.PI * 2)), 2) *
-        (1.8 + 5.2 * musicEnergy) *
+        motion.intensity *
+        motion.pulse *
+        (1.8 + 5.2 * motion.energy) *
         s;
       const bob =
         Math.sin(t * 1.4) * 3 * s +
         (presence === "talking" ? Math.sin(t * 9) * 1.2 * s : 0) +
         musicBob;
-      const swayAngle = musicWeight * (0.028 + 0.022 * musicEnergy) * beatWave;
-      const swayX = musicWeight * 3.5 * s * beatWave;
+      const swayAngle =
+        motion.intensity * (0.03 + 0.022 * motion.energy) * motion.sway;
+      const swayX = motion.intensity * 3.5 * s * motion.sway;
 
       ctx.save();
       ctx.translate(cx + swayX, cy + bob);
@@ -162,7 +159,7 @@
       ctx.globalAlpha =
         0.35 +
         (emotion === "happy" ? 0.2 : 0) +
-        (musicMood === "happy" ? musicWeight * 0.2 : musicWeight * 0.06);
+        (motion.mood === "happy" ? musicFace * 0.2 : musicFace * 0.06);
       ctx.fillStyle = "#fb7185";
       for (const side of [-1, 1]) {
         ctx.beginPath();
@@ -175,7 +172,7 @@
       const blinkOpen = Math.max(0.08, 1 - blink);
       const eyeScale =
         (presence === "listening" ? 1.08 : 1) +
-        (musicMood === "happy" ? musicWeight * 0.03 : 0);
+        (motion.mood === "happy" ? musicFace * 0.03 : 0);
       const eyeY = R * 0.08;
       const eyeX = R * 0.36;
       const eyeW = R * 0.27;
@@ -236,8 +233,8 @@
             ? -R * 0.02
             : emotion === "surprised"
               ? R * 0.05
-              : musicMood === "happy"
-                ? R * 0.012 * musicWeight
+              : motion.mood === "happy"
+                ? R * 0.012 * musicFace
                 : 0;
         ctx.beginPath();
         ctx.moveTo(side * eyeX - R * 0.16, -R * 0.24 + lift);
@@ -270,7 +267,7 @@
         const baseSmile =
           emotion === "happy" ? 0.1 : emotion === "sad" ? -0.04 : 0.04;
         const musicSmile =
-          musicMood === "happy" ? 0.075 * musicWeight : 0.035 * musicWeight;
+          motion.mood === "happy" ? 0.075 * musicFace : 0.035 * musicFace;
         const smile = baseSmile + musicSmile;
         ctx.moveTo(-R * 0.12, R * 0.52);
         ctx.quadraticCurveTo(0, R * (0.52 + smile), R * 0.12, R * 0.52);
@@ -318,14 +315,7 @@
       t += dt;
       targetLevel = Math.max(0, Math.min(1, targetLevel));
       level += (targetLevel - level) * Math.min(1, dt * 14);
-      const musicTarget = musicActive
-        ? presence === "talking"
-          ? 0
-          : presence === "thinking"
-            ? 0.35
-            : 1
-        : 0;
-      musicWeight += (musicTarget - musicWeight) * Math.min(1, dt * 3.2);
+      dance.update(dt, presence);
 
       blinkTimer -= dt;
       if (blinkTimer <= 0) {
@@ -382,23 +372,31 @@
         if (emotion === "surprised") { blink = 0; blinkTimer = 4; }
       },
       setMusic(state) {
-        const next = state || {};
-        musicActive = Boolean(next.active);
-        musicBpm = Number(next.bpm) || 0;
-        musicEnergy = Math.max(0, Math.min(1, Number(next.energy) || 0));
-        if (musicActive) {
-          musicMood = next.mood === "relaxed" ? "relaxed" : "happy";
-          musicBeatPhase = Math.max(0, Math.min(1, Number(next.beat_phase) || 0));
-          musicBeatAt = performance.now() / 1000;
-        }
+        dance.setMusic(state);
       },
       musicInfo() {
+        const motion = dance.motion();
+        const resolved = dance.resolveExpression({
+          presence,
+          voiceEmotion: emotion,
+          musicMood: motion.mood,
+          musicWeight: motion.weight,
+        });
         return {
-          active: musicActive,
-          weight: musicWeight,
-          bpm: musicBpm,
-          energy: musicEnergy,
-          mood: musicMood,
+          active: motion.active,
+          weight: motion.weight,
+          bpm: motion.bpm,
+          energy: motion.energy,
+          mood: motion.mood,
+          confidence: motion.confidence,
+          danceBpm: motion.danceBpm,
+          divisor: motion.divisor,
+          phase: motion.beat,
+          sway: motion.sway,
+          pulse: motion.pulse,
+          accent: motion.accent,
+          expression: resolved.emotion,
+          musicFaceWeight: resolved.musicFaceWeight,
         };
       },
       refreshSize() {

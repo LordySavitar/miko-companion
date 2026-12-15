@@ -1073,9 +1073,18 @@ a nuvem**, e nenhuma chamada de LLM/tokens é feita — a análise é 100% DSP l
   `frames_received` e `debug` com `rms`, `raw_bpm`, `confidence`, `alignment`, `sustain`,
   `condition`, `reason`, `gates`, `frames`). O detector vive só na memória da conexão; ao
   desconectar, é descartado.
-- O avatar (Live2D e canvas embutido) ganha `setMusic`: balanço suave com pivô na base, leve
-  sobe/desce no beat e troca de expressão gradual com prioridade para a voz/TTS enquanto a Miko
-  fala. Sem expressão mapeada no modelo, só o balanço acontece.
+- O avatar (Live2D e canvas embutido) ganha `setMusic` e compartilha o maestro
+  `ui/music-dance.js`: até ~98 BPM balança a cada tempo; a partir de ~102 BPM usa **half-time**
+  (um balanço completo a cada 2 tempos — em 120 BPM vira 60 ciclos/min, 1 ciclo por segundo;
+  128 → 64; 140 → 70; 170 → 85 com amplitude reduzida). A fase local avança continuamente com
+  correção suave na `beat_phase` do servidor (sem saltos a cada bloco de 250 ms), com camadas de
+  balanço do corpo, pulso curto de batida com ataque/queda e acento aproximado a cada 4 tempos.
+  `resolveExpression` centraliza a prioridade facial: fala/TTS e emoção de voz sempre vencem a
+  expressão de música (inclusive `talking` com emoção `neutral`, que zera blush/sorriso/
+  sobrancelha/olhos de música e mantém a boca só no lipsync); a expressão de música volta depois
+  que a fala termina, se a música ainda estiver ativa. `musicInfo()` expõe `danceBpm`, `divisor`,
+  `phase`, `sway`, `pulse`, `accent`, `expression` e `musicFaceWeight` para inspeção. Sem expressão
+  mapeada no modelo, só o balanço acontece.
 - A captura pausa automaticamente enquanto a Miko fala/está ocupada, durante gravação de voz ou
   modo tempo-real; sensibilidade baixa/média/alta.
 - No celular, o microfone exige HTTPS/pareamento e só funciona com a PWA em primeiro plano; não

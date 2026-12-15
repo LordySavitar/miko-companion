@@ -234,14 +234,7 @@
       let testUntil = 0;
       let expressionTimer = null;
       let lastExpression = null;
-      let musicActive = false;
-      let musicWeight = 0;
-      let musicBpm = 0;
-      let musicEnergy = 0;
-      let musicMood = "neutral";
-      let musicConfidence = 0;
-      let musicBeatPhase = 0;
-      let musicBeatAt = 0;
+      const dance = window.MikoDance.create();
       let lastMusicTs = performance.now();
       const mouthPriority =
         (window.PIXI && PIXI.UPDATE_PRIORITY && PIXI.UPDATE_PRIORITY.LOW) ?? 0;
@@ -299,13 +292,28 @@
       }
 
       function musicInfo() {
+        const motion = dance.motion();
+        const resolved = dance.resolveExpression({
+          presence,
+          voiceEmotion,
+          musicMood: motion.mood,
+          musicWeight: motion.weight,
+        });
         return {
-          active: musicActive,
-          weight: musicWeight,
-          bpm: musicBpm,
-          energy: musicEnergy,
-          mood: musicMood,
-          confidence: musicConfidence,
+          active: motion.active,
+          weight: motion.weight,
+          bpm: motion.bpm,
+          energy: motion.energy,
+          mood: motion.mood,
+          confidence: motion.confidence,
+          danceBpm: motion.danceBpm,
+          divisor: motion.divisor,
+          phase: motion.beat,
+          sway: motion.sway,
+          pulse: motion.pulse,
+          accent: motion.accent,
+          expression: resolved.emotion,
+          musicFaceWeight: resolved.musicFaceWeight,
         };
       }
 
@@ -325,9 +333,13 @@
       }
 
       function desiredEmotion() {
-        if (presence === "talking" || voiceEmotion !== "neutral") return voiceEmotion;
-        if (musicWeight >= 0.5 && presence !== "thinking") return musicMood;
-        return "neutral";
+        const motion = dance.motion();
+        return dance.resolveExpression({
+          presence,
+          voiceEmotion,
+          musicMood: motion.mood,
+          musicWeight: motion.weight,
+        }).emotion;
       }
 
       function syncEmotion() {
@@ -335,36 +347,24 @@
         if (target !== emotion) applyEmotion(target);
       }
 
-      // Balanço suave no ritmo detectado + expressão de música quando ociosa.
+      // Balanço half-time + pulso suave no beat + expressão de música quando
+      // ociosa; fala/TTS sempre tem prioridade sobre a expressão facial.
       const applyMusic = () => {
         const now = performance.now();
         const dt = Math.min(0.25, Math.max(0, (now - lastMusicTs) / 1000));
         lastMusicTs = now;
-        const target = musicActive
-          ? presence === "talking"
-            ? 0
-            : presence === "thinking"
-              ? 0.35
-              : 1
-          : 0;
-        musicWeight += (target - musicWeight) * Math.min(1, dt * 3.2);
-        if (musicWeight < 0.002) musicWeight = 0;
-        const bpm = musicBpm > 0 ? musicBpm : 96;
-        const beatNorm =
-          musicBeatPhase + Math.max(0, now / 1000 - musicBeatAt) * (bpm / 60);
-        const phase = beatNorm * Math.PI * 2;
-        const beatWave = Math.sin(phase);
-        const amplitude = Math.min(1, 0.35 + musicEnergy * 0.9);
+        const motion = dance.update(dt, presence);
+        const intensity = motion.intensity;
         const sway =
-          musicWeight * (0.025 + 0.022 * musicEnergy) * amplitude * beatWave;
+          intensity * (0.026 + 0.020 * motion.energy) * motion.sway;
         const bob =
-          musicWeight *
-          Math.pow(Math.max(0, Math.sin(phase)), 2) *
-          (0.002 + 0.007 * musicEnergy) *
+          intensity *
+          motion.pulse *
+          (0.002 + 0.006 * motion.energy) *
           app.screen.height;
         musicRoot.pivot.set(pivotPoint.x, pivotPoint.y);
         musicRoot.position.set(
-          pivotPoint.x + musicWeight * 0.0035 * app.screen.width * beatWave,
+          pivotPoint.x + intensity * 0.0032 * app.screen.width * motion.sway,
           pivotPoint.y + bob
         );
         musicRoot.rotation = sway;
@@ -443,18 +443,7 @@
           syncEmotion();
         },
         setMusic(state) {
-          const next = state || {};
-          const wasActive = musicActive;
-          musicActive = Boolean(next.active);
-          musicBpm = Number(next.bpm) || 0;
-          musicEnergy = Math.max(0, Math.min(1, Number(next.energy) || 0));
-          musicConfidence = Math.max(0, Math.min(1, Number(next.confidence) || 0));
-          if (musicActive) {
-            musicMood = next.mood === "relaxed" ? "relaxed" : "happy";
-            musicBeatPhase = Math.max(0, Math.min(1, Number(next.beat_phase) || 0));
-            musicBeatAt = performance.now() / 1000;
-          }
-          if (!wasActive && musicActive) lastMusicTs = performance.now();
+          dance.setMusic(state);
           syncEmotion();
           updateInfo();
         },

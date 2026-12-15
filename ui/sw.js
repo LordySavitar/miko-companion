@@ -1,5 +1,5 @@
 /* Miko — cache mínimo do shell. Nunca cacheia API, áudio ou WebSocket. */
-const CACHE = "miko-shell-v37";
+const CACHE = "miko-shell-v38";
 
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -15,6 +15,7 @@ const SHELL = [
   "/static/app.js",
   "/static/network.js",
   "/static/home.js",
+  "/static/music-dance.js",
   "/static/avatar.js",
   "/static/live2d.js",
   "/static/music.js",
