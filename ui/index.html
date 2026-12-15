@@ -301,6 +301,13 @@
         <input type="checkbox" id="musicEnabled">
         <span>Modo música ambiente (detecta música por perto e faz o avatar dançar)</span>
       </label>
+      <label>Fonte do áudio
+        <select id="musicSource">
+          <option value="system">Áudio do PC (sistema/aba)</option>
+          <option value="mic">Microfone (ambiente)</option>
+        </select>
+      </label>
+      <p class="hint" id="musicSourceHint">—</p>
       <label>Sensibilidade
         <select id="musicSensitivity">
           <option value="baixa">Baixa</option>
@@ -310,9 +317,10 @@
       </label>
       <p class="hint" id="musicStatus">Desligado</p>
       <p class="hint">
-        O microfone é analisado localmente em tempo real para achar o ritmo e o humor; nada é
+        O áudio é analisado localmente em tempo real para achar o ritmo e o humor; nada é
         gravado nem enviado para a nuvem, e nenhum token é usado. Pausa enquanto a Miko fala ou
-        você usa o microfone. No celular, funciona com a tela/PWA aberta.
+        você usa o microfone. No PC, “Áudio do PC” captura o som do próprio computador (inclusive
+        de fone) pelo compartilhamento do navegador; no celular use o microfone perto da caixa.
       </p>
     </div>
 

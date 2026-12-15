@@ -240,6 +240,8 @@
       let musicEnergy = 0;
       let musicMood = "neutral";
       let musicConfidence = 0;
+      let musicBeatPhase = 0;
+      let musicBeatAt = 0;
       let lastMusicTs = performance.now();
       const mouthPriority =
         (window.PIXI && PIXI.UPDATE_PRIORITY && PIXI.UPDATE_PRIORITY.LOW) ?? 0;
@@ -348,7 +350,9 @@
         musicWeight += (target - musicWeight) * Math.min(1, dt * 3.2);
         if (musicWeight < 0.002) musicWeight = 0;
         const bpm = musicBpm > 0 ? musicBpm : 96;
-        const phase = (now / 1000) * (bpm / 60) * Math.PI * 2;
+        const beatNorm =
+          musicBeatPhase + Math.max(0, now / 1000 - musicBeatAt) * (bpm / 60);
+        const phase = beatNorm * Math.PI * 2;
         const beatWave = Math.sin(phase);
         const amplitude = Math.min(1, 0.35 + musicEnergy * 0.9);
         const sway =
@@ -447,6 +451,8 @@
           musicConfidence = Math.max(0, Math.min(1, Number(next.confidence) || 0));
           if (musicActive) {
             musicMood = next.mood === "relaxed" ? "relaxed" : "happy";
+            musicBeatPhase = Math.max(0, Math.min(1, Number(next.beat_phase) || 0));
+            musicBeatAt = performance.now() / 1000;
           }
           if (!wasActive && musicActive) lastMusicTs = performance.now();
           syncEmotion();

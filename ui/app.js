@@ -184,6 +184,8 @@
     stage: $("#stage"),
     settingsNav: $("#settingsNav"),
     musicEnabled: $("#musicEnabled"),
+    musicSource: $("#musicSource"),
+    musicSourceHint: $("#musicSourceHint"),
     musicSensitivity: $("#musicSensitivity"),
     musicStatus: $("#musicStatus"),
     avatarSelect: $("#avatarSelect"),
@@ -3461,6 +3463,38 @@
 
   const MUSIC_SENSITIVITY = { baixa: 0.75, media: 1.0, alta: 1.35 };
 
+  function musicSystemSupported() {
+    return Boolean(
+      window.MikoMusic &&
+        typeof window.MikoMusic.systemSupported === "function" &&
+        window.MikoMusic.systemSupported()
+    );
+  }
+
+  function musicDefaultSource() {
+    const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    return !mobile && musicSystemSupported() ? "system" : "mic";
+  }
+
+  function musicSourceValue() {
+    let value =
+      (el.musicSource && el.musicSource.value) ||
+      localStorage.getItem("miko.musicSource") ||
+      musicDefaultSource();
+    if (value !== "system") value = "mic";
+    if (value === "system" && !musicSystemSupported()) value = "mic";
+    return value;
+  }
+
+  function updateMusicSourceHint() {
+    if (!el.musicSourceHint) return;
+    const source = musicSourceValue();
+    el.musicSourceHint.textContent =
+      source === "system"
+        ? "Ao ativar, escolha uma aba/tela e marque “Compartilhar áudio” no seletor do navegador (Chrome/Edge desktop)."
+        : "Coloque o aparelho perto da caixa de som; para música tocada no próprio PC prefira “Áudio do PC”.";
+  }
+
   function musicSensitivityValue() {
     const level =
       (el.musicSensitivity && el.musicSensitivity.value) ||
@@ -3472,10 +3506,11 @@
   function updateMusicUi() {
     updatePetStatus();
     if (!el.musicStatus) return;
+    const sourceLabel = musicSourceValue() === "system" ? "Áudio do PC" : "Microfone";
     let text = "Desligado";
     if (musicOn) {
       if (musicRuntimeStatus === "error") {
-        text = "Erro: " + (musicStatusDetail || "não consegui acessar o microfone");
+        text = "Erro: " + (musicStatusDetail || "não consegui acessar a fonte de áudio");
       } else if (musicRuntimeStatus === "hidden") {
         text = "Pausado (aba oculta)";
       } else if (musicRuntimeStatus === "paused" || musicPaused) {
@@ -3483,14 +3518,18 @@
       } else if (musicState.active) {
         const moodLabel = musicState.mood === "relaxed" ? "relaxada" : "alegre";
         text =
-          "Música detectada · " +
+          "Música detectada (" +
+          sourceLabel +
+          ") · " +
           Math.round(musicState.bpm || 0) +
           " BPM · " +
           moodLabel;
       } else if (musicRuntimeStatus === "listening") {
-        text = "Ouvindo…";
+        text = "Ouvindo (" + sourceLabel + ")…";
       } else {
-        text = "Ativando microfone…";
+        text = sourceLabel === "Áudio do PC"
+          ? "Aguardando compartilhamento de áudio…"
+          : "Ativando microfone…";
       }
     }
     el.musicStatus.textContent = text;
@@ -3723,17 +3762,22 @@
     initMusicMode();
     if (!musicMode) throw new Error("Módulo de música indisponível");
     if (!window.isSecureContext) {
-      throw new Error("o microfone exige HTTPS neste aparelho");
+      throw new Error("a captura de áudio exige HTTPS neste aparelho");
+    }
+    const source = musicSourceValue();
+    if (source === "system" && !musicSystemSupported()) {
+      throw new Error("este navegador não permite capturar áudio do PC");
     }
     musicOn = true;
     musicPaused = false;
     musicRuntimeStatus = "starting";
     musicStatusDetail = "";
+    if (el.musicEnabled) el.musicEnabled.checked = true;
     localStorage.setItem("miko.musicEnabled", "1");
     musicMode.setSensitivity(musicSensitivityValue());
     updateMusicUi();
     try {
-      await musicMode.enable();
+      await musicMode.enable(source);
       updateMusicUi();
     } catch (err) {
       musicOn = false;
@@ -3777,6 +3821,28 @@
       (el.musicSensitivity && el.musicSensitivity.value) || "media";
     localStorage.setItem("miko.musicSensitivity", value);
     if (musicMode) musicMode.setSensitivity(musicSensitivityValue());
+  }
+
+  async function onMusicSourceChange() {
+    const value =
+      (el.musicSource && el.musicSource.value) === "system" ? "system" : "mic";
+    localStorage.setItem("miko.musicSource", value);
+    updateMusicSourceHint();
+    if (!musicOn) {
+      updateMusicUi();
+      return;
+    }
+    stopMusicCapture();
+    try {
+      await startMusicCapture();
+      addNotice(
+        "Fonte de música: " +
+          (value === "system" ? "Áudio do PC" : "Microfone") +
+          "."
+      );
+    } catch (err) {
+      addNotice("Não consegui trocar a fonte de música: " + err.message, "error");
+    }
   }
 
   function syncMusicPause() {
@@ -4109,6 +4175,16 @@
     renderSkills();
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
     if (el.musicEnabled) el.musicEnabled.checked = Boolean(musicOn);
+    if (el.musicSource) {
+      const sysOption = el.musicSource.querySelector('option[value="system"]');
+      const supported = musicSystemSupported();
+      if (sysOption) {
+        sysOption.disabled = !supported;
+        sysOption.hidden = !supported;
+      }
+      el.musicSource.value = musicSourceValue();
+    }
+    updateMusicSourceHint();
     if (el.musicSensitivity) {
       el.musicSensitivity.value =
         localStorage.getItem("miko.musicSensitivity") || "media";
@@ -4630,6 +4706,9 @@
     }
     if (el.btnPetFocus) el.btnPetFocus.addEventListener("click", focusPet);
     if (el.musicEnabled) el.musicEnabled.addEventListener("change", onMusicToggle);
+    if (el.musicSource) {
+      el.musicSource.addEventListener("change", onMusicSourceChange);
+    }
     if (el.musicSensitivity) {
       el.musicSensitivity.addEventListener("change", onMusicSensitivityChange);
     }
@@ -4874,9 +4953,16 @@
     await initAvatar();
     initMusicMode();
     if (musicOn) {
-      startMusicCapture().catch((err) => {
-        addNotice("Modo música não iniciou: " + err.message, "notice");
-      });
+      if (musicSourceValue() === "system") {
+        // Compartilhar áudio exige gesto do usuário a cada carregamento.
+        musicOn = false;
+        localStorage.setItem("miko.musicEnabled", "0");
+        fillSettings();
+      } else {
+        startMusicCapture().catch((err) => {
+          addNotice("Modo música não iniciou: " + err.message, "notice");
+        });
+      }
     }
     setInterval(syncMusicPause, 320);
     refreshLocalStatus();

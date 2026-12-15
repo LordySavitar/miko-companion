@@ -1023,14 +1023,29 @@ recebe a mesma separação (`setPresence` para pose, `setEmotion` para rosto).
 ### Modo música ambiente (local, sem tokens)
 
 Em **Configurações → Música** existe um switch opt-in **“Modo música ambiente”** (desligado por
-padrão, salvo no `localStorage` do aparelho). Com ele ligado, o navegador captura o microfone
-enquanto a página está visível, reduz para PCM 16 kHz mono em blocos de 250 ms e envia pelo
-WebSocket local para o servidor da Miko. **Nada é gravado nem enviado para a nuvem**, e nenhuma
-chamada de LLM/tokens é feita — a análise é 100% DSP local com NumPy (`app/music.py`).
+padrão, salvo no `localStorage` do aparelho). O áudio é reduzido para PCM 16 kHz mono em blocos de
+250 ms e enviado só pelo WebSocket local para o servidor da Miko. **Nada é gravado nem enviado para
+a nuvem**, e nenhuma chamada de LLM/tokens é feita — a análise é 100% DSP local com NumPy
+(`app/music.py`).
 
-- Features: energia/RMS, centroide/brilho, planicidade espectral e fluxo espectral (onsets);
-  autocorrelação da envelope de onsets estima BPM (≈60–180) e confiança; histerese de ~2 s para
-  entrar e ~3,5 s de sinal ruim para sair, evitando falso positivo com fala, ruído ou clique.
+- **Fonte do áudio:**
+  - **Áudio do PC (sistema/aba)** — padrão em desktop Chrome/Edge: usa `getDisplayMedia` e pede para
+    escolher uma tela/aba e marcar **“Compartilhar áudio”**. Captura a música tocada pelo próprio PC
+    mesmo em fone, sem ruído da sala; a faixa de vídeo fica desligada (só mantida viva) e apenas o
+    áudio é analisado. Se o áudio do sistema continuar em segundo plano, a captura permanece ativa
+    enquanto o usuário não parar o compartilhamento no navegador. Exige novo clique a cada
+    carregamento da página.
+  - **Microfone (ambiente)** — celular ou caixas externas: captura crua sem echo/noise/AGC do
+    navegador (para não degradar música); solta o microfone quando a aba fica oculta e reabre ao
+    voltar, com permissão HTTPS/pareamento já existente.
+- **Detector v2** (`app/music.py`):
+  - fluxo espectral logarítmico em 3 bandas (grave/médio/agudo) + picos de onset adaptativos;
+  - autocorrelação harmônica (1×/2×/3×) + prior de tempo + alinhamento de fases dos onsets em
+    candidatos de 50–200 BPM (passo de 0,5 BPM);
+  - BPM suavizado por mediana e beat tracker por fase (emite `beat`/`beat_phase`); o avatar usa a
+    fase do beat para balançar sincronizado;
+  - histerese de ~2 s para entrar e ~3,5 s de sinal ruim para sair, confiança/energia/brilho;
+    ignora silêncio, ruído e fala sintética.
 - Humor local: músicas rápidas/energéticas viram `happy`; lentas/suaves, `relaxed`.
 - Protocolo WS: cliente envia `music_audio` (`pcm`, `seq`, `sensitivity`) ou `music_stop`; servidor
   responde `music_state` (`active`, `bpm`, `energy`, `confidence`, `mood`, `beat`, `beat_phase`).
@@ -1039,10 +1054,10 @@ chamada de LLM/tokens é feita — a análise é 100% DSP local com NumPy (`app/
   sobe/desce no beat e troca de expressão gradual com prioridade para a voz/TTS enquanto a Miko
   fala. Sem expressão mapeada no modelo, só o balanço acontece.
 - A captura pausa automaticamente enquanto a Miko fala/está ocupada, durante gravação de voz ou
-  modo tempo-real, e para ao ocultar a aba/soltar o microfone; sensibilidade baixa/média/alta.
+  modo tempo-real; sensibilidade baixa/média/alta.
 - No celular, o microfone exige HTTPS/pareamento e só funciona com a PWA em primeiro plano; não
-  há captura de áudio do sistema nem identificação de nome da música nesta fase (áudio de sistema
-  fica como opcional para depois, combinando com o Desktop pet em PiP).
+  há identificação de nome da música (nada de Shazam/nuvem). Benchmark opcional em WAVs locais:
+  `python scripts\bench_music.py musica.wav --expected 120` (não grava nem envia áudio).
 
 ### Desktop pet em PiP (Chrome/Edge desktop)
 

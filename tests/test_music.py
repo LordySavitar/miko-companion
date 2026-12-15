@@ -45,6 +45,65 @@ def _feed_signal(
     ]
 
 
+def _band_track(bpm: float, seconds: float = 8.0, syncopated: bool = False) -> np.ndarray:
+    """Batida com bumbo/caixa/chimbal + acorde sustentado, mais perto de música real."""
+    n = int(SAMPLE_RATE * seconds)
+    out = np.zeros(n, dtype=np.float32)
+    beat = 60.0 / bpm
+    t = np.arange(n, dtype=np.float32) / SAMPLE_RATE
+    chord = (
+        np.sin(2 * np.pi * 220 * t)
+        + np.sin(2 * np.pi * 277.18 * t)
+        + np.sin(2 * np.pi * 329.63 * t)
+    ) * 0.035
+    out += chord.astype(np.float32)
+
+    def add(sample: np.ndarray, start: float) -> None:
+        index = int(start * SAMPLE_RATE)
+        if index >= n:
+            return
+        length = min(len(sample), n - index)
+        out[index : index + length] += sample[:length]
+
+    def tone(freq: float, dur: float, amp: float, decay: float) -> np.ndarray:
+        tt = np.arange(int(dur * SAMPLE_RATE), dtype=np.float32) / SAMPLE_RATE
+        return (
+            np.sin(2 * np.pi * freq * tt) * np.exp(-tt * decay) * amp
+        ).astype(np.float32)
+
+    rng = np.random.default_rng(int(bpm))
+
+    def noise_burst(dur: float, amp: float, decay: float, seed: int) -> np.ndarray:
+        local = np.random.default_rng(seed)
+        size = int(dur * SAMPLE_RATE)
+        tt = np.arange(size, dtype=np.float32) / SAMPLE_RATE
+        return (
+            local.normal(0, 1, size).astype(np.float32) * np.exp(-tt * decay) * amp
+        )
+
+    kick = tone(70, 0.22, 0.55, 18.0)
+    snare = noise_burst(0.12, 0.22, 30.0, 3) + tone(190, 0.12, 0.1, 28.0)
+    hat = noise_burst(0.035, 0.06, 90.0, 7)
+    for index in range(int(seconds / beat) + 1):
+        start = index * beat
+        if syncopated:
+            if index % 4 in (0, 2):
+                add(kick, start)
+            elif index % 4 == 1:
+                add(kick * 0.7, start + beat * 0.5)
+            if index % 2 == 1:
+                add(snare, start)
+        else:
+            if index % 4 in (0, 2):
+                add(kick, start)
+            elif index % 2 == 1:
+                add(snare, start)
+        add(hat * (1.0 if index % 2 == 0 else 0.65), start)
+        add(hat * 0.55, start + beat * 0.5)
+    out += rng.normal(0, 0.006, n).astype(np.float32)
+    return np.clip(out, -1.0, 1.0)
+
+
 def _speech_like(seconds: float = 5.0) -> np.ndarray:
     rng = np.random.default_rng(3)
     size = int(SAMPLE_RATE * seconds)
@@ -85,6 +144,22 @@ def test_detects_beat_tracks_and_mood():
     assert slow["active"] is True
     assert abs(slow["bpm"] - 70) <= 5
     assert slow["mood"] == "relaxed"
+
+
+def test_polyphonic_and_syncopated_tracks_keep_accurate_bpm():
+    for bpm, syncopated, expected_mood in (
+        (72, False, "relaxed"),
+        (110, False, "happy"),
+        (128, True, "happy"),
+        (155, True, "happy"),
+    ):
+        states = _feed_signal(_band_track(bpm, syncopated=syncopated))
+        last = states[-1]
+        assert last["active"] is True, (bpm, syncopated)
+        assert abs(last["bpm"] - bpm) <= 3.0, (bpm, last["bpm"])
+        assert last["mood"] == expected_mood, (bpm, last["mood"])
+        assert 0.0 <= last["beat_phase"] <= 1.0
+        assert any(state["beat"] for state in states), bpm
 
 
 def test_ignores_silence_noise_and_speech_like_signal():

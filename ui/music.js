@@ -1,4 +1,5 @@
-/* Captura opt-in do microfone para o Modo música ambiente.
+/* Captura opt-in para o Modo música.
+   Fontes: microfone (ambiente) ou áudio do PC (aba/tela com “Compartilhar áudio”).
    O áudio é reduzido para PCM 16 kHz mono em blocos de 250 ms e enviado só para
    o servidor local da Miko via WebSocket; nada é gravado nem enviado à nuvem. */
 (function () {
@@ -34,6 +35,13 @@
     }
     registerProcessor("miko-music-tap", MikoMusicTap);
   `;
+
+  function systemSupported() {
+    return Boolean(
+      navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getDisplayMedia === "function"
+    );
+  }
 
   function bytesToBase64(bytes) {
     let binary = "";
@@ -86,7 +94,10 @@
     let enabled = false;
     let paused = false;
     let sensitivity = 1.0;
-    let stream = null;
+    let currentSource = "mic";
+    let micSuspended = false;
+    let captureStream = null;
+    let audioStream = null;
     let ctx = null;
     let source = null;
     let node = null;
@@ -119,41 +130,93 @@
       }
     }
 
-    async function startCapture() {
+    function trackEnded(sourceKind) {
+      if (!enabled) return;
+      enabled = false;
+      paused = false;
+      stopNodes();
+      notifyStop();
+      status(
+        "error",
+        sourceKind === "system"
+          ? "Compartilhamento de áudio encerrado"
+          : "Microfone desconectado"
+      );
+    }
+
+    async function openSystemStream() {
+      if (!systemSupported()) {
+        throw new Error(
+          "Este navegador não permite capturar áudio do PC. Use Chrome/Edge no desktop."
+        );
+      }
+      let display;
+      try {
+        display = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: 1, width: 320, height: 180 },
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            suppressLocalAudioPlayback: false,
+          },
+        });
+      } catch (err) {
+        const denied = err && (err.name === "NotAllowedError" || err.name === "AbortError");
+        throw new Error(
+          denied
+            ? "Compartilhamento de áudio cancelado"
+            : (err && err.message) || "Não consegui capturar o áudio do PC"
+        );
+      }
+      const audioTracks = display.getAudioTracks();
+      if (!audioTracks.length) {
+        display.getTracks().forEach((track) => track.stop());
+        throw new Error(
+          "Nenhuma faixa de áudio compartilhada. Marque “Compartilhar áudio” no seletor."
+        );
+      }
+      // Mantém o vídeo vivo, mas desligado, para o compartilhamento continuar em
+      // todos os navegadores; só a faixa de áudio entra na análise.
+      display.getVideoTracks().forEach((track) => {
+        track.enabled = false;
+      });
+      return { capture: display, audio: new MediaStream(audioTracks) };
+    }
+
+    async function openMicStream() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error("Microfone não disponível neste navegador");
       }
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw new Error("AudioContext indisponível");
-      stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
-          echoCancellation: true,
+          echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
         },
       });
+      return { capture: stream, audio: stream };
+    }
+
+    async function startCapture(kind) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error("AudioContext indisponível");
+      const streams =
+        kind === "system" ? await openSystemStream() : await openMicStream();
+      captureStream = streams.capture;
+      audioStream = streams.audio;
       if (!enabled) {
-        stream.getTracks().forEach((item) => item.stop());
-        stream = null;
+        stopNodes();
         return;
       }
-      const track = stream.getAudioTracks()[0];
-      if (track) {
-        track.onended = () => {
-          if (!enabled) return;
-          const wasEnabled = enabled;
-          enabled = false;
-          paused = false;
-          stopNodes();
-          if (wasEnabled) notifyStop();
-          status("error", "Microfone desconectado");
-        };
-      }
+      captureStream.getTracks().forEach((track) => {
+        track.addEventListener("ended", () => trackEnded(kind), { once: true });
+      });
       ctx = new AC();
-      source = ctx.createMediaStreamSource(stream);
+      source = ctx.createMediaStreamSource(audioStream);
       sink = ctx.createGain();
-      sink.gain.value = 0; // microfone não volta para os alto-falantes
+      sink.gain.value = 0; // não devolve o áudio ao alto-falante
       sink.connect(ctx.destination);
       pendingLength = 0;
       let usingWorklet = false;
@@ -161,7 +224,12 @@
         try {
           const blob = new Blob([WORKLET_SOURCE], { type: "application/javascript" });
           const url = URL.createObjectURL(blob);
-          await ctx.audioWorklet.addModule(url);
+          await Promise.race([
+            ctx.audioWorklet.addModule(url),
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error("AudioWorklet demorou para carregar")), 900)
+            ),
+          ]);
           URL.revokeObjectURL(url);
           node = new AudioWorkletNode(ctx, "miko-music-tap");
           node.port.onmessage = (event) => pushSamples(event.data, ctx.sampleRate);
@@ -181,7 +249,11 @@
         source.connect(node);
         node.connect(sink);
       }
-      if (ctx.state === "suspended") await ctx.resume();
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {
+          /* o navegador pode exigir um gesto extra para retomar o AudioContext */
+        });
+      }
     }
 
     function stopNodes() {
@@ -204,10 +276,12 @@
       } catch (_) {
         /* já desconectado */
       }
-      try {
-        if (stream) stream.getTracks().forEach((item) => item.stop());
-      } catch (_) {
-        /* faixa já encerrada */
+      for (const stream of [captureStream, audioStream]) {
+        try {
+          if (stream) stream.getTracks().forEach((item) => item.stop());
+        } catch (_) {
+          /* faixa já encerrada */
+        }
       }
       try {
         if (ctx && ctx.state !== "closed") ctx.close();
@@ -217,7 +291,8 @@
       source = null;
       node = null;
       sink = null;
-      stream = null;
+      captureStream = null;
+      audioStream = null;
       ctx = null;
       pendingLength = 0;
     }
@@ -226,16 +301,22 @@
       const wasEnabled = enabled;
       enabled = false;
       paused = false;
+      micSuspended = false;
       stopNodes();
       if (notify && wasEnabled) notifyStop();
       if (wasEnabled) status("off");
     }
 
-    async function enable() {
-      if (enabled) return true;
+    async function enable(sourceKind) {
+      const desired = sourceKind === "system" ? "system" : "mic";
+      if (enabled && currentSource === desired) return true;
+      if (enabled) disableInternal(true);
       enabled = true;
+      paused = false;
+      micSuspended = false;
+      currentSource = desired;
       try {
-        await startCapture();
+        await startCapture(desired);
         if (!enabled) {
           stopNodes();
           return false;
@@ -249,7 +330,7 @@
         }
         enabled = false;
         stopNodes();
-        status("error", err.message || "Não consegui acessar o microfone");
+        status("error", err.message || "Não consegui acessar a fonte de áudio");
         throw err;
       }
     }
@@ -272,17 +353,26 @@
     }
 
     function onVisibility() {
-      if (!enabled) return;
+      if (!enabled || currentSource === "system") return;
       if (document.hidden) {
+        // O microfone é solto quando a aba fica oculta; ao voltar, reabre.
+        if (micSuspended) return;
+        micSuspended = true;
         paused = true;
         stopNodes();
         notifyStop();
         status("hidden");
-      } else if (paused) {
+      } else if (micSuspended) {
+        micSuspended = false;
         paused = false;
-        startCapture()
-          .then(() => status("listening"))
-          .catch((err) => status("error", err.message || "Microfone indisponível"));
+        startCapture("mic")
+          .then(() => {
+            if (enabled) status("listening");
+          })
+          .catch((err) => {
+            enabled = false;
+            status("error", err.message || "Microfone indisponível");
+          });
       }
     }
 
@@ -297,6 +387,7 @@
       },
       isEnabled: () => enabled,
       isPaused: () => paused,
+      source: () => currentSource,
       destroy() {
         document.removeEventListener("visibilitychange", onVisibility);
         disableInternal(false);
@@ -304,5 +395,5 @@
     };
   }
 
-  window.MikoMusic = { create };
+  window.MikoMusic = { create, systemSupported };
 })();

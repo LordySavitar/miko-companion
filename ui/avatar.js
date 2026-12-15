@@ -25,6 +25,8 @@
     let musicBpm = 0;
     let musicEnergy = 0;
     let musicMood = "neutral";
+    let musicBeatPhase = 0;
+    let musicBeatAt = 0;
     let blink = 0, blinkTimer = 2 + Math.random() * 3;
     let look = { x: 0, y: 0 };
 
@@ -82,7 +84,10 @@
       const cy = h * 0.54;
       const R = 118 * s;
       const musicBpmSafe = musicBpm > 0 ? musicBpm : 96;
-      const beat = (t * musicBpmSafe) / 60;
+      const nowSec = performance.now() / 1000;
+      const beat =
+        musicBeatPhase +
+        Math.max(0, nowSec - musicBeatAt) * (musicBpmSafe / 60);
       const beatWave = Math.sin(beat * Math.PI * 2);
       const musicBob =
         musicWeight *
@@ -383,6 +388,8 @@
         musicEnergy = Math.max(0, Math.min(1, Number(next.energy) || 0));
         if (musicActive) {
           musicMood = next.mood === "relaxed" ? "relaxed" : "happy";
+          musicBeatPhase = Math.max(0, Math.min(1, Number(next.beat_phase) || 0));
+          musicBeatAt = performance.now() / 1000;
         }
       },
       musicInfo() {
