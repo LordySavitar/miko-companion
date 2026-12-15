@@ -37,6 +37,7 @@
       <button class="icon" id="btnObjects" title="Reconhecer objetos pela câmera" aria-label="Reconhecer objetos">🔎</button>
       <button class="icon" id="btnCamera" title="Ligar/desligar câmera" aria-label="Câmera">📷</button>
       <button class="icon" id="btnFlipCamera" title="Trocar câmera (frontal/traseira)" aria-label="Trocar câmera" hidden>🔄</button>
+      <button class="icon" id="btnPet" title="Abrir pet flutuante (Picture-in-Picture)" aria-label="Pet flutuante" hidden>🐾</button>
       <button class="icon" id="btnSettings" title="Configurações" aria-label="Configurações">⚙</button>
       <button class="icon" id="btnMore" title="Mais" aria-label="Mais ações" aria-expanded="false">⋯</button>
     </div>
@@ -75,6 +76,12 @@
       <div class="stage-foot">
         <span id="stateLabel">conectando…</span>
         <span id="memoryLabel"></span>
+      </div>
+      <div class="pet-detached" id="petDetached" hidden>
+        <span class="pet-detached-icon">🐾</span>
+        <strong>Pet na janela flutuante</strong>
+        <p class="hint">A Miko continua dançando e reagindo à voz na janela sempre no topo.</p>
+        <button type="button" id="btnPetFocus">Focar pet</button>
       </div>
     </section>
 
@@ -259,6 +266,9 @@
         <button type="button" id="avatarRefresh">Atualizar lista</button>
         <button type="button" class="primary" id="avatarApply">Aplicar avatar</button>
       </div>
+      <div class="settings-actions">
+        <button type="button" id="avatarPet" hidden>Abrir pet flutuante (PiP)</button>
+      </div>
       <div id="avatarRecommended" class="avatar-recommended"></div>
       <label><span class="range-head">Zoom <span class="range-value" id="avatarZoomValue">1.00×</span></span>
         <input type="range" id="avatarZoom" min="1" max="6" step="0.05" value="1">
@@ -280,7 +290,8 @@
         Os modelos ficam em <code id="avatarPath">ui/models</code> e não vão para o git.
         Baixe Hiyori ou Mao nas amostras oficiais do Live2D e coloque na pasta; a Miko
         não baixa modelos sozinha. O enquadramento é ao vivo — use <strong>Aplicar avatar</strong>
-        para salvar.
+        para salvar. No Chrome/Edge desktop, o botão 🐾 (ou “Abrir pet flutuante”) coloca a Miko
+        numa janela flutuante sempre no topo via Picture-in-Picture.
       </p>
     </div>
 

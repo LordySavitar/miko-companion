@@ -365,7 +365,7 @@
 
     let raf = 0;
     const ro = new ResizeObserver(resize);
-    ro.observe(canvas.parentElement || canvas);
+    ro.observe(canvas);
     resize();
     raf = requestAnimationFrame(frame);
 
@@ -393,6 +393,9 @@
           energy: musicEnergy,
           mood: musicMood,
         };
+      },
+      refreshSize() {
+        resize();
       },
       // Compatibilidade com chamadas antigas.
       setMood(m) {

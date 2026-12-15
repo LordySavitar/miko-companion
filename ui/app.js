@@ -177,6 +177,11 @@
     btnMore: $("#btnMore"),
     moreMenu: $("#moreMenu"),
     btnAvatarToggle: $("#btnAvatarToggle"),
+    btnPet: $("#btnPet"),
+    btnPetFocus: $("#btnPetFocus"),
+    petDetached: $("#petDetached"),
+    avatarPet: $("#avatarPet"),
+    stage: $("#stage"),
     settingsNav: $("#settingsNav"),
     musicEnabled: $("#musicEnabled"),
     musicSensitivity: $("#musicSensitivity"),
@@ -220,6 +225,11 @@
   let config = null;
   let avatar = null;
   let avatarCatalog = null;
+  let petWindow = null;
+  let petStageEl = null;
+  let petStatusEl = null;
+  let petCanvasEl = null;
+  let petCanvasStyle = "";
   let musicMode = null;
   let musicOn = localStorage.getItem("miko.musicEnabled") === "1";
   let musicPaused = false;
@@ -513,6 +523,7 @@
 
   function setState(text) {
     el.state.textContent = text;
+    updatePetStatus();
   }
 
   function setDot(ok) {
@@ -2159,7 +2170,9 @@
   }
 
   async function initAvatar() {
-    const old = $("#avatar");
+    if (petWindow) closePetPip();
+    const old = document.getElementById("avatar");
+    if (!old) return;
     const fresh = old.cloneNode(false);
     old.replaceWith(fresh);
     if (avatar && avatar.destroy) {
@@ -3457,6 +3470,7 @@
   }
 
   function updateMusicUi() {
+    updatePetStatus();
     if (!el.musicStatus) return;
     let text = "Desligado";
     if (musicOn) {
@@ -3480,6 +3494,196 @@
       }
     }
     el.musicStatus.textContent = text;
+  }
+
+  // ------------------------------------------------------- desktop pet (PiP)
+
+  function pipSupported() {
+    return Boolean(
+      window.isSecureContext &&
+        window.documentPictureInPicture &&
+        typeof window.documentPictureInPicture.requestWindow === "function"
+    );
+  }
+
+  function setupPetButton() {
+    const supported = pipSupported();
+    if (el.btnPet) el.btnPet.hidden = !supported;
+    if (el.avatarPet) el.avatarPet.hidden = !supported;
+    updatePetStatus();
+  }
+
+  function updatePetStatus() {
+    if (!petStatusEl) return;
+    const base = (el.state && el.state.textContent) || "Miko";
+    let text = "Miko · " + base;
+    if (musicState.active) {
+      text += " · 🎵 " + Math.round(musicState.bpm || 0) + " BPM";
+    }
+    petStatusEl.textContent = text;
+  }
+
+  function focusPet() {
+    if (!petWindow) return;
+    try {
+      petWindow.focus();
+    } catch (_) {
+      /* janela PiP pode recusar foco */
+    }
+  }
+
+  function onPetPipClosed() {
+    if (!petWindow) return;
+    const pip = petWindow;
+    petWindow = null;
+    petStageEl = null;
+    petStatusEl = null;
+    const canvas = petCanvasEl;
+    petCanvasEl = null;
+    if (canvas && el.stage) {
+      if (el.btnAvatarToggle && el.btnAvatarToggle.parentElement === el.stage) {
+        el.stage.insertBefore(canvas, el.btnAvatarToggle);
+      } else {
+        el.stage.insertBefore(canvas, el.stage.firstChild);
+      }
+      if (petCanvasStyle) canvas.setAttribute("style", petCanvasStyle);
+      else canvas.removeAttribute("style");
+    }
+    petCanvasStyle = "";
+    if (el.stage) el.stage.classList.remove("pet-detached");
+    if (el.petDetached) el.petDetached.hidden = true;
+    document.body.classList.remove("pet-pip-open");
+    if (el.btnPet) {
+      el.btnPet.classList.remove("active");
+      el.btnPet.title = "Abrir pet flutuante (Picture-in-Picture)";
+    }
+    if (el.avatarPet) el.avatarPet.textContent = "Abrir pet flutuante (PiP)";
+    if (avatar && avatar.refreshSize) {
+      requestAnimationFrame(() => {
+        try {
+          avatar.refreshSize();
+        } catch (_) {
+          /* avatar já destruído */
+        }
+      });
+    }
+    updatePetStatus();
+    if (pip) {
+      try {
+        pip.close();
+      } catch (_) {
+        /* já fechado */
+      }
+    }
+  }
+
+  function closePetPip() {
+    if (!petWindow) return;
+    const pip = petWindow;
+    try {
+      pip.close();
+    } catch (_) {
+      /* janela já fechada */
+    }
+    if (petWindow === pip) onPetPipClosed();
+  }
+
+  async function openPetPip() {
+    if (petWindow) {
+      focusPet();
+      return;
+    }
+    if (!pipSupported()) {
+      addNotice(
+        "Picture-in-Picture de documentos não é suportado neste navegador. Use Chrome ou Edge no desktop.",
+        "error"
+      );
+      return;
+    }
+    let pip;
+    try {
+      pip = await window.documentPictureInPicture.requestWindow({
+        width: 340,
+        height: 420,
+      });
+    } catch (err) {
+      addNotice(
+        "Não consegui abrir o pet flutuante: " + (err.message || err),
+        "error"
+      );
+      return;
+    }
+    petWindow = pip;
+    pip.addEventListener("pagehide", onPetPipClosed);
+    try {
+      pip.document.title = "Miko 🐾";
+      pip.document.documentElement.lang = "pt-BR";
+      const meta = pip.document.createElement("meta");
+      meta.name = "viewport";
+      meta.content = "width=device-width, initial-scale=1";
+      pip.document.head.appendChild(meta);
+      const link = pip.document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "/static/style.css";
+      const styleReady = new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        link.onload = finish;
+        link.onerror = finish;
+        setTimeout(finish, 700);
+      });
+      pip.document.head.appendChild(link);
+      pip.document.body.className = "pet-pip-body";
+      const stage = pip.document.createElement("div");
+      stage.className = "pet-pip-stage";
+      stage.id = "petStage";
+      const status = pip.document.createElement("div");
+      status.className = "pet-pip-status";
+      status.textContent = "Miko";
+      stage.appendChild(status);
+      pip.document.body.appendChild(stage);
+      petStageEl = stage;
+      petStatusEl = status;
+      if (el.stage) el.stage.classList.add("pet-detached");
+      if (el.petDetached) el.petDetached.hidden = false;
+      await styleReady;
+      if (petWindow !== pip) return;
+      const canvas = document.getElementById("avatar");
+      if (canvas) {
+        petCanvasEl = canvas;
+        petCanvasStyle = canvas.getAttribute("style") || "";
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+        stage.insertBefore(canvas, status);
+      }
+      if (avatar && avatar.refreshSize) avatar.refreshSize();
+      updatePetStatus();
+      if (typeof pip.requestAnimationFrame === "function") {
+        pip.requestAnimationFrame(() => {
+          if (avatar && avatar.refreshSize) avatar.refreshSize();
+        });
+      }
+      pip.addEventListener("resize", () => {
+        if (avatar && avatar.refreshSize) avatar.refreshSize();
+      });
+      document.body.classList.add("pet-pip-open");
+      if (el.btnPet) {
+        el.btnPet.classList.add("active");
+        el.btnPet.title = "Focar pet flutuante";
+      }
+      if (el.avatarPet) el.avatarPet.textContent = "Fechar pet flutuante";
+      addNotice("Pet flutuante aberto. Arraste a janela para onde quiser.");
+    } catch (err) {
+      addNotice(
+        "Não consegui preparar o pet flutuante: " + (err.message || err),
+        "error"
+      );
+      if (petWindow === pip) onPetPipClosed();
+    }
   }
 
   function setAvatarMusicInactive() {
@@ -4412,6 +4616,19 @@
       });
     }
     if (el.notesList) el.notesList.addEventListener("click", handleNoteAction);
+    if (el.btnPet) {
+      el.btnPet.addEventListener("click", () => {
+        if (petWindow) focusPet();
+        else openPetPip();
+      });
+    }
+    if (el.avatarPet) {
+      el.avatarPet.addEventListener("click", () => {
+        if (petWindow) closePetPip();
+        else openPetPip();
+      });
+    }
+    if (el.btnPetFocus) el.btnPetFocus.addEventListener("click", focusPet);
     if (el.musicEnabled) el.musicEnabled.addEventListener("change", onMusicToggle);
     if (el.musicSensitivity) {
       el.musicSensitivity.addEventListener("change", onMusicSensitivityChange);
@@ -4629,6 +4846,7 @@
 
   async function boot() {
     bindEvents();
+    setupPetButton();
     startLevelLoop();
     if (window.mikoNetwork) {
       const auth = await window.mikoNetwork.getStatus();
@@ -4675,6 +4893,19 @@
   // O painel de arquivos/aprendizados pede uma atualização dos dados de configuração.
   window.mikoRefreshConfig = refreshConfig;
   window.mikoNotice = addNotice;
+  window.mikoPet = {
+    open: openPetPip,
+    close: closePetPip,
+    focus: focusPet,
+    isOpen: () => Boolean(petWindow),
+    supported: pipSupported,
+    info: () => ({
+      open: Boolean(petWindow),
+      canvasWidth: petCanvasEl ? petCanvasEl.clientWidth : 0,
+      canvasHeight: petCanvasEl ? petCanvasEl.clientHeight : 0,
+      status: petStatusEl ? petStatusEl.textContent : "",
+    }),
+  };
 
   boot();
 })();

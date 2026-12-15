@@ -139,11 +139,12 @@
         (navigator.maxTouchPoints || 0) > 1;
       const app = new PIXI.Application({
         view: canvas,
+        width: Math.max(1, Math.round(canvas.clientWidth || 300)),
+        height: Math.max(1, Math.round(canvas.clientHeight || 200)),
         transparent: true,
         backgroundAlpha: 0,
         autoDensity: true,
         resolution: Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2),
-        resizeTo: canvas.parentElement,
         antialias: true,
       });
 
@@ -186,8 +187,23 @@
         musicRoot.position.set(pivotPoint.x, pivotPoint.y);
         fitted = { w, h };
       }
-      fit();
-      window.addEventListener("resize", fit);
+      function refreshSize() {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return;
+        const w = Math.max(1, Math.round(rect.width));
+        const h = Math.max(1, Math.round(rect.height));
+        if (w !== app.screen.width || h !== app.screen.height) {
+          app.renderer.resize(w, h);
+        }
+        fit();
+      }
+      refreshSize();
+      window.addEventListener("resize", refreshSize);
+      const sizeObserver =
+        typeof ResizeObserver !== "undefined"
+          ? new ResizeObserver(() => refreshSize())
+          : null;
+      if (sizeObserver) sizeObserver.observe(canvas);
 
       // Boca: usa o grupo LipSync do modelo e cai para ParamMouthOpenY.
       const core = model.internalModel.coreModel;
@@ -439,6 +455,9 @@
         musicInfo() {
           return musicInfo();
         },
+        refreshSize() {
+          refreshSize();
+        },
         // Compatibilidade com chamadas antigas.
         setMood(next) {
           const value = next || "idle";
@@ -499,7 +518,8 @@
           return snapshot();
         },
         destroy() {
-          window.removeEventListener("resize", fit);
+          window.removeEventListener("resize", refreshSize);
+          if (sizeObserver) sizeObserver.disconnect();
           document.removeEventListener("visibilitychange", onVisibility);
           if (expressionTimer) clearInterval(expressionTimer);
           expressionTimer = null;

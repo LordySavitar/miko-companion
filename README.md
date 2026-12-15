@@ -1044,6 +1044,24 @@ chamada de LLM/tokens é feita — a análise é 100% DSP local com NumPy (`app/
   há captura de áudio do sistema nem identificação de nome da música nesta fase (áudio de sistema
   fica como opcional para depois, combinando com o Desktop pet em PiP).
 
+### Desktop pet em PiP (Chrome/Edge desktop)
+
+Em navegadores com **Document Picture-in-Picture** (Chrome/Edge no desktop, em contexto seguro), o
+botão 🐾 na barra superior ou **Configurações → Avatar → Abrir pet flutuante (PiP)** abre a Miko
+numa janela flutuante sempre no topo — sem Electron/Tauri e sem runtime novo.
+
+- O canvas do avatar é **movido** para a janela PiP e devolvido ao palco original ao fechar; o
+  mesmo avatar (Live2D ou canvas embutido) continua com voz, lipsync, expressões sincronizadas,
+  modo música (balanço/expressão) e estado de conexão, sem recarregar o modelo.
+- Live2D e avatar embutido ganharam `refreshSize()`/observação de tamanho do próprio canvas, então
+  redimensionar a janela PiP reencaixa o modelo sem quebrar o enquadramento/zoom.
+- A janela PiP tem fundo próprio, barra discreta com estado (`Miko · pronta · 🎵 120 BPM`) e o
+  palco original mostra “Pet na janela flutuante” com botão **Focar pet**; aplicar outro avatar
+  fecha o PiP antes de recriar o canvas.
+- Limitação: Document PiP não existe em celulares/iOS nem em todos os navegadores — nesses casos
+  o botão fica oculto. Se o uso no desktop crescer, um wrapper nativo (Tauri/Electron) fica como
+  evolução futura; não é necessário para o MVP.
+
 > **Licenças dos modelos:** o código deste projeto é MIT, mas cada modelo Live2D tem sua licença.
 > **Haru** é material oficial da Live2D (Free Material License), incluído apenas para demonstração
 > local. **Amika/MekaHime** é licença de uso pessoal (18+, sem redistribuição) — se você aceitar os
@@ -1202,12 +1220,10 @@ tests/
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
 - [x] Resumo rolante da conversa + orçamento de contexto para contextos longos
 - [x] Modo música ambiente local (DSP/NumPy, sem tokens) com balanço/expressão no avatar
+- [x] Desktop pet em PiP (Chrome/Edge) reaproveitando avatar, expressões e modo música
 
 ### Próximas etapas (ordem sugerida)
 
-- [ ] **Presença expressiva local — Desktop pet em PiP**: janela flutuante always-on-top via
-      Document Picture-in-Picture (Chrome/Edge), reaproveitando avatar, expressões e modo música;
-      wrapper nativo (Tauri/Electron) só depois, se fizer sentido.
 - [ ] **Casa inteligente — descoberta + MQTT**: primeiro passo de maior alcance, testável com
       simuladores/broker local.
 - [ ] **Casa inteligente — Kasa/Tapo**: credenciais locais e confirmação de risco existentes.
