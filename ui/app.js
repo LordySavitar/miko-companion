@@ -64,6 +64,15 @@
     proactiveFollowup: $("#proactiveFollowup"),
     btnProactiveSave: $("#btnProactiveSave"),
     proactiveHint: $("#proactiveHint"),
+    pushStatus: $("#pushStatus"),
+    pushPermission: $("#pushPermission"),
+    pushDevices: $("#pushDevices"),
+    pushHint: $("#pushHint"),
+    pushDevicesList: $("#pushDevicesList"),
+    pushHistory: $("#pushHistory"),
+    btnPushEnable: $("#btnPushEnable"),
+    btnPushTest: $("#btnPushTest"),
+    btnPushDisable: $("#btnPushDisable"),
     offlineToggle: $("#offlineToggle"),
     infoWorkspace: $("#infoWorkspace"),
     infoLearning: $("#infoLearning"),
@@ -3344,6 +3353,245 @@
     }
   }
 
+  let pushState = null;
+
+  function pushSupported() {
+    return (
+      "serviceWorker" in navigator &&
+      "PushManager" in window &&
+      "Notification" in window &&
+      window.isSecureContext
+    );
+  }
+
+  function pushKeyToBytes(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(base64);
+    const output = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) output[i] = raw.charCodeAt(i);
+    return output;
+  }
+
+  function formatPushPermission() {
+    if (!pushSupported()) return "Indisponível neste navegador";
+    const value = Notification.permission;
+    if (value === "granted") return "Permitida";
+    if (value === "denied") return "Negada";
+    return "Ainda não pedida";
+  }
+
+  function renderPushHistory(history) {
+    if (!el.pushHistory) return;
+    el.pushHistory.innerHTML = "";
+    const items = Array.isArray(history) ? history : [];
+    if (!items.length) return;
+    const title = document.createElement("p");
+    title.className = "hint";
+    title.textContent = "Últimos avisos:";
+    el.pushHistory.appendChild(title);
+    items.slice(0, 6).forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "audit-row";
+      const main = document.createElement("div");
+      main.className = "routine-main";
+      const head = document.createElement("strong");
+      head.textContent = item.title || "Miko";
+      const body = document.createElement("span");
+      body.textContent =
+        (item.body || "") +
+        " · " +
+        formatAuditTime(item.ts) +
+        " · " +
+        (item.via === "push" ? "push (segundo plano)" : "no app");
+      main.append(head, body);
+      row.appendChild(main);
+      el.pushHistory.appendChild(row);
+    });
+  }
+
+  function renderPushDevices(devices) {
+    if (!el.pushDevicesList) return;
+    el.pushDevicesList.innerHTML = "";
+    const items = Array.isArray(devices) ? devices : [];
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "audit-row";
+      const main = document.createElement("div");
+      main.className = "routine-main";
+      const title = document.createElement("strong");
+      title.textContent = item.label || item.id || "Aparelho";
+      const detail = document.createElement("span");
+      const parts = [];
+      if (item.created_at) parts.push("ativado " + formatAuditTime(item.created_at));
+      if (item.last_ok) parts.push("último envio " + formatAuditTime(item.last_ok));
+      if (item.last_error) parts.push("erro: " + item.last_error);
+      detail.textContent = parts.join(" · ") || item.id || "";
+      main.append(title, detail);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.action = "remove-push-device";
+      remove.dataset.id = item.id || "";
+      remove.className = "danger";
+      remove.textContent = "Remover";
+      row.append(main, remove);
+      el.pushDevicesList.appendChild(row);
+    });
+  }
+
+  function applyPushStatus(data) {
+    if (!data) return;
+    pushState = data;
+    if (el.pushStatus) {
+      el.pushStatus.textContent = data.available
+        ? "Web Push pronto"
+        : "Indisponível: " + (data.reason || "motivo desconhecido");
+    }
+    if (el.pushPermission) el.pushPermission.textContent = formatPushPermission();
+    if (el.pushDevices) {
+      el.pushDevices.textContent = String(data.subscriptions || 0);
+    }
+    if (el.pushHint) {
+      const parts = [];
+      if (!window.isSecureContext) parts.push("precisa de HTTPS");
+      else if (!pushSupported()) {
+        parts.push("navegador sem Web Push (no iPhone, use Tela de Início no iOS 16.4+)");
+      }
+      if (data.reason) parts.push(data.reason);
+      if (data.pending) parts.push(data.pending + " aviso(s) aguardando o app abrir");
+      el.pushHint.textContent = parts.join(" · ") || "Pronto para ativar neste aparelho.";
+    }
+    renderPushDevices(data.devices || []);
+    renderPushHistory(data.history || []);
+  }
+
+  async function refreshPushStatus() {
+    if (!el.pushStatus) return;
+    try {
+      const response = await fetch("/api/push/status");
+      if (!response.ok) return;
+      applyPushStatus(await response.json());
+    } catch (_) {
+      /* notificações são opcionais na tela */
+    }
+  }
+
+  async function enablePush() {
+    if (!pushSupported()) {
+      addNotice(
+        "Este navegador não suporta Web Push agora. Use HTTPS; no iPhone, adicione a Miko à Tela de Início (iOS 16.4+).",
+        "error"
+      );
+      return;
+    }
+    try {
+      const statusResponse = await fetch("/api/push/status");
+      const status = await statusResponse.json();
+      if (!status.available) {
+        throw new Error(status.reason || "Web Push indisponível no servidor.");
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        addNotice("Permissão de notificação não concedida.", "error");
+        await refreshPushStatus();
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: pushKeyToBytes(status.public_key),
+        });
+      }
+      const response = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subscription: subscription.toJSON(),
+          user_agent: navigator.userAgent,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      applyPushStatus({ ...data, history: status.history || [] });
+      addNotice("Notificações ativadas neste aparelho.");
+      await refreshPushStatus();
+    } catch (err) {
+      addNotice("Não consegui ativar notificações: " + err.message, "error");
+      await refreshPushStatus();
+    }
+  }
+
+  async function disablePush() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      addNotice("Este navegador não suporta Web Push.", "error");
+      return;
+    }
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        addNotice("Este aparelho não está inscrito.", "notice");
+        await refreshPushStatus();
+        return;
+      }
+      await fetch("/api/push/unsubscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: subscription.endpoint }),
+      });
+      try {
+        await subscription.unsubscribe();
+      } catch (_) {
+        /* assinatura já pode ter expirado */
+      }
+      await refreshPushStatus();
+      addNotice("Notificações desativadas neste aparelho.");
+    } catch (err) {
+      addNotice("Não consegui desativar: " + err.message, "error");
+    }
+  }
+
+  async function testPush() {
+    try {
+      const response = await fetch("/api/push/test", { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      const result = data.result || {};
+      if (Number(result.sent || 0) > 0) {
+        addNotice("Notificação de teste enviada (" + result.sent + ").");
+      } else {
+        const reason =
+          (result.errors && result.errors[0]) || "Nenhum aparelho inscrito.";
+        addNotice(reason, "notice");
+      }
+      await refreshPushStatus();
+    } catch (err) {
+      addNotice("Não consegui enviar o teste: " + err.message, "error");
+    }
+  }
+
+  async function handlePushDeviceAction(event) {
+    const button = event.target.closest('button[data-action="remove-push-device"]');
+    if (!button) return;
+    const id = button.dataset.id;
+    if (!id) return;
+    if (!confirm("Remover este aparelho das notificações?")) return;
+    try {
+      const response = await fetch(
+        "/api/push/subscriptions/" + encodeURIComponent(id),
+        { method: "DELETE" }
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      applyPushStatus(data);
+      addNotice("Aparelho removido.");
+    } catch (err) {
+      addNotice("Não consegui remover: " + err.message, "error");
+    }
+  }
+
   function fillSettings() {
     if (!config) return;
     el.userName.value = (config.user && config.user.name) || "";
@@ -3895,6 +4143,7 @@
       refreshToolAudit().catch(() => {});
       refreshSkills().catch(() => {});
       refreshNotes().catch(() => {});
+      refreshPushStatus().catch(() => {});
       refreshLocalStatus();
       refreshVisionStatus();
       loadAvatars();
@@ -3914,6 +4163,12 @@
     }
     if (el.notesList) el.notesList.addEventListener("click", handleNoteAction);
     if (el.btnProactiveSave) el.btnProactiveSave.addEventListener("click", saveProactive);
+    if (el.btnPushEnable) el.btnPushEnable.addEventListener("click", enablePush);
+    if (el.btnPushDisable) el.btnPushDisable.addEventListener("click", disablePush);
+    if (el.btnPushTest) el.btnPushTest.addEventListener("click", testPush);
+    if (el.pushDevicesList) {
+      el.pushDevicesList.addEventListener("click", handlePushDeviceAction);
+    }
     if (el.permWrite) el.permWrite.addEventListener("change", onPermissionToggle);
     if (el.permHome) el.permHome.addEventListener("change", onPermissionToggle);
     if (el.toolAuditList) {

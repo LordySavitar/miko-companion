@@ -50,6 +50,7 @@ from .memory import NOTE_KINDS, Memory
 from .network import COOKIE_NAME, NetworkManager
 from .proactive import ProactiveService
 from .prompt import build_messages
+from .push import NotificationStore, PushService
 from .routines import RoutineService, RoutineStore
 from .skills import (
     Skill,
@@ -100,6 +101,8 @@ routines = RoutineService(
     RoutineStore(max_items=settings.routines.max_items), settings
 )
 proactive_service = ProactiveService(settings)
+push_service = PushService()
+notification_store = NotificationStore()
 CONNECTIONS: set[object] = set()
 
 
@@ -110,6 +113,63 @@ async def _broadcast_home() -> None:
             await conn.send(payload)  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 - conexão pode ter caído
             CONNECTIONS.discard(conn)
+
+
+async def _deliver_notification(
+    title: str,
+    body: str,
+    *,
+    kind: str = "routine",
+    tag: str = "",
+    conn_label: str = "",
+) -> bool:
+    """Entrega por WebSocket; sem conexão viva, tenta Web Push nos celulares."""
+    delivered_ws = False
+    for conn in list(CONNECTIONS):
+        try:
+            await conn.notify(body, label=conn_label)  # type: ignore[attr-defined]
+            delivered_ws = True
+        except Exception:  # noqa: BLE001 - conexão pode ter caído
+            CONNECTIONS.discard(conn)
+    if delivered_ws:
+        notification_store.record(
+            title,
+            body,
+            kind=kind,
+            tag=tag,
+            via="ws",
+            ws_delivered=True,
+        )
+        return True
+    result = await asyncio.to_thread(
+        push_service.notify,
+        title,
+        body,
+        tag=tag or None,
+        kind=kind,
+    )
+    if int(result.get("sent") or 0) > 0:
+        notification_store.record(
+            title,
+            body,
+            kind=kind,
+            tag=tag,
+            via="push",
+            ws_delivered=False,
+        )
+        if result.get("failed"):
+            log.warning(
+                "push parcial: %s enviado(s), %s falha(s)",
+                result.get("sent"),
+                result.get("failed"),
+            )
+        return True
+    if result.get("errors"):
+        log.debug(
+            "push não entregue: %s",
+            "; ".join(str(item) for item in result["errors"][:2]),
+        )
+    return False
 
 
 async def _routine_loop() -> None:
@@ -137,13 +197,13 @@ async def _routine_loop() -> None:
                 except Exception as exc:  # noqa: BLE001 - rotina não derruba o servidor
                     log.warning("rotina %s falhou: %s", routine.name, exc)
                     text = f"Não consegui executar a rotina “{routine.name}”: {exc}"
-                delivered = False
-                for conn in list(CONNECTIONS):
-                    try:
-                        await conn.notify(text, label=routine.name)  # type: ignore[attr-defined]
-                        delivered = True
-                    except Exception:  # noqa: BLE001 - conexão pode ter caído
-                        CONNECTIONS.discard(conn)
+                delivered = await _deliver_notification(
+                    routine.name,
+                    text,
+                    kind="routine",
+                    tag=f"routine-{routine.id}",
+                    conn_label=routine.name,
+                )
                 if delivered:
                     routines.mark_run(routine)
         except asyncio.CancelledError:
@@ -154,7 +214,7 @@ async def _routine_loop() -> None:
 
 async def _proactive_tick(now: datetime | None = None) -> bool:
     """Tenta enviar uma mensagem proativa respeitando silêncio e limites."""
-    if not settings.proactive.enabled or not CONNECTIONS:
+    if not settings.proactive.enabled:
         return False
     if any(
         bool(getattr(conn, "task", None) and not conn.task.done())
@@ -170,13 +230,13 @@ async def _proactive_tick(now: datetime | None = None) -> bool:
     if picked is None:
         return False
     text, note_id = picked
-    delivered = False
-    for conn in list(CONNECTIONS):
-        try:
-            await conn.notify(text)  # type: ignore[attr-defined]
-            delivered = True
-        except Exception:  # noqa: BLE001 - conexão pode ter caído
-            CONNECTIONS.discard(conn)
+    delivered = await _deliver_notification(
+        "Miko",
+        text,
+        kind="proactive",
+        tag="miko-proactive",
+        conn_label="",
+    )
     if delivered:
         proactive_service.record_sent(current, note_id)
         log.info(
@@ -232,6 +292,15 @@ class ProactiveIn(BaseModel):
     quiet_end: str | None = None
     max_per_day: int | None = None
     open_loop_followup: bool | None = None
+
+
+class PushSubscribeIn(BaseModel):
+    subscription: dict[str, Any] = Field(default_factory=dict)
+    user_agent: str = ""
+
+
+class PushUnsubscribeIn(BaseModel):
+    endpoint: str = ""
 
 
 class OfflineIn(BaseModel):
@@ -799,6 +868,69 @@ async def set_proactive(payload: ProactiveIn) -> dict[str, object]:
         open_loop_followup=payload.open_loop_followup,
     )
     return {"ok": True, "proactive": proactive_service.describe()}
+
+
+# --------------------------------------------------------------- notificações
+
+
+@app.get("/api/push/status")
+async def get_push_status() -> dict[str, object]:
+    return {
+        **push_service.describe(),
+        "history": notification_store.recent(limit=8),
+        "pending": notification_store.pending_count(),
+    }
+
+
+@app.post("/api/push/subscribe")
+async def subscribe_push(payload: PushSubscribeIn) -> dict[str, object]:
+    if not push_service.available():
+        raise HTTPException(
+            status_code=400,
+            detail=push_service.reason_unavailable() or "Web Push indisponível.",
+        )
+    try:
+        device = push_service.subscribe(payload.subscription, payload.user_agent)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "device": device, **push_service.describe()}
+
+
+@app.post("/api/push/unsubscribe")
+async def unsubscribe_push(payload: PushUnsubscribeIn) -> dict[str, object]:
+    removed = push_service.unsubscribe(payload.endpoint)
+    return {"ok": True, "removed": removed, **push_service.describe()}
+
+
+@app.delete("/api/push/subscriptions/{subscription_id}")
+async def remove_push_subscription(subscription_id: str) -> dict[str, object]:
+    if not push_service.remove(subscription_id):
+        raise HTTPException(status_code=404, detail="Assinatura não encontrada.")
+    return {"ok": True, **push_service.describe()}
+
+
+@app.post("/api/push/test")
+async def test_push() -> dict[str, object]:
+    if not push_service.available():
+        raise HTTPException(
+            status_code=400,
+            detail=push_service.reason_unavailable() or "Web Push indisponível.",
+        )
+    result = await asyncio.to_thread(push_service.test)
+    return {
+        "ok": bool(result.get("sent")),
+        "result": result,
+        "status": push_service.describe(),
+        "history": notification_store.recent(limit=8),
+    }
+
+
+@app.get("/api/notifications")
+async def get_notifications() -> dict[str, object]:
+    return {
+        "items": notification_store.recent(limit=20),
+        "pending": notification_store.pending_count(),
+    }
 
 
 # --------------------------------------------------------------- aprendizado
@@ -3703,6 +3835,24 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
     session = re.sub(r"[^\w-]", "", session)[:64] or "default"
     conn = Connection(ws, session)
     CONNECTIONS.add(conn)
+    try:
+        pending = notification_store.pending_ws(limit=5)
+        if pending:
+            for item in pending:
+                await conn.send(
+                    {
+                        "type": "notice",
+                        "message": (
+                            "Enquanto você estava fora: "
+                            + str(item.get("title") or "Miko")
+                            + " — "
+                            + str(item.get("body") or "")[:180]
+                        ),
+                    }
+                )
+            notification_store.ack_ws([str(item["id"]) for item in pending])
+    except Exception:
+        log.debug("não consegui entregar o outbox ao reconectar", exc_info=True)
     warmup = getattr(tts, "warmup", None)
     if warmup is not None and getattr(tts, "edge_enabled", False):
         asyncio.create_task(warmup(offline=settings.offline.force_local))

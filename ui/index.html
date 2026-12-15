@@ -131,6 +131,7 @@
       <button type="button" data-target="settingsStyle">Estilo</button>
       <button type="button" data-target="settingsRelationship">Memória</button>
       <button type="button" data-target="settingsProactive">Proatividade</button>
+      <button type="button" data-target="settingsPush">Notificações</button>
       <button type="button" data-target="settingsFiles">Arquivos</button>
       <button type="button" data-target="settingsSkills">Habilidades</button>
       <button type="button" data-target="settingsUsage">Tokens</button>
@@ -375,6 +376,28 @@
         <button type="button" class="primary" id="btnProactiveSave">Salvar proatividade</button>
       </div>
       <p class="hint" id="proactiveHint">—</p>
+    </div>
+
+    <div class="settings-block" id="settingsPush">
+      <h3>Notificações no celular</h3>
+      <p class="hint">
+        Receba lembretes, rotinas e proatividade em segundo plano via Web Push, mesmo com a Miko
+        fechada. No Android, instale como app (Adicionar à tela inicial); no iPhone, iOS 16.4+
+        com o app na Tela de Início e HTTPS válido. O PC precisa estar ligado.
+      </p>
+      <dl class="info">
+        <div><dt>Servidor</dt><dd id="pushStatus">—</dd></div>
+        <div><dt>Permissão</dt><dd id="pushPermission">—</dd></div>
+        <div><dt>Aparelhos</dt><dd id="pushDevices">0</dd></div>
+      </dl>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="btnPushEnable">Ativar notificações</button>
+        <button type="button" id="btnPushTest">Enviar teste</button>
+        <button type="button" id="btnPushDisable">Desativar neste aparelho</button>
+      </div>
+      <p class="hint" id="pushHint">—</p>
+      <div id="pushDevicesList" class="audit-list"></div>
+      <div id="pushHistory" class="audit-list"></div>
     </div>
 
     <div class="settings-block" id="settingsFiles">

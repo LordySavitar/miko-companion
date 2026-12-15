@@ -4,6 +4,7 @@ from app import main
 from app.agent import Agent
 from app.audit import ToolAudit
 from app.backups import BackupStore
+from app.push import NotificationStore, PushService
 from app.skills import SkillExecutor, SkillService, SkillStore
 from app.style import Style
 from app.tools import ToolRunner
@@ -62,6 +63,16 @@ def _offline_defaults(monkeypatch, tmp_path):
         main,
         "proactive_service",
         main.ProactiveService(main.settings, tmp_path / "proactive.json"),
+    )
+    monkeypatch.setattr(
+        main,
+        "push_service",
+        PushService(tmp_path / "push_subscriptions.json", tmp_path / "vapid.pem"),
+    )
+    monkeypatch.setattr(
+        main,
+        "notification_store",
+        NotificationStore(tmp_path / "notifications.json"),
     )
     monkeypatch.setattr(
         main,

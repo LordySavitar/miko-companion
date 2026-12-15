@@ -834,6 +834,27 @@ a Miko mostra um aviso e oferece enviar áudio/foto pelo gravador/câmera do sis
 **PWA:** com HTTPS, a interface pode ser instalada na tela de início (Android/iPhone). O service
 worker guarda só o shell (HTML/CSS/JS); API, áudio e WebSocket nunca entram no cache.
 
+**Notificações em segundo plano (Web Push):** em **Configurações → Notificações** dá para ativar as
+notificações neste aparelho, enviar um teste e remover aparelhos. O servidor gera as chaves VAPID em
+`data/vapid_private.pem`, guarda as assinaturas em `data/push_subscriptions.json` e o histórico/outbox
+em `data/notifications.json` (tudo fora do git). O service worker (`ui/sw.js`) trata `push`,
+`notificationclick` e `pushsubscriptionchange`; tocar na notificação foca/abre a PWA.
+
+- Quando uma rotina/lembrete vence e não há WebSocket entregando, o servidor manda Web Push e só
+  então marca a rotina como executada; o mesmo vale para o aviso de habilidade de risco agendada.
+  Com a proatividade ligada, retomadas/check-ins também podem chegar por push.
+- Avisos entregues só por push ficam marcados como não vistos para o app; ao reconectar, aparece
+  “Enquanto você estava fora: …” e o histórico fica visível na tela de notificações.
+- Assinaturas expiradas (`404`/`410`) são removidas automaticamente. `GET /api/push/status`,
+  `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, `POST /api/push/test`,
+  `DELETE /api/push/subscriptions/{id}` e `GET /api/notifications`.
+- Requer HTTPS confiável no aparelho; no Android Chrome funciona com a PWA instalada (ou aba),
+  no iPhone/iPad exige iOS 16.4+ com “Adicionar à Tela de Início”. O PC/servidor precisa estar ligado
+  e o serviço de push (Google/Apple/Mozilla) acessível pela internet; a notificação usa o som do
+  sistema e não toca a voz da Miko em segundo plano (ao abrir, a PWA volta ao chat/voz).
+- `requirements.txt` inclui `pywebpush`/`cryptography`; sem elas o status mostra o motivo e o app
+  continua funcionando normalmente sem push.
+
 **Solução de problemas**
 
 - Celular não abre: confira o IP, o perfil da rede e o firewall; o servidor precisa estar em `0.0.0.0`.
@@ -1002,6 +1023,7 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ agent/      planejador + loop de ferramentas
    │                    ├─ routines.py lembretes/hábitos + agendador
    │                    ├─ proactive.py proatividade opt-in (silêncio, limite, assuntos em aberto)
+   │                    ├─ push.py      Web Push/VAPID, assinaturas, histórico e outbox
    │                    ├─ emotion.py  emoção leve pt-BR por frase (expressão sincronizada ao áudio)
    │                    ├─ skills/     habilidades declarativas: modelo, store, runner e validação
    │                    ├─ audit.py    auditoria de ferramentas (SQLite)
@@ -1136,6 +1158,7 @@ tests/
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
+- [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
 - [ ] Casa: Kasa/Tapo, MQTT e descoberta automática (mDNS/SSDP)
 - [ ] Casa: Bluetooth LE (bleak/GATT) com allowlist e perfis por UUID
 - [ ] Casa: cenas avançadas, sensores e automações
