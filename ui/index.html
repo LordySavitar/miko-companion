@@ -327,6 +327,15 @@
         Piadas internas, assuntos sensíveis, promessas e assuntos em aberto. Também dá para
         guardar pelo chat: “piada interna: ...”, “promessa: ...”, “assunto em aberto: ...”.
       </p>
+      <label class="switch-row">
+        <input type="checkbox" id="rollingSummaryEnabled">
+        <span>Resumo rolante de conversas longas (completa o que sai da janela recente)</span>
+      </label>
+      <div class="settings-actions">
+        <button type="button" id="btnSummaryRefresh">Ver resumo</button>
+        <button type="button" id="btnSummaryClear">Limpar resumo desta conversa</button>
+      </div>
+      <p class="hint summary-text" id="summaryText">—</p>
       <label>Tipo
         <select id="noteKind">
           <option value="memory">Memória</option>

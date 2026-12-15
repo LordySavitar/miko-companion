@@ -125,7 +125,11 @@
     "recall_turns": 6,
     "recall_facts": 8,
     "recent_turns": 12,
-    "relationship_limit": 8
+    "relationship_limit": 8,
+    "rolling_summary": true,
+    "summary_keep_turns": 6,
+    "summary_trigger_turns": 4,
+    "summary_max_chars": 1400
   },
   "proactive": {
     "enabled": false,

@@ -46,6 +46,14 @@ CREATE TABLE IF NOT EXISTS digests (
     ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS digests_session ON digests(session, id);
+
+CREATE TABLE IF NOT EXISTS summaries (
+    session TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    last_turn_id INTEGER NOT NULL DEFAULT 0,
+    turns_covered INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
 """
 
 NOTE_KINDS = ("memory", "joke", "sensitive", "promise", "open_loop")
@@ -147,6 +155,95 @@ class Memory:
                 "SELECT COUNT(*) AS n FROM turns WHERE session = ? AND role = ?", (session, role)
             ).fetchone()
         return int(row["n"])
+
+    def count_all_turns(self, session: str) -> int:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM turns WHERE session = ?", (session,)
+            ).fetchone()
+        return int(row["n"])
+
+    def count_turns_after(self, session: str, after_id: int) -> int:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM turns WHERE session = ? AND id > ?",
+                (session, int(after_id)),
+            ).fetchone()
+        return int(row["n"])
+
+    def summary_candidates(
+        self,
+        session: str,
+        keep_turns: int,
+        after_id: int = 0,
+        limit: int = 40,
+    ) -> list[Turn]:
+        """Falas antigas que já saíram da janela verbatim e ainda não foram resumidas."""
+        keep = max(1, int(keep_turns))
+        with self._conn() as conn:
+            cutoff = conn.execute(
+                "SELECT id FROM turns WHERE session = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                (session, keep - 1),
+            ).fetchone()
+            if cutoff is None:
+                return []
+            rows = conn.execute(
+                "SELECT id, role, content FROM turns "
+                "WHERE session = ? AND id > ? AND id < ? ORDER BY id ASC LIMIT ?",
+                (session, int(after_id), int(cutoff["id"]), max(1, int(limit))),
+            ).fetchall()
+        return [Turn(r["id"], r["role"], r["content"]) for r in rows]
+
+    # ----- resumo rolante --------------------------------------------------
+
+    def get_summary(self, session: str) -> dict[str, object] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT session, content, last_turn_id, turns_covered, updated_at "
+                "FROM summaries WHERE session = ?",
+                (session,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "session": str(row["session"]),
+            "content": str(row["content"]),
+            "last_turn_id": int(row["last_turn_id"]),
+            "turns_covered": int(row["turns_covered"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def save_summary(
+        self,
+        session: str,
+        content: str,
+        *,
+        last_turn_id: int,
+        turns_covered: int = 0,
+    ) -> dict[str, object]:
+        text = str(content or "").strip()
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO summaries(session, content, last_turn_id, turns_covered, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(session) DO UPDATE SET content = excluded.content, "
+                "last_turn_id = excluded.last_turn_id, turns_covered = excluded.turns_covered, "
+                "updated_at = excluded.updated_at",
+                (session, text, int(last_turn_id), int(turns_covered), now),
+            )
+        return self.get_summary(session) or {
+            "session": session,
+            "content": text,
+            "last_turn_id": int(last_turn_id),
+            "turns_covered": int(turns_covered),
+            "updated_at": now,
+        }
+
+    def clear_summary(self, session: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM summaries WHERE session = ?", (session,))
+            return cur.rowcount > 0
 
     # ----- fatos -----------------------------------------------------------
 
@@ -412,6 +509,7 @@ class Memory:
             conn.execute("DELETE FROM facts")
             conn.execute("DELETE FROM notes")
             conn.execute("DELETE FROM digests")
+            conn.execute("DELETE FROM summaries")
             if self.fts:
                 conn.execute("INSERT INTO turns_fts(turns_fts) VALUES('rebuild')")
                 conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")

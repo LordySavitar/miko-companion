@@ -294,6 +294,10 @@ class ProactiveIn(BaseModel):
     open_loop_followup: bool | None = None
 
 
+class RollingSummaryIn(BaseModel):
+    enabled: bool = True
+
+
 class PushSubscribeIn(BaseModel):
     subscription: dict[str, Any] = Field(default_factory=dict)
     user_agent: str = ""
@@ -815,6 +819,29 @@ async def set_user(payload: UserIn) -> dict[str, str]:
 async def wipe_memory() -> dict[str, object]:
     memory.wipe()
     return {"ok": True, **memory.stats(), "notes": memory.notes_count()}
+
+
+@app.get("/api/memory/summary")
+async def get_memory_summary(session: str = Query("default")) -> dict[str, object]:
+    session = re.sub(r"[^\w-]", "", session)[:64] or "default"
+    return {
+        "enabled": bool(settings.memory.rolling_summary),
+        "summary": memory.get_summary(session),
+        "max_chars": int(settings.memory.summary_max_chars),
+    }
+
+
+@app.delete("/api/memory/summary")
+async def delete_memory_summary(session: str = Query("default")) -> dict[str, object]:
+    session = re.sub(r"[^\w-]", "", session)[:64] or "default"
+    removed = memory.clear_summary(session)
+    return {"ok": True, "removed": removed}
+
+
+@app.post("/api/memory/rolling")
+async def set_rolling_summary(payload: RollingSummaryIn) -> dict[str, object]:
+    settings.save_memory(rolling_summary=payload.enabled)
+    return {"ok": True, "enabled": bool(settings.memory.rolling_summary)}
 
 
 @app.get("/api/memory/notes")
@@ -2025,6 +2052,7 @@ class Connection:
         self.pending_run: PendingRun | None = None
         self.pending_skill: dict[str, Any] | None = None
         self.pending_inputs: PendingInputs | None = None
+        self._summary_task: asyncio.Task | None = None
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -2722,6 +2750,10 @@ class Connection:
         last_assistant = ""
         if not proactive and add_user_turn:
             user_id = memory.add_turn(self.session, "user", user_text)
+            if settings.memory.rolling_summary and (
+                self._summary_task is None or self._summary_task.done()
+            ):
+                self._summary_task = asyncio.create_task(self._maybe_summarize())
             for turn in memory.recent(self.session, 10):
                 if turn.id == user_id:
                     continue
@@ -3205,8 +3237,12 @@ class Connection:
 
         engine_hint = await brain.planned()
         local_engine = engine_hint != "cloud"
-        recent_limit = (
+        base_recent_limit = (
             settings.local.recent_turns if local_engine else settings.memory.recent_turns
+        )
+        summary_info, recent_limit = _summary_context(self.session, base_recent_limit)
+        conversation_summary = (
+            str(summary_info.get("content") or "") if summary_info else ""
         )
         recent = memory.recent(self.session, recent_limit)
         recent_ids = {t.id for t in recent}
@@ -3348,6 +3384,13 @@ class Connection:
             else:
                 vision_engine = "cloud"
 
+        context_window = int(
+            settings.local.num_ctx if local_engine else settings.llm.num_ctx
+        )
+        context_budget = max(
+            1200,
+            context_window - int(style.max_tokens(settings.llm.max_tokens)) - 256,
+        )
         messages = build_messages(
             settings,
             recent,
@@ -3357,6 +3400,8 @@ class Connection:
             tool_context,
             style.prompt_block(),
             relationship_block,
+            conversation_summary=conversation_summary,
+            context_budget_tokens=context_budget,
         )
         has_vision = bool(caption or read_text or objects)
         if image and not has_vision:
@@ -3699,6 +3744,129 @@ class Connection:
                 log.info("memória de relacionamento (%s): %s", kind, content)
         if summary:
             memory.add_digest(self.session, summary)
+
+    async def _maybe_summarize(self) -> None:
+        if not settings.memory.rolling_summary:
+            return
+        summary = memory.get_summary(self.session)
+        after_id = int(summary["last_turn_id"]) if summary else 0
+        candidates = memory.summary_candidates(
+            self.session,
+            keep_turns=int(settings.memory.summary_keep_turns),
+            after_id=after_id,
+            limit=40,
+        )
+        trigger = max(1, int(settings.memory.summary_trigger_turns))
+        if len(candidates) < trigger:
+            return
+        previous = str(summary["content"]) if summary else ""
+        max_chars = max(200, int(settings.memory.summary_max_chars))
+        content = ""
+        if not settings.offline.force_local:
+            lines = []
+            for turn in candidates[-30:]:
+                role = "Ele" if turn.role == "user" else "Você"
+                text = " ".join(turn.content.split())[:400]
+                lines.append(f"{role}: {text}")
+            user_prompt = (
+                "Resumo anterior:\n"
+                + (previous[:max_chars] or "(vazio)")
+                + "\n\nNovas falas:\n"
+                + "\n".join(lines)[:7000]
+            )
+            prompt = [
+                {
+                    "role": "system",
+                    "content": SUMMARY_SYSTEM.format(max_chars=max_chars),
+                },
+                {"role": "user", "content": user_prompt},
+            ]
+            try:
+                sink: dict[str, object] = {}
+                raw = await llm.complete(prompt, usage=sink)
+                content = _clean_summary_response(raw)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("resumo rolante falhou; usando fallback local: %s", exc)
+                content = ""
+            if sink:
+                usage_log.record(**sink)
+                try:
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                except Exception:
+                    log.debug("não consegui enviar usage do resumo", exc_info=True)
+        if not content:
+            content = _local_summary_text(previous, candidates, max_chars)
+        content = content[:max_chars].strip()
+        if not content:
+            return
+        previous_covered = int(summary["turns_covered"]) if summary else 0
+        memory.save_summary(
+            self.session,
+            content,
+            last_turn_id=candidates[-1].id,
+            turns_covered=previous_covered + len(candidates),
+        )
+
+
+SUMMARY_SYSTEM = """Você mantém um resumo rolante de uma conversa entre o usuário e Miko.
+Receba o resumo anterior (pode estar vazio) e novas falas antigas.
+Responda SOMENTE com o resumo atualizado, em português do Brasil, em no máximo
+{max_chars} caracteres, sem markdown pesado.
+Organize de forma curta em linhas:
+Assuntos: ...
+Combinados: ...
+Pendências: ...
+Tom: ...
+Incorpore o resumo anterior ao que for novo; preserve nomes, datas, números, promessas e
+detalhes úteis; não invente, não repita saudações e não descreva a conversa como relatório."""
+
+
+def _clean_summary_response(raw: object) -> str:
+    text = str(raw or "").strip()
+    text = re.sub(r"^```(?:\w+)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
+    return text
+
+
+def _local_summary_text(existing: str, turns: list[Any], max_chars: int) -> str:
+    """Fallback determinístico do resumo rolante (modo local/offline)."""
+    limit = max(80, int(max_chars))
+    lines: list[str] = []
+    for turn in turns[-20:]:
+        role = "Ele" if getattr(turn, "role", "") == "user" else "Você"
+        content = " ".join(str(getattr(turn, "content", "") or "").split())
+        if not content:
+            continue
+        lines.append(f"- {role}: {content[:160]}")
+    new_block = "Conversa recente:\n" + ("\n".join(lines) or "- (sem falas)")
+    if len(new_block) >= limit:
+        return new_block[:limit]
+    if existing:
+        room = max(40, limit - len(new_block) - 18)
+        prev = existing[:room].rstrip()
+        if prev:
+            return (prev + "\n\n" + new_block)[:limit]
+    return new_block[:limit]
+
+
+def _summary_context(
+    session: str, base_recent_limit: int
+) -> tuple[dict[str, object] | None, int]:
+    if not settings.memory.rolling_summary:
+        return None, base_recent_limit
+    summary = memory.get_summary(session)
+    if summary:
+        pending = memory.count_turns_after(
+            session, int(summary.get("last_turn_id") or 0)
+        )
+        return summary, max(base_recent_limit, pending)
+    total = memory.count_all_turns(session)
+    cap = max(
+        base_recent_limit,
+        int(settings.memory.summary_keep_turns)
+        + int(settings.memory.summary_trigger_turns)
+        + 4,
+    )
+    return None, max(base_recent_limit, min(total, cap))
 
 
 MAX_IMAGE_CHARS = 4_000_000

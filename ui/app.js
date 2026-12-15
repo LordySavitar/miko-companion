@@ -51,6 +51,10 @@
     btnLearning: $("#btnLearning"),
     btnStyle: $("#btnStyle"),
     styleSummary: $("#styleSummary"),
+    rollingSummaryEnabled: $("#rollingSummaryEnabled"),
+    btnSummaryRefresh: $("#btnSummaryRefresh"),
+    btnSummaryClear: $("#btnSummaryClear"),
+    summaryText: $("#summaryText"),
     noteKind: $("#noteKind"),
     noteText: $("#noteText"),
     btnNoteAdd: $("#btnNoteAdd"),
@@ -3259,6 +3263,67 @@
     }
   }
 
+  async function refreshSummary() {
+    if (!el.summaryText) return;
+    try {
+      const response = await fetch(
+        "/api/memory/summary?session=" + encodeURIComponent(session)
+      );
+      if (!response.ok) return;
+      const data = await response.json();
+      if (el.rollingSummaryEnabled) {
+        el.rollingSummaryEnabled.checked = Boolean(data.enabled);
+      }
+      const summary = data.summary;
+      if (summary && summary.content) {
+        const covered = summary.turns_covered || 0;
+        const when = summary.updated_at ? " · " + formatAuditTime(summary.updated_at) : "";
+        el.summaryText.textContent =
+          "Resumo rolante (" + covered + " fala(s) antigas" + when + "):\n" + summary.content;
+      } else {
+        el.summaryText.textContent =
+          "Sem resumo ainda — ele é criado quando a conversa passa da janela recente.";
+      }
+    } catch (_) {
+      /* resumo é opcional na tela */
+    }
+  }
+
+  async function toggleRollingSummary() {
+    const enabled = Boolean(el.rollingSummaryEnabled && el.rollingSummaryEnabled.checked);
+    try {
+      const response = await fetch("/api/memory/rolling", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      addNotice(data.enabled ? "Resumo rolante ativado." : "Resumo rolante desativado.");
+      await refreshSummary();
+    } catch (err) {
+      if (el.rollingSummaryEnabled) el.rollingSummaryEnabled.checked = !enabled;
+      addNotice("Não consegui salvar o resumo rolante: " + err.message, "error");
+    }
+  }
+
+  async function clearSummary() {
+    if (!confirm("Limpar o resumo rolante desta conversa? O histórico completo continua guardado.")) {
+      return;
+    }
+    try {
+      const response = await fetch(
+        "/api/memory/summary?session=" + encodeURIComponent(session),
+        { method: "DELETE" }
+      );
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      addNotice("Resumo desta conversa limpo.");
+      await refreshSummary();
+    } catch (err) {
+      addNotice("Não consegui limpar o resumo: " + err.message, "error");
+    }
+  }
+
   async function addNote() {
     const content = el.noteText ? el.noteText.value.trim() : "";
     if (!content) {
@@ -4143,6 +4208,7 @@
       refreshToolAudit().catch(() => {});
       refreshSkills().catch(() => {});
       refreshNotes().catch(() => {});
+      refreshSummary().catch(() => {});
       refreshPushStatus().catch(() => {});
       refreshLocalStatus();
       refreshVisionStatus();
@@ -4151,6 +4217,13 @@
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
+    if (el.rollingSummaryEnabled) {
+      el.rollingSummaryEnabled.addEventListener("change", toggleRollingSummary);
+    }
+    if (el.btnSummaryRefresh) {
+      el.btnSummaryRefresh.addEventListener("click", () => refreshSummary());
+    }
+    if (el.btnSummaryClear) el.btnSummaryClear.addEventListener("click", clearSummary);
     if (el.btnNoteAdd) el.btnNoteAdd.addEventListener("click", addNote);
     if (el.btnNoteRefresh) el.btnNoteRefresh.addEventListener("click", () => refreshNotes());
     if (el.noteText) {

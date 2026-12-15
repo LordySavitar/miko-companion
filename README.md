@@ -709,6 +709,22 @@ compatibilidade) e guarda o resumo em `digests` por sessão, mostrando os últim
 tela. `POST /api/memory/wipe` também apaga notas e resumos. Rotas: `GET/POST /api/memory/notes`,
 `PUT/DELETE /api/memory/notes/{id}`.
 
+**Resumo rolante da conversa** (`memory.rolling_summary=true`, tabela `summaries` no
+`data/memory.db`): quando as falas antigas saem da janela verbatim (padrão: últimas 6 + gatilho de
+4 falas além disso), a Miko atualiza um resumo estruturado por sessão — assuntos, combinados,
+pendências e tom — e o injeta no prompt como `# Resumo da conversa anterior`, sem apagar o
+histórico original (FTS/embeddings continuam podendo recuperar detalhes). A atualização usa a LLM
+quando disponível e cai em um resumo determinístico local (`Conversa recente:`) no modo offline ou
+se a chamada falhar. O prompt agora tem **orçamento explícito de tokens**: primeiro descarta as
+falas mais antigas da janela e depois comprime blocos opcionais (memória de relacionamento,
+resumo, fatos, lembranças, aprendizados e resultado de ferramenta), protegendo `local.num_ctx=4096`
+e reduzindo custo na nuvem; a última fala do usuário é sempre preservada.
+
+- **Configurações → Memória**: liga/desliga o resumo rolante, mostra o resumo atual com quantas
+  falas antigas ele cobre e permite **Limpar resumo desta conversa** (o histórico completo fica).
+- Rotas: `GET/DELETE /api/memory/summary?session=...`, `POST /api/memory/rolling` (`enabled`).
+  `POST /api/memory/wipe` apaga também os resumos.
+
 **Proatividade opt-in** (`proactive.enabled=false` por padrão, estado em `data/proactive.json`):
 em **Configurações → Proatividade** você liga/desliga, escolhe intensidade (`leve` só retoma
 assuntos em aberto; `media` também manda um “oi” de vez em quando), horário silencioso
@@ -1159,13 +1175,23 @@ tests/
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
-- [ ] Casa: Kasa/Tapo, MQTT e descoberta automática (mDNS/SSDP)
-- [ ] Casa: Bluetooth LE (bleak/GATT) com allowlist e perfis por UUID
-- [ ] Casa: cenas avançadas, sensores e automações
+- [x] Resumo rolante da conversa + orçamento de contexto para contextos longos
+
+### Próximas etapas (ordem sugerida)
+
+- [ ] **Presença expressiva local — Modo música ambiente**: detecção local de música (DSP/`numpy`,
+      sem tokens/nuvem), balanço no ritmo e expressão suave no avatar; opt-in no microfone.
+- [ ] **Presença expressiva local — Desktop pet em PiP**: janela flutuante always-on-top via
+      Document Picture-in-Picture (Chrome/Edge), reaproveitando avatar, expressões e modo música;
+      wrapper nativo (Tauri/Electron) só depois, se fizer sentido.
+- [ ] **Casa inteligente — descoberta + MQTT**: primeiro passo de maior alcance, testável com
+      simuladores/broker local.
+- [ ] **Casa inteligente — Kasa/Tapo**: credenciais locais e confirmação de risco existentes.
+- [ ] **Casa inteligente — Bluetooth LE**: `bleak` com allowlist por UUID.
+- [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push.
+- [ ] **Memória/recuperação**: embeddings leves calibrados (tamanho real do cache, reindexação e
+      benchmark pt-BR).
 - [ ] Visão local em 8 GB com Qwen2.5-VL 3B (opção de qualidade)
-- [ ] Embeddings leves (model2vec/e5-small ONNX) para recall semântico
-- [ ] Resumo rolante da conversa para contextos longos
-- [ ] Desktop pet (janela always-on-top)
 - [ ] Discord/Telegram
 - [ ] Voz clonada local (Piper treinado ou XTTS)
 

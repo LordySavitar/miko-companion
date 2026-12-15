@@ -138,6 +138,10 @@ DEFAULTS: dict[str, Any] = {
         "recall_facts": 8,
         "recent_turns": 12,
         "relationship_limit": 8,
+        "rolling_summary": True,
+        "summary_keep_turns": 6,
+        "summary_trigger_turns": 4,
+        "summary_max_chars": 1400,
     },
     "proactive": {
         "enabled": False,
@@ -354,6 +358,10 @@ class MemoryConfig:
     recall_facts: int = 8
     recent_turns: int = 12
     relationship_limit: int = 8
+    rolling_summary: bool = True
+    summary_keep_turns: int = 6
+    summary_trigger_turns: int = 4
+    summary_max_chars: int = 1400
 
 
 @dataclass
@@ -587,6 +595,26 @@ class Settings:
             except json.JSONDecodeError:
                 raw = {}
         raw["avatar"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_memory(self, *, rolling_summary: bool | None = None) -> None:
+        """Persiste opções de memória (resumo rolante) sem perder o resto."""
+        cfg = self.memory
+        if rolling_summary is not None:
+            cfg.rolling_summary = bool(rolling_summary)
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("memory")
+        if not isinstance(block, dict):
+            block = {}
+        block["rolling_summary"] = bool(cfg.rolling_summary)
+        raw["memory"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
