@@ -274,6 +274,7 @@ class Style:
             f"- Emojis: {EMOJI_PROMPT.get(profile.emojis, EMOJI_PROMPT['poucos'])}.",
             f"- Formalidade: {FORMALITY_PROMPT.get(profile.formality, FORMALITY_PROMPT['informal'])}.",
             f"- Humor: {HUMOR_PROMPT.get(profile.humor, HUMOR_PROMPT[1])}.",
+            "- Evite repetir aberturas e bordões; soe natural e varie o jeito de começar.",
         ]
         if profile.nickname:
             lines.append(f'- Chame o usuário de "{profile.nickname}".')

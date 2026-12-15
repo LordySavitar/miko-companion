@@ -107,6 +107,7 @@ def test_prompt_block_has_precedence_and_budget(style):
     assert "1 a 2 frases" in block
     assert "Mi" in block
     assert "política" in block
+    assert "Evite repetir aberturas" in block
     assert len(block.splitlines()) <= 12
 
 

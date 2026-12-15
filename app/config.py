@@ -605,6 +605,42 @@ class Settings:
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
 
+    def save_tts_kokoro_voice(self, voice: str) -> None:
+        """Persiste a voz pt-BR do Kokoro no settings.json."""
+        self.tts.kokoro_voice = voice
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("tts")
+        if not isinstance(block, dict):
+            block = {}
+        block["kokoro_voice"] = voice
+        raw["tts"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_tts_piper_model(self, model: str) -> None:
+        """Persiste a voz do Piper (nome do .onnx ou caminho) no settings.json."""
+        self.tts.piper_model = model
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("tts")
+        if not isinstance(block, dict):
+            block = {}
+        block["piper_model"] = model
+        raw["tts"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
     @property
     def bind_host(self) -> str:
         return self.network.host if self.network.enabled else self.host

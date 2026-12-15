@@ -75,6 +75,10 @@ class KokoroEngine:
     def label(self) -> str:
         return f"Kokoro · {self.voice}"
 
+    def set_voice(self, voice: str) -> None:
+        with self._lock:
+            self.voice = (voice or DEFAULT_VOICE).strip() or DEFAULT_VOICE
+
     def _espeak_config(self) -> object:
         import espeakng_loader
         from kokoro_onnx.config import EspeakConfig
@@ -99,7 +103,9 @@ class KokoroEngine:
         )
         log.info("Kokoro carregado (%s)", self.voice)
 
-    def synthesize(self, text: str, speed: float = 1.0) -> tuple[bytes, str]:
+    def synthesize(
+        self, text: str, speed: float = 1.0, voice: str | None = None
+    ) -> tuple[bytes, str]:
         with self._lock:
             self._load()
             engine = self._engine
@@ -107,7 +113,7 @@ class KokoroEngine:
                 raise RuntimeError("Kokoro não inicializado")
             samples, sample_rate = engine.create(  # type: ignore[attr-defined]
                 text,
-                self.voice,
+                voice or self.voice,
                 speed=max(0.8, min(1.2, float(speed))),
                 lang="pt-br",
             )

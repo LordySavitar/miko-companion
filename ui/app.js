@@ -749,28 +749,64 @@
         );
       });
       if (cfg.offline_ready) {
-        addVoiceButton(
-          target,
-          "Voz offline (Piper)",
-          cfg.offline_label || "Piper",
-          cfg.backend === "piper",
-          (button) => {
-            previewVoice("piper", button);
-            selectTtsBackend("piper");
-          }
-        );
+        const piperVoices = Array.isArray(cfg.piper_voices)
+          ? cfg.piper_voices
+          : [];
+        if (!piperVoices.length) {
+          addVoiceButton(
+            target,
+            "Voz offline (Piper)",
+            cfg.offline_label || "Piper",
+            cfg.backend === "piper",
+            (button) => {
+              previewVoice("piper", button);
+              selectTtsBackend("piper");
+            }
+          );
+        } else {
+          piperVoices.forEach((item) => {
+            addVoiceButton(
+              target,
+              "Piper · " + (item.label || item.id),
+              "Ouvir e usar " + (item.label || item.id),
+              cfg.backend === "piper" && Boolean(item.active),
+              (button) => {
+                previewVoice("piper", button, item.id);
+                applyVoiceChoice("piper", item.id);
+              }
+            );
+          });
+        }
       }
       if (cfg.kokoro_ready) {
-        addVoiceButton(
-          target,
-          "Kokoro (" + (cfg.kokoro_voice || "pf_dora") + ")",
-          "Local, expressivo; ~565 MB de RAM",
-          cfg.backend === "kokoro",
-          (button) => {
-            previewVoice("kokoro", button);
-            selectTtsBackend("kokoro");
-          }
-        );
+        const kokoroVoices = Array.isArray(cfg.kokoro_voices)
+          ? cfg.kokoro_voices
+          : [];
+        const voices = kokoroVoices.length
+          ? kokoroVoices
+          : [
+              {
+                id: cfg.kokoro_voice || "pf_dora",
+                label: cfg.kokoro_voice || "pf_dora",
+                gender: "",
+              },
+            ];
+        voices.forEach((item) => {
+          const label =
+            "Kokoro · " +
+            (item.label || item.id) +
+            (item.gender ? " (" + item.gender + ")" : "");
+          addVoiceButton(
+            target,
+            label,
+            "Local, expressivo; ~565 MB de RAM",
+            cfg.backend === "kokoro" && Boolean(item.active),
+            (button) => {
+              previewVoice("kokoro", button, item.id);
+              applyVoiceChoice("kokoro", item.id);
+            }
+          );
+        });
       }
       if (cfg.sapi_ready) {
         addVoiceButton(
@@ -785,6 +821,40 @@
         );
       }
     });
+  }
+
+  async function applyVoiceChoice(engine, voice) {
+    const path =
+      engine === "kokoro" ? "/api/tts/kokoro-voice" : "/api/tts/piper-voice";
+    try {
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voice }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      let state = data;
+      if (config && config.tts && config.tts.backend !== engine) {
+        const backendResponse = await fetch("/api/tts/backend", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ backend: engine }),
+        });
+        const backendData = await backendResponse.json().catch(() => ({}));
+        if (!backendResponse.ok) {
+          throw new Error(backendData.detail || "HTTP " + backendResponse.status);
+        }
+        state = backendData;
+      }
+      if (config) config.tts = state;
+      fillSettings();
+      addNotice("Voz ativa: " + voiceLabel() + ".");
+    } catch (err) {
+      addNotice("Não consegui trocar a voz: " + err.message, "error");
+      renderTtsBackends();
+      renderVoiceSamples();
+    }
   }
 
   async function selectTtsBackend(backend) {
@@ -828,21 +898,23 @@
     }
   }
 
-  async function previewVoice(profile, button) {
+  async function previewVoice(profile, button, voice) {
     const wasPlaying = button.classList.contains("playing");
     document.querySelectorAll(".voice-samples button").forEach((b) => b.classList.remove("playing"));
     player.stopPreview();
     if (wasPlaying) return;
     button.classList.add("playing");
+    const params = new URLSearchParams({ profile });
+    if (voice) params.set("voice", voice);
     try {
       player.stop();
       await player.preview(
-        "/api/tts/preview?profile=" + encodeURIComponent(profile),
+        "/api/tts/preview?" + params.toString(),
         () => button.classList.remove("playing")
       );
     } catch (err) {
       button.classList.remove("playing");
-      addNotice("Não consegui tocar a voz " + profile + ": " + err.message, "error");
+      addNotice("Não consegui tocar a voz " + (voice || profile) + ": " + err.message, "error");
     }
   }
 
@@ -2005,11 +2077,25 @@
     el.input.style.height = Math.min(el.input.scrollHeight, 132) + "px";
   }
 
+  function activeVoiceName(cfg, key) {
+    const match = (cfg[key] || []).find((item) => item && item.active);
+    return match ? match.label || match.id : "";
+  }
+
   function voiceLabel() {
     const cfg = (config && config.tts) || {};
     if (!cfg.enabled) return "só texto";
-    if (cfg.backend === "piper") return cfg.voice || "Piper";
-    if (cfg.backend === "kokoro") return cfg.kokoro_voice || cfg.voice || "pf_dora";
+    if (cfg.backend === "piper") {
+      return activeVoiceName(cfg, "piper_voices") || cfg.voice || "Piper";
+    }
+    if (cfg.backend === "kokoro") {
+      return (
+        activeVoiceName(cfg, "kokoro_voices") ||
+        cfg.kokoro_voice ||
+        cfg.voice ||
+        "pf_dora"
+      );
+    }
     if (cfg.backend === "sapi") return cfg.sapi_voice || cfg.voice || "SAPI";
     const match = (cfg.profiles || []).find((p) => p.id === cfg.profile);
     if (match) return match.label;
@@ -2019,8 +2105,8 @@
   function voiceChipLabel() {
     const cfg = (config && config.tts) || {};
     if (!cfg.enabled) return "sem voz";
-    if (cfg.backend === "kokoro") return "Kokoro";
-    if (cfg.backend === "piper") return "Piper";
+    if (cfg.backend === "kokoro") return "Kokoro · " + voiceLabel();
+    if (cfg.backend === "piper") return "Piper · " + voiceLabel();
     if (cfg.backend === "sapi") return "SAPI";
     const match = (cfg.profiles || []).find((p) => p.id === cfg.profile);
     if (match) return match.label;

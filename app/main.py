@@ -65,7 +65,7 @@ from .tools import (
     ToolRunner,
     build_registry,
 )
-from .tts import BACKENDS, PROFILES, TTS
+from .tts import BACKENDS, KOKORO_VOICE_IDS, PROFILES, TTS
 from .usage import Usage
 from .vision import Vision, VisionError, VisionResult
 
@@ -270,6 +270,10 @@ class TTSProfileIn(BaseModel):
 
 class TTSBackendIn(BaseModel):
     backend: str = "auto"
+
+
+class TTSVoiceIn(BaseModel):
+    voice: str = ""
 
 
 class VisionConfigIn(BaseModel):
@@ -1467,7 +1471,9 @@ async def reset_usage() -> dict[str, object]:
 
 
 @app.get("/api/tts/preview")
-async def preview_voice(profile: str = Query("current")) -> Response:
+async def preview_voice(
+    profile: str = Query("current"), voice: str = Query("")
+) -> Response:
     chosen = None if profile in ("", "current", "ativa") else profile
     if chosen and chosen not in PROFILES and chosen not in (
         "offline",
@@ -1476,11 +1482,42 @@ async def preview_voice(profile: str = Query("current")) -> Response:
         "sapi",
     ):
         raise HTTPException(status_code=404, detail="Perfil de voz desconhecido.")
-    result = await tts.preview(chosen)
+    selected = voice.strip()
+    if selected:
+        if chosen == "kokoro":
+            if selected not in KOKORO_VOICE_IDS:
+                raise HTTPException(status_code=404, detail="Voz Kokoro desconhecida.")
+        elif chosen in ("offline", "piper"):
+            if tts.piper_voice_path(selected) is None:
+                raise HTTPException(status_code=404, detail="Voz Piper não encontrada.")
+        else:
+            selected = ""
+    result = await tts.preview(chosen, voice=selected) if selected else await tts.preview(chosen)
     if not result:
         raise HTTPException(status_code=503, detail="TTS desativado ou indisponível no momento.")
     data, mime = result
     return Response(content=data, media_type=mime)
+
+
+@app.post("/api/tts/kokoro-voice")
+async def set_tts_kokoro_voice(payload: TTSVoiceIn) -> dict[str, object]:
+    voice = payload.voice.strip()
+    if voice not in KOKORO_VOICE_IDS:
+        raise HTTPException(status_code=404, detail="Voz Kokoro desconhecida.")
+    tts.set_kokoro_voice(voice)
+    settings.save_tts_kokoro_voice(voice)
+    return {"ok": True, **tts.describe()}
+
+
+@app.post("/api/tts/piper-voice")
+async def set_tts_piper_voice(payload: TTSVoiceIn) -> dict[str, object]:
+    voice = payload.voice.strip()
+    path = tts.piper_voice_path(voice)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Voz Piper não encontrada.")
+    tts.set_piper_voice(voice)
+    settings.save_tts_piper_model(tts.cfg.piper_model)
+    return {"ok": True, **tts.describe()}
 
 
 @app.post("/api/tts/profile")

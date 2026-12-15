@@ -217,7 +217,7 @@ OPENROUTER_API_KEY=sk-or-v1-...
   - **Automático**: Edge → Piper → Kokoro → SAPI;
   - **Edge**: só nuvem (precisa de internet; o texto vai para a Microsoft);
   - **Piper**: só local (CPU, sem internet);
-  - **Kokoro**: local, ONNX, mais expressivo que o Piper (`pf_dora`);
+  - **Kokoro**: local, ONNX, mais expressivo que o Piper (3 vozes pt-BR);
   - **Windows SAPI**: só a voz do Windows;
   - **Nenhum**: só texto.
   O **Modo local** força Piper/Kokoro/SAPI mesmo que o motor esteja em Edge/Automático.
@@ -230,8 +230,13 @@ OPENROUTER_API_KEY=sk-or-v1-...
   Listar todas: `python -m edge_tts --list-voices | findstr pt-BR`.
 - **Piper** (offline, prioridade local): modelo neural leve e natural. É o motor local
   principal, no Windows e no Linux/macOS. Na sua instalação: `pt_BR-helena-medium`.
-- **Kokoro** (offline, opcional): Kokoro-82M em ONNX/CPU, sem PyTorch. Voz `pf_dora`;
-  mais entonação que o Piper, com ~350 MB de modelo e ~565 MB de RAM quando carregado.
+  O seletor lista **todos os `.onnx` instalados** em `data/models/piper/` (cada voz pode ser
+  ouvida e escolhida; a escolha fica em `tts.piper_model`).
+- **Kokoro** (offline, opcional): Kokoro-82M em ONNX/CPU, sem PyTorch. O `voices-v1.0.bin`
+  já traz 3 vozes pt-BR: `pf_dora` (Dora, feminina, padrão), `pm_alex` (Alex, masculina) e
+  `pm_santa` (Santa, masculina). O seletor mostra chips com prévia para cada uma e salva em
+  `tts.kokoro_voice`. Mais entonação que o Piper, com ~350 MB de modelo e ~565 MB de RAM
+  quando carregado. Frases longas (10–20+ tokens) rendem melhor que interjeições isoladas.
 - **SAPI** (reserva no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
   usada se o Piper não estiver disponível ou falhar. Não baixa modelo.
 - **none**: só texto.
@@ -250,8 +255,9 @@ botão **▶ Ouvir**, no desktop e no celular.
 
 ### Kokoro pt-BR (local, opcional)
 
-O **Kokoro-82M** roda em ONNX/CPU, sem PyTorch, com a voz feminina `pf_dora`. Ele fica no meio
-entre o Piper (mais rápido, mais neutro) e o edge (mais natural, mas lento/variável).
+O **Kokoro-82M** roda em ONNX/CPU, sem PyTorch, com 3 vozes pt-BR (`pf_dora` feminina,
+`pm_alex` e `pm_santa` masculinas). Ele fica no meio entre o Piper (mais rápido, mais neutro)
+e o edge (mais natural, mas lento/variável).
 
 Para instalar/rodar:
 
@@ -262,7 +268,11 @@ python scripts\bench_kokoro.py   # opcional: benchmark e WAVs de amostra
 ```
 
 - **Configurações → Voz → Motor de voz → Kokoro**: ativa a voz local.
-- **▶ Kokoro (pf_dora)**: ouve/ativa sem sair da tela.
+- **▶ Kokoro · Dora/Alex/Santa**: cada chip ouve e ativa a voz sem sair da tela; escolher uma
+  voz já troca o motor para Kokoro e persiste em `settings.json`.
+- Rotas: `GET /api/tts/preview?profile=kokoro&voice=pm_alex`,
+  `POST /api/tts/kokoro-voice` e `POST /api/tts/piper-voice` (a voz Piper escolhida fica em
+  `tts.piper_model`; a prévia aceita `voice=pt_BR-helena-medium`).
 - Cache separado por motor/voz/velocidade; o ritmo da personalidade vira `speed`.
 - 100% local, sem tokens e sem internet.
 - Carregamento sob demanda: o modelo só entra na RAM quando Kokoro é usado.
@@ -671,6 +681,12 @@ limita os tokens do modelo local. No modo local, as respostas prontas encurtam, 
 usam o apelido. O ritmo entra na chave do cache de áudio, então o áudio antigo não é reaproveitado
 com a velocidade errada. Nada é inferido de conversa aleatória: só comandos claros e o botão de
 importar.
+
+A persona base (`config/persona.md`) orienta reação antes da solução, no máximo uma pergunta de
+acompanhamento, variação de aberturas (sem “Claro!”/frases de assistente), exemplos curtos de tom
+e uso natural de ferramentas/habilidades (sem virar relatório). O bloco de resultado de
+ferramenta pede para liderar pelo achado e evitar a pergunta genérica “o que você gostaria de
+fazer?”; o horário do dia entra no prompt para a saudação se ajustar sem forçar.
 
 ### Casa inteligente local (Wi-Fi)
 

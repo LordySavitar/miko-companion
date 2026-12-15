@@ -529,3 +529,213 @@ def test_describe_reports_offline_voice(env, monkeypatch):
     assert info["offline_ready"] is True
     assert "Piper" in str(info["offline_label"])
     assert info["backend"] == "auto"
+
+
+def test_piper_lists_voices_and_selects(env):
+    piper_dir, voice_dir = env
+    (piper_dir / ("piper.exe" if tts_service.sys.platform == "win32" else "piper")).write_bytes(b"exe")
+    for name in ("pt_BR-helena-medium", "pt_BR-faber-medium"):
+        (voice_dir / f"{name}.onnx").write_bytes(b"onnx")
+
+    tts = TTS(_settings())
+    voices = tts.piper_voice_items()
+    assert [item["id"] for item in voices] == [
+        "pt_BR-faber-medium",
+        "pt_BR-helena-medium",
+    ]
+    faber = next(item for item in voices if item["id"] == "pt_BR-faber-medium")
+    assert faber["label"] == "Faber (medium)"
+    helena = next(item for item in voices if item["id"] == "pt_BR-helena-medium")
+    assert helena["active"] is True
+    assert tts.piper_model().name == "pt_BR-helena-medium.onnx"
+    assert "Helena (medium)" in tts.offline_label()
+
+    path = tts.set_piper_voice("pt_BR-faber-medium")
+    assert path.name == "pt_BR-faber-medium.onnx"
+    assert tts.cfg.piper_model == "pt_BR-faber-medium.onnx"
+    assert tts.piper_model().name == "pt_BR-faber-medium.onnx"
+    assert tts.piper_voice_path("pt_BR-faber-medium").name == "pt_BR-faber-medium.onnx"
+    assert next(
+        item for item in tts.piper_voice_items() if item["id"] == "pt_BR-faber-medium"
+    )["active"] is True
+    with pytest.raises(ValueError):
+        tts.set_piper_voice("nao-existe")
+
+    configured = TTS(_settings(piper_model="pt_BR-faber-medium"))
+    assert configured.piper_model().name == "pt_BR-faber-medium.onnx"
+
+
+def test_kokoro_lists_ptbr_voices_and_selects(env, monkeypatch):
+    tts = TTS(_settings(backend="kokoro"))
+    monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
+    info = tts.describe()
+    assert [item["id"] for item in info["kokoro_voices"]] == [
+        "pf_dora",
+        "pm_alex",
+        "pm_santa",
+    ]
+    assert next(
+        item for item in info["kokoro_voices"] if item["id"] == "pf_dora"
+    )["active"] is True
+
+    chosen = tts.set_kokoro_voice("pm_alex")
+    assert chosen == "pm_alex"
+    assert tts.cfg.kokoro_voice == "pm_alex"
+    assert tts._kokoro.voice == "pm_alex"
+    assert "pm_alex" in tts.kokoro_label()
+    assert next(
+        item for item in tts.describe()["kokoro_voices"] if item["id"] == "pm_alex"
+    )["active"] is True
+    with pytest.raises(ValueError):
+        tts.set_kokoro_voice("voz-invalida")
+
+
+def test_preview_voice_override_does_not_change_active_voice(env, monkeypatch):
+    piper_dir, voice_dir = env
+    (piper_dir / ("piper.exe" if tts_service.sys.platform == "win32" else "piper")).write_bytes(b"exe")
+    for name in ("pt_BR-helena-medium", "pt_BR-faber-medium"):
+        (voice_dir / f"{name}.onnx").write_bytes(b"onnx")
+    kokoro = TTS(_settings(backend="kokoro"))
+    monkeypatch.setattr(kokoro, "kokoro_ready", lambda: True)
+    kokoro_calls = []
+
+    def fake_kokoro(text, speed, voice=None):
+        kokoro_calls.append(voice)
+        return b"RIFF" + b"\x00" * 40, "audio/wav"
+
+    monkeypatch.setattr(kokoro._kokoro, "synthesize", fake_kokoro)
+    result = asyncio.run(kokoro.preview("kokoro", voice="pm_alex"))
+    assert result is not None and result[1] == "audio/wav"
+    assert kokoro_calls == ["pm_alex"]
+    assert kokoro.cfg.kokoro_voice == "pf_dora"
+
+    piper = TTS(_settings(backend="piper"))
+    piper_calls = []
+
+    def fake_piper(text, length_scale=1.0, model_path=None):
+        piper_calls.append(model_path.name if model_path else None)
+        return b"RIFF" + b"\x00" * 40, "audio/wav"
+
+    monkeypatch.setattr(piper, "_piper_synth", fake_piper)
+    result = asyncio.run(piper.preview("piper", voice="pt_BR-faber-medium"))
+    assert result is not None and result[1] == "audio/wav"
+    assert piper_calls == ["pt_BR-faber-medium.onnx"]
+    assert piper.cfg.piper_model == ""
+
+
+def test_tts_voice_api(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(
+        main.settings,
+        "save_tts_kokoro_voice",
+        lambda voice: saved.update(kokoro=voice),
+    )
+    monkeypatch.setattr(
+        main.settings,
+        "save_tts_piper_model",
+        lambda model: saved.update(piper=model),
+    )
+    monkeypatch.setattr(
+        main.tts,
+        "set_kokoro_voice",
+        lambda voice: saved.update(kokoro_mem=voice) or voice,
+    )
+    monkeypatch.setattr(
+        main.tts,
+        "piper_voice_path",
+        lambda voice: Path("pt_BR-faber-medium.onnx")
+        if voice == "pt_BR-faber-medium"
+        else None,
+    )
+
+    def fake_set_piper(voice):
+        saved["piper_mem"] = voice
+        main.settings.tts.piper_model = "pt_BR-faber-medium.onnx"
+        return Path("pt_BR-faber-medium.onnx")
+
+    monkeypatch.setattr(main.settings.tts, "piper_model", "")
+    monkeypatch.setattr(main.tts, "set_piper_voice", fake_set_piper)
+    monkeypatch.setattr(
+        main.tts,
+        "describe",
+        lambda: {"kokoro_voice": "pm_alex", "piper_voice": "pt_BR-faber-medium"},
+    )
+
+    with TestClient(main.app) as client:
+        good = client.post("/api/tts/kokoro-voice", json={"voice": "pm_alex"})
+        assert good.status_code == 200
+        assert good.json()["kokoro_voice"] == "pm_alex"
+        assert saved["kokoro"] == "pm_alex"
+        assert saved["kokoro_mem"] == "pm_alex"
+
+        bad_kokoro = client.post(
+            "/api/tts/kokoro-voice", json={"voice": "voz-invalida"}
+        )
+        assert bad_kokoro.status_code == 404
+
+        good_piper = client.post(
+            "/api/tts/piper-voice", json={"voice": "pt_BR-faber-medium"}
+        )
+        assert good_piper.status_code == 200
+        assert good_piper.json()["piper_voice"] == "pt_BR-faber-medium"
+        assert saved["piper"] == "pt_BR-faber-medium.onnx"
+        assert saved["piper_mem"] == "pt_BR-faber-medium"
+
+        bad_piper = client.post(
+            "/api/tts/piper-voice", json={"voice": "nao-existe"}
+        )
+        assert bad_piper.status_code == 404
+
+
+def test_preview_voice_query_validates_and_forwards(monkeypatch):
+    seen = {}
+
+    async def fake_preview(profile=None, *, voice=None):
+        seen.update(profile=profile, voice=voice)
+        return b"RIFF" + b"\x00" * 40, "audio/wav"
+
+    monkeypatch.setattr(main.tts, "preview", fake_preview)
+    monkeypatch.setattr(
+        main.tts,
+        "piper_voice_path",
+        lambda voice: Path("pt_BR-faber-medium.onnx")
+        if voice == "pt_BR-faber-medium"
+        else None,
+    )
+    with TestClient(main.app) as client:
+        kokoro = client.get("/api/tts/preview?profile=kokoro&voice=pm_alex")
+        assert kokoro.status_code == 200
+        assert seen == {"profile": "kokoro", "voice": "pm_alex"}
+
+        piper = client.get("/api/tts/preview?profile=piper&voice=pt_BR-faber-medium")
+        assert piper.status_code == 200
+        assert seen == {"profile": "piper", "voice": "pt_BR-faber-medium"}
+
+        bad = client.get("/api/tts/preview?profile=kokoro&voice=nao-existe")
+        assert bad.status_code == 404
+
+
+def test_save_tts_voices_persists(monkeypatch, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "tts": {"backend": "kokoro"},
+                "llm": {"model": "teste"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "SETTINGS_FILE", settings_file)
+
+    settings = Settings()
+    settings.save_tts_kokoro_voice("pm_alex")
+    settings.save_tts_piper_model("pt_BR-faber-medium.onnx")
+
+    data = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert data["tts"]["kokoro_voice"] == "pm_alex"
+    assert data["tts"]["piper_model"] == "pt_BR-faber-medium.onnx"
+    assert data["tts"]["backend"] == "kokoro"
+    assert data["llm"]["model"] == "teste"
+    assert settings.tts.kokoro_voice == "pm_alex"
+    assert settings.tts.piper_model == "pt_BR-faber-medium.onnx"

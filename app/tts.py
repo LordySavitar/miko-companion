@@ -85,6 +85,26 @@ BACKENDS: dict[str, str] = {
     "none": "Nenhum (só texto)",
 }
 
+# Vozes pt-BR presentes em voices-v1.0.bin do Kokoro-82M.
+KOKORO_VOICES: tuple[dict[str, str], ...] = (
+    {"id": "pf_dora", "label": "Dora", "gender": "feminina"},
+    {"id": "pm_alex", "label": "Alex", "gender": "masculina"},
+    {"id": "pm_santa", "label": "Santa", "gender": "masculina"},
+)
+KOKORO_VOICE_IDS = {item["id"] for item in KOKORO_VOICES}
+
+
+def piper_voice_label(path: Path) -> str:
+    """Nome amigável para um arquivo `pt_BR-helena-medium.onnx`."""
+    stem = path.stem
+    parts = stem.split("-")
+    if len(parts) >= 3 and "_" in parts[0]:
+        name = parts[1].replace("_", " ").strip().title()
+        quality = " ".join(parts[2:]).strip()
+        if name:
+            return f"{name} ({quality})" if quality else name
+    return stem
+
 
 def shift_rate(rate: str, delta: int) -> str:
     """Soma um percentual ao rate do edge-tts (ex.: '+8%' com -15 → '-7%')."""
@@ -202,21 +222,100 @@ class TTS:
                 continue
         return None
 
-    def piper_model(self) -> Path | None:
-        if self.cfg.piper_model:
-            path = Path(self.cfg.piper_model)
-            if path.is_file():
-                return path
+    @staticmethod
+    def _resolve_piper_candidate(configured: str) -> Path | None:
+        raw = (configured or "").strip()
+        if not raw:
+            return None
+        candidate = Path(raw)
+        names = [candidate]
+        if candidate.suffix.lower() != ".onnx":
+            names.append(candidate.with_name(candidate.name + ".onnx"))
+        for name in names:
+            if name.is_absolute():
+                options = [name]
+            else:
+                options = [ROOT / name, name, PIPER_VOICE_DIR / name]
+            for option in options:
+                try:
+                    if option.is_file():
+                        return option
+                except OSError:
+                    continue
+        return None
+
+    def piper_models(self) -> list[Path]:
         try:
-            voices = sorted(PIPER_VOICE_DIR.glob("*.onnx"))
+            voices = [path for path in PIPER_VOICE_DIR.glob("*.onnx") if path.is_file()]
         except OSError:
             voices = []
+        voices.sort(key=lambda path: path.name.lower())
+        configured = self._resolve_piper_candidate(self.cfg.piper_model)
+        if configured is not None and not any(
+            self._same_path(configured, voice) for voice in voices
+        ):
+            voices.insert(0, configured)
+        return voices
+
+    @staticmethod
+    def _same_path(left: Path, right: Path) -> bool:
+        try:
+            return left.resolve() == right.resolve()
+        except OSError:
+            return str(left) == str(right)
+
+    def piper_model(self) -> Path | None:
+        configured = self._resolve_piper_candidate(self.cfg.piper_model)
+        if configured is not None:
+            return configured
+        voices = self.piper_models()
         if not voices:
             return None
         for voice in voices:
             if "helena" in voice.name.lower():
                 return voice
         return voices[0]
+
+    def piper_voice_path(self, voice_id: str) -> Path | None:
+        key = (voice_id or "").strip().lower()
+        if not key:
+            return None
+        for path in self.piper_models():
+            if path.stem.lower() == key or path.name.lower() == key:
+                return path
+        return None
+
+    def piper_voice_items(self) -> list[dict[str, object]]:
+        current = self.piper_model()
+        items: list[dict[str, object]] = []
+        for path in self.piper_models():
+            items.append(
+                {
+                    "id": path.stem,
+                    "label": piper_voice_label(path),
+                    "active": bool(current and self._same_path(path, current)),
+                }
+            )
+        return items
+
+    def set_piper_voice(self, voice_id: str) -> Path:
+        path = self.piper_voice_path(voice_id)
+        if path is None:
+            raise ValueError("Voz Piper não encontrada.")
+        try:
+            local = path.parent.resolve() == PIPER_VOICE_DIR.resolve()
+        except OSError:
+            local = False
+        self.cfg.piper_model = path.name if local else str(path)
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        with self._piper_lock:
+            if self._piper_voice_key != key:
+                self._piper_voice = None
+                self._piper_voice_key = None
+        return path
 
     def piper_ready(self) -> bool:
         return self.piper_bin() is not None and self.piper_model() is not None
@@ -225,7 +324,7 @@ class TTS:
         model = self.piper_model()
         if self.piper_bin() is None or model is None:
             return "Piper não instalado"
-        return "Piper · " + model.stem
+        return "Piper · " + piper_voice_label(model)
 
     def kokoro_ready(self) -> bool:
         return self._kokoro.available()
@@ -235,6 +334,26 @@ class TTS:
 
     def kokoro_reason(self) -> str:
         return self._kokoro.reason_unavailable() or "disponível"
+
+    def kokoro_voice_items(self) -> list[dict[str, object]]:
+        current = self.cfg.kokoro_voice or "pf_dora"
+        return [
+            {
+                "id": item["id"],
+                "label": item["label"],
+                "gender": item["gender"],
+                "active": current == item["id"],
+            }
+            for item in KOKORO_VOICES
+        ]
+
+    def set_kokoro_voice(self, voice: str) -> str:
+        chosen = (voice or "").strip()
+        if chosen not in KOKORO_VOICE_IDS:
+            raise ValueError("Voz Kokoro desconhecida.")
+        self.cfg.kokoro_voice = chosen
+        self._kokoro.set_voice(chosen)
+        return chosen
 
     # ------------------------------------------------------------------- SAPI
 
@@ -446,9 +565,12 @@ class TTS:
             "last_engine": self.last_engine,
             "offline_ready": self.piper_ready(),
             "offline_label": self.offline_label(),
+            "piper_voice": model.stem if model else "",
+            "piper_voices": self.piper_voice_items(),
             "kokoro_ready": self.kokoro_ready(),
             "kokoro_label": self.kokoro_label(),
             "kokoro_voice": self.cfg.kokoro_voice,
+            "kokoro_voices": self.kokoro_voice_items(),
             "kokoro_reason": self.kokoro_reason(),
             "sapi_ready": self.sapi_ready(),
             "sapi_voice": self.sapi_voice(),
@@ -495,6 +617,7 @@ class TTS:
         force_sapi: bool = False,
         force_kokoro: bool = False,
         force_edge: bool = False,
+        voice_override: str | None = None,
     ) -> tuple[bytes, str] | None:
         text = text.strip()
         forced = force_edge or force_piper or force_sapi or force_kokoro
@@ -513,12 +636,21 @@ class TTS:
             sapi_rate = "0%"
             sapi_pitch = "0%"
             speed = float(self.cfg.kokoro_speed or 1.0)
+            kokoro_override: str | None = None
+            piper_override: Path | None = None
+            piper_model_path: Path | None = None
             if engine == "edge":
                 voice, rate, pitch, volume = self._params(profile)
                 if rate_delta:
                     rate = shift_rate(rate, rate_delta)
             elif engine == "kokoro":
-                voice = self.cfg.kokoro_voice or "pf_dora"
+                if voice_override in KOKORO_VOICE_IDS:
+                    kokoro_override = str(voice_override)
+                voice = (
+                    kokoro_override
+                    or self.cfg.kokoro_voice
+                    or "pf_dora"
+                )
                 speed = max(0.8, min(1.2, speed * (1 + rate_delta / 100.0)))
             elif engine == "sapi":
                 voice = self.sapi_voice() or ""
@@ -526,11 +658,14 @@ class TTS:
                 sapi_rate = sapi_rate_for(rate_delta)
             else:
                 length_scale = length_scale_for(rate_delta)
+                if voice_override:
+                    piper_override = self.piper_voice_path(voice_override)
+                piper_model_path = piper_override or self.piper_model()
 
             model = ""
             version = ""
             if engine == "piper":
-                model = str(self.piper_model() or "")
+                model = str(piper_model_path or "")
                 version = PIPER_CACHE_VERSION
             elif engine == "kokoro":
                 model = str(self._kokoro.model_path)
@@ -549,12 +684,21 @@ class TTS:
                 if engine == "edge":
                     result = await self._edge_synth(text, voice, rate, pitch, volume)
                 elif engine == "kokoro":
-                    result = await asyncio.to_thread(
-                        self._kokoro.synthesize, text, speed
-                    )
+                    if kokoro_override:
+                        result = await asyncio.to_thread(
+                            self._kokoro.synthesize, text, speed, kokoro_override
+                        )
+                    else:
+                        result = await asyncio.to_thread(
+                            self._kokoro.synthesize, text, speed
+                        )
                 elif engine == "sapi":
                     result = await asyncio.to_thread(
                         self._sapi_synth, text, sapi_rate, sapi_pitch
+                    )
+                elif piper_override is not None:
+                    result = await asyncio.to_thread(
+                        self._piper_synth, text, length_scale, piper_override
                     )
                 else:
                     result = await asyncio.to_thread(self._piper_synth, text, length_scale)
@@ -588,13 +732,22 @@ class TTS:
             log.warning("TTS %s falhou; tentando alternativa: %s", engine, exc)
             self._warned[engine] = True
 
-    async def preview(self, profile: str | None = None) -> tuple[bytes, str] | None:
+    async def preview(
+        self, profile: str | None = None, *, voice: str | None = None
+    ) -> tuple[bytes, str] | None:
         if profile in ("sapi",):
             return await self.synth(PREVIEW_TEXT, force_sapi=True)
         if profile in ("kokoro",):
-            return await self.synth(PREVIEW_TEXT, force_kokoro=True)
+            return await self.synth(
+                PREVIEW_TEXT, force_kokoro=True, voice_override=voice
+            )
         if profile in ("offline", "piper"):
-            return await self.synth(PREVIEW_TEXT, offline=True, force_piper=True)
+            return await self.synth(
+                PREVIEW_TEXT,
+                offline=True,
+                force_piper=True,
+                voice_override=voice,
+            )
         if profile in PROFILES:
             # O perfil é do Edge; força o motor para o preview não sair com a
             # voz do backend atual (ex.: Kokoro).
@@ -699,9 +852,9 @@ class TTS:
             if out is not None:
                 out.unlink(missing_ok=True)
 
-    def _piper_voice_instance(self) -> object:
+    def _piper_voice_instance(self, model_path: Path | None = None) -> object:
         """Carrega (e reaproveita) a voz do Piper no processo."""
-        model = self.piper_model()
+        model = model_path or self.piper_model()
         if model is None:
             raise RuntimeError("voz do Piper não encontrada em data/models/piper")
         key = str(model.resolve())
@@ -725,12 +878,16 @@ class TTS:
             return voice
 
     def _piper_api_synth(
-        self, text: str, length_scale: float = 1.0
+        self, text: str, length_scale: float = 1.0, model_path: Path | None = None
     ) -> tuple[bytes, str] | None:
         """Síntese in-process (mais rápida e com acentos corretos no 1.8.0)."""
         from piper import SynthesisConfig
 
-        voice = self._piper_voice_instance()
+        voice = (
+            self._piper_voice_instance()
+            if model_path is None
+            else self._piper_voice_instance(model_path)
+        )
         buffer = io.BytesIO()
         with self._piper_lock:
             with wave.open(buffer, "wb") as wav:
@@ -745,11 +902,11 @@ class TTS:
         return data, "audio/wav"
 
     def _piper_cli_synth(
-        self, text: str, length_scale: float = 1.0
+        self, text: str, length_scale: float = 1.0, model_path: Path | None = None
     ) -> tuple[bytes, str] | None:
         """Reserva: usa o binário do Piper quando o pacote Python não existe."""
         binary = self.piper_bin()
-        model = self.piper_model()
+        model = model_path or self.piper_model()
         if binary is None:
             raise RuntimeError("Piper não encontrado; rode a instalação da base local")
         if model is None:
@@ -786,8 +943,14 @@ class TTS:
         finally:
             out.unlink(missing_ok=True)
 
-    def _piper_synth(self, text: str, length_scale: float = 1.0) -> tuple[bytes, str] | None:
+    def _piper_synth(
+        self, text: str, length_scale: float = 1.0, model_path: Path | None = None
+    ) -> tuple[bytes, str] | None:
         try:
-            return self._piper_api_synth(text, length_scale)
+            if model_path is None:
+                return self._piper_api_synth(text, length_scale)
+            return self._piper_api_synth(text, length_scale, model_path)
         except ImportError:
-            return self._piper_cli_synth(text, length_scale)
+            if model_path is None:
+                return self._piper_cli_synth(text, length_scale)
+            return self._piper_cli_synth(text, length_scale, model_path)

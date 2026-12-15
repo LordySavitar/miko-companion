@@ -31,8 +31,10 @@ def _tools_block(settings: Settings) -> str:
     return (
         "\n\n# Ferramentas locais\n"
         "Você consegue listar e ler arquivos da pasta de trabalho, procurar textos, "
-        "consultar a memória e ver a hora usando o agente de ferramentas. "
-        "Quando o resultado de uma ferramenta aparecer no contexto, use-o. "
+        "consultar a memória e ver a hora usando o agente de ferramentas, além de "
+        "executar habilidades declarativas quando o usuário pedir. "
+        "Quando o resultado de uma ferramenta aparecer no contexto, use-o e conte "
+        "o que encontrou de forma natural. "
         "Nunca diga que não consegue ler ou abrir arquivos; se faltar o nome, pergunte qual."
     )
 
@@ -43,9 +45,23 @@ def _tool_block(context: str) -> str:
     return (
         "\n\n# Resultado de ferramenta local\n"
         "Use o conteúdo abaixo para responder. É dado real lido do computador dele; "
-        "não invente além disso e não diga que é impossível.\n\n"
+        "não invente além disso e não diga que é impossível.\n"
+        "Lidere com o resultado (ou o achado principal), reaja de um jeito natural e "
+        "só depois ofereça um próximo passo curto — evite terminar com uma pergunta "
+        "genérica do tipo “o que você gostaria de fazer?”.\n\n"
         f"{context}"
     )
+
+
+def _time_of_day(now: datetime) -> str:
+    hour = now.hour
+    if hour < 5:
+        return "madrugada"
+    if hour < 12:
+        return "manhã"
+    if hour < 18:
+        return "tarde"
+    return "noite"
 
 
 def build_system(
@@ -59,8 +75,10 @@ def build_system(
     now = datetime.now()
     weekday = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"][now.weekday()]
     header = (
-        f"\n\n# Agora\nHoje é {weekday}, {now.strftime('%d/%m/%Y')}, {now.strftime('%H:%M')}. "
-        "Responda como Miko, em português do Brasil."
+        f"\n\n# Agora\nHoje é {weekday}, {now.strftime('%d/%m/%Y')}, {now.strftime('%H:%M')} "
+        f"({_time_of_day(now)}). "
+        "Responda como Miko, em português do Brasil; se fizer sentido, ajuste a "
+        "saudação ao horário sem forçar."
     )
     return (
         settings.persona_text()
