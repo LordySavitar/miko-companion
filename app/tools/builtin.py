@@ -34,6 +34,10 @@ HOME_ACTIONS = (
     "left",
     "right",
     "select",
+    "volume_up",
+    "volume_down",
+    "mute",
+    "power",
     "launch_app",
 )
 
@@ -725,7 +729,8 @@ def builtin_tools() -> list[Tool]:
                         "description": (
                             "on, off, toggle, brightness, lock, unlock, open, close, "
                             "ou ações de TV: play_pause, next, previous, stop, home, "
-                            "back, up, down, left, right, select, launch_app."
+                            "back, up, down, left, right, select, volume_up, "
+                            "volume_down, mute, power, launch_app."
                         ),
                     },
                     "value": {

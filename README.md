@@ -795,15 +795,21 @@ pip install -r requirements-firetv.txt        # ou .\scripts\setup.ps1 -FireTV
    `{"apps":{"YouTube":"com.amazon.firebat","Netflix":"com.netflix.ninja"}}` para ajustar a
    allowlist de apps (já há YouTube, Netflix, Prime Video, Disney+ e Spotify por padrão).
 
-- **Controles:** play/pause, próximo/anterior, parar, home, voltar e direcional/OK (via API/agente),
-  **abrir apps da allowlist** e status (app atual/modelo, melhor esforço). No chat: `pausa o fire tv`,
-  `próximo no fire tv`, `abre o youtube na tv`.
+- **Controles:** play/pause, próximo/anterior, parar, home, voltar, direcional/OK, volume +/−,
+  mudo e power (via API/agente/controle remoto), **abrir apps da allowlist** e status
+  (app atual/modelo, melhor esforço). No chat: `pausa o fire tv`, `próximo no fire tv`,
+  `abre o youtube na tv`.
+- **Controle remoto no celular:** no cartão do Fire TV, o botão **📱 Controle remoto** abre uma
+  tela em tela cheia otimizada para toque (PWA/pareamento HTTPS): D-pad com OK, voltar, home,
+  mídia, volume/mudo, power e atalhos de apps, com feedback tátil e status ao vivo. A conexão ADB
+  fica em cache por aparelho (reconecta se a TV dormir) para os toques responderem mais rápido.
 - **Segurança:** o adaptador só aceita comandos fixos e packages da allowlist; nunca executa shell
   livre da LLM. Toda ação passa pelo `HomeService` com auditoria em `data/home.db`; a ferramenta do
   agente (`home_control`, permissão `home`) pede confirmação.
-- **Limitações:** volume/ligar a TV dependem de CEC/IR e não são garantidos no MVP; alguns apps
-  não expõem o app atual em `dumpsys` (status pode ficar vazio, mas os comandos funcionam). Manter
-  a Depuração ADB ligada dá acesso amplo ao dispositivo — use só na rede local confiável.
+- **Limitações:** volume/power dependem de CEC/configuração e podem não funcionar em todos os
+  Fire TV/TVs; alguns apps não expõem o app atual em `dumpsys` (status pode ficar vazio, mas os
+  comandos funcionam). Manter a Depuração ADB ligada dá acesso amplo ao dispositivo — use só na
+  rede local confiável.
 
 ### Echo / Alexa (opcional — nuvem opt-in, caminho rápido)
 
@@ -1344,7 +1350,7 @@ tests/
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
-- [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status e pareamento)
+- [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status, pareamento e controle remoto mobile)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI

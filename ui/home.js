@@ -44,6 +44,11 @@
     alexaStop: $("#alexaStop"),
     alexaAudit: $("#alexaAudit"),
     alexaBadge: $("#alexaBadge"),
+    remoteDialog: $("#firetvRemoteDialog"),
+    remoteTitle: $("#firetvRemoteTitle"),
+    remoteStatus: $("#firetvRemoteStatus"),
+    remoteClose: $("#firetvRemoteClose"),
+    remoteApps: $("#firetvRemoteApps"),
   };
 
   const KIND = {
@@ -59,6 +64,10 @@
 
   let snapshot = null;
   let alexaSnapshot = null;
+  let remoteDeviceId = null;
+  let remoteBusy = false;
+  let remoteReturnHome = false;
+  let remoteMessage = "";
 
   function notify(message, kind) {
     if (window.mikoNotice) window.mikoNotice(message, kind);
@@ -100,6 +109,116 @@
     renderAudit();
     renderPending();
     renderAlexa();
+    if (el.remoteDialog && el.remoteDialog.open) renderRemoteStatus();
+  }
+
+  function remoteDevice() {
+    if (!snapshot || !remoteDeviceId) return null;
+    return (snapshot.devices || []).find((item) => item.id === remoteDeviceId) || null;
+  }
+
+  function renderRemoteStatus() {
+    const device = remoteDevice();
+    if (!device) {
+      if (el.remoteStatus) el.remoteStatus.textContent = "Aparelho não encontrado";
+      return;
+    }
+    const state = device.state || {};
+    const parts = [];
+    if (state.online === false) parts.push("offline");
+    else parts.push("online");
+    if (state.current_app) parts.push("app " + state.current_app);
+    if (state.model) parts.push(state.model);
+    if (remoteBusy) parts.push("enviando…");
+    if (remoteMessage) parts.push(remoteMessage);
+    if (el.remoteTitle) el.remoteTitle.textContent = device.name || "Fire TV";
+    if (el.remoteStatus) el.remoteStatus.textContent = parts.join(" · ");
+  }
+
+  function renderRemoteApps(device) {
+    if (!el.remoteApps) return;
+    el.remoteApps.innerHTML = "";
+    const apps = (device && device.apps) || {};
+    const names = Object.keys(apps);
+    for (const name of names) {
+      const button = node("button", "", name);
+      button.type = "button";
+      button.title = "Abrir " + name + " (" + apps[name] + ")";
+      button.addEventListener("click", () => sendRemote("launch_app", name));
+      el.remoteApps.appendChild(button);
+    }
+  }
+
+  function setRemoteBusy(busy) {
+    remoteBusy = Boolean(busy);
+    if (!el.remoteDialog) return;
+    el.remoteDialog
+      .querySelectorAll("[data-remote-action], #firetvRemoteApps button")
+      .forEach((button) => {
+        button.disabled = remoteBusy;
+      });
+    renderRemoteStatus();
+  }
+
+  async function sendRemote(action, value) {
+    if (!remoteDeviceId || remoteBusy) return;
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate(12);
+      } catch (_) {
+        /* sem vibração neste aparelho */
+      }
+    }
+    remoteMessage = "";
+    setRemoteBusy(true);
+    try {
+      const data = await api(
+        "/api/home/devices/" + encodeURIComponent(remoteDeviceId) + "/action",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action,
+            value: value === undefined ? null : value,
+          }),
+        }
+      );
+      if (data.state) update(data.state);
+      remoteMessage = data.ok === false ? data.reply || "falhou" : "";
+      if (data.ok === false && data.reply) notify(data.reply, "error");
+    } catch (err) {
+      remoteMessage = err.message || "erro";
+      notify("Não consegui enviar ao Fire TV: " + err.message, "error");
+    } finally {
+      setRemoteBusy(false);
+    }
+  }
+
+  function openRemote(device) {
+    if (!el.remoteDialog || !device) return;
+    remoteDeviceId = device.id;
+    remoteBusy = false;
+    remoteMessage = "";
+    remoteReturnHome = Boolean(el.dialog && el.dialog.open);
+    if (el.dialog && el.dialog.open) el.dialog.close();
+    if (el.remoteApps) renderRemoteApps(device);
+    renderRemoteStatus();
+    if (!el.remoteDialog.open) {
+      if (typeof el.remoteDialog.showModal === "function") el.remoteDialog.showModal();
+      else el.remoteDialog.setAttribute("open", "");
+    }
+  }
+
+  function closeRemote() {
+    if (!el.remoteDialog) return;
+    if (el.remoteDialog.open) el.remoteDialog.close();
+    else {
+      el.remoteDialog.removeAttribute("open");
+      if (remoteReturnHome && el.dialog) {
+        remoteReturnHome = false;
+        if (!el.dialog.open) el.dialog.showModal();
+      }
+    }
   }
 
   function renderAlexa() {
@@ -410,6 +529,13 @@
       actions.appendChild(button);
     }
 
+    if (caps.includes("media") || device.kind === "tv") {
+      const remote = node("button", "primary", "📱 Controle remoto");
+      remote.type = "button";
+      remote.addEventListener("click", () => openRemote(device));
+      actions.appendChild(remote);
+    }
+
     const remove = node("button", "danger", "Remover");
     remove.type = "button";
     remove.addEventListener("click", async () => {
@@ -646,6 +772,24 @@
     el.alexaVolumeSet.addEventListener("click", setAlexaVolume);
   }
   if (el.alexaStop) el.alexaStop.addEventListener("click", stopAlexa);
+  if (el.remoteDialog) {
+    el.remoteDialog
+      .querySelectorAll("[data-remote-action]")
+      .forEach((button) => {
+        button.addEventListener("click", () =>
+          sendRemote(button.dataset.remoteAction)
+        );
+      });
+    el.remoteDialog.addEventListener("close", () => {
+      if (remoteReturnHome && el.dialog && !el.dialog.open) {
+        remoteReturnHome = false;
+        if (typeof el.dialog.showModal === "function") el.dialog.showModal();
+        refresh();
+      }
+      remoteReturnHome = false;
+    });
+  }
+  if (el.remoteClose) el.remoteClose.addEventListener("click", closeRemote);
 
   window.mikoHome = { open, update, refresh };
 })();

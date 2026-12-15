@@ -117,7 +117,9 @@ def test_firetv_adapter_status_and_media(fake_adb):
     assert fake_adb.state.keygen_called == 1
     assert fake_adb.state.transports[0].host == "192.168.0.50"
     assert fake_adb.state.transports[0].port == 5555
-    assert fake_adb.state.devices[0].closed is True
+    # A conexão fica em cache para o controle remoto responder mais rápido.
+    assert len(fake_adb.state.devices) == 1
+    assert fake_adb.state.devices[0].closed is False
 
     expected = {
         "play_pause": 85,
@@ -131,12 +133,18 @@ def test_firetv_adapter_status_and_media(fake_adb):
         "left": 21,
         "right": 22,
         "select": 23,
+        "volume_up": 24,
+        "volume_down": 25,
+        "mute": 164,
+        "power": 26,
     }
     for action, keyevent in expected.items():
         asyncio.run(adapter.execute(device, action))
         adb = fake_adb.state.devices[-1]
         assert adb.commands[-1] == f"input keyevent {keyevent}"
-        assert adb.closed is True
+    assert len(fake_adb.state.devices) == 1
+    adapter.close_connections()
+    assert fake_adb.state.devices[0].closed is True
 
 
 def test_firetv_launch_app_allowlist_and_address_rules(fake_adb):
@@ -182,6 +190,7 @@ def test_firetv_launch_app_allowlist_and_address_rules(fake_adb):
     allowed = FireTVAdapter(allowlist=["8.8.8.8/32"])
     assert allowed._parse_address(_tv_device(address="8.8.8.8")) == ("8.8.8.8", 5555)
 
+    adapter.close_connections()
     fake_adb.state.connect_result = False
     with pytest.raises(AdapterError, match="recusou"):
         asyncio.run(adapter.status(device))
@@ -189,6 +198,29 @@ def test_firetv_launch_app_allowlist_and_address_rules(fake_adb):
     fake_adb.state.connect_error = RuntimeError("sem rota")
     with pytest.raises(AdapterError, match="não consegui conectar"):
         asyncio.run(adapter.status(device))
+
+
+def test_firetv_reconnects_after_dropped_connection(fake_adb):
+    adapter = fake_adb.adapter
+    device = _tv_device()
+    state = asyncio.run(adapter.status(device))
+    assert state["online"] is True
+    first = fake_adb.state.devices[0]
+    calls = {"count": 0}
+    original = fake_adb.state.shell_handler
+
+    def flaky(command):
+        if command == "input keyevent 85":
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("conexão caiu")
+        return original(command)
+
+    fake_adb.state.shell_handler = flaky
+    asyncio.run(adapter.execute(device, "play_pause"))
+    assert len(fake_adb.state.devices) == 2
+    assert first.closed is True
+    assert fake_adb.state.devices[-1].commands[-1] == "input keyevent 85"
 
 
 def test_home_service_firetv_flow_chat_and_api(monkeypatch, tmp_path, fake_adb):

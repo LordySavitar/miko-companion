@@ -550,6 +550,10 @@ class HomeService:
             "left": "movi para a esquerda",
             "right": "movi para a direita",
             "select": "selecionei",
+            "volume_up": "aumentei o volume",
+            "volume_down": "abaixei o volume",
+            "mute": "alternei o mudo",
+            "power": "alternei o power",
         }
         if action == "launch_app":
             return f"abri {value} em {device.name}"

@@ -11,6 +11,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +44,10 @@ KEYEVENTS: dict[str, int] = {
     "left": 21,
     "right": 22,
     "select": 23,
+    "volume_up": 24,
+    "volume_down": 25,
+    "mute": 164,
+    "power": 26,
 }
 
 TV_ACTIONS: tuple[str, ...] = (*KEYEVENTS.keys(), "launch_app")
@@ -66,6 +71,8 @@ class FireTVAdapter:
             if key_path is not None
             else DATA_DIR / "firetv" / "adbkey"
         )
+        self._conn_lock = threading.Lock()
+        self._connections: dict[tuple[str, int], tuple[Any, Any]] = {}
 
     def _load_adb(self) -> Any:
         try:
@@ -135,46 +142,84 @@ class FireTVAdapter:
             raise AdapterError(f"o IP {ip} não está na rede local permitida")
         return str(ip), port
 
+    def _drop_connection_locked(self, key: tuple[str, int]) -> None:
+        entry = self._connections.pop(key, None)
+        if not entry:
+            return
+        adb = entry[0]
+        try:
+            adb.close()
+        except Exception as exc:  # noqa: BLE001 - fechamento é limpeza
+            log.debug("Fire TV: falha ao fechar ADB: %s", exc)
+
+    def close_connections(self) -> None:
+        """Fecha conexões ADB em cache (usado em testes/desligamento)."""
+        with self._conn_lock:
+            keys = list(self._connections)
+            for key in keys:
+                self._drop_connection_locked(key)
+
     def _with_device(self, device: Device, callback: Callable[[Any], Any]) -> Any:
         mod = self._load_adb()
         host, port = self._parse_address(device)
-        signer = self._ensure_signer(mod)
-        adb = mod.AdbDevice(mod.TcpTransport(host, port))
-        connected = False
-        try:
+        key = (host, port)
+        with self._conn_lock:
+            entry = self._connections.get(key)
+            if entry is not None:
+                adb, entry_mod = entry
+                if entry_mod is mod and getattr(adb, "available", True):
+                    try:
+                        return callback(adb)
+                    except AdapterError:
+                        self._drop_connection_locked(key)
+                        raise
+                    except Exception:  # noqa: BLE001 - conexão pode ter caído
+                        # Conexão caiu (TV dormiu/rede mudou): descarta e
+                        # reconecta uma vez antes de desistir.
+                        self._drop_connection_locked(key)
+                else:
+                    self._drop_connection_locked(key)
+
+            signer = self._ensure_signer(mod)
+            adb = mod.AdbDevice(mod.TcpTransport(host, port))
             try:
-                connected = bool(
-                    adb.connect(
-                        rsa_keys=[signer],
-                        transport_timeout_s=self.timeout,
-                        auth_timeout_s=min(10.0, self.timeout),
-                        read_timeout_s=self.timeout,
+                try:
+                    connected = bool(
+                        adb.connect(
+                            rsa_keys=[signer],
+                            transport_timeout_s=self.timeout,
+                            auth_timeout_s=min(10.0, self.timeout),
+                            read_timeout_s=self.timeout,
+                        )
                     )
-                )
-            except Exception as exc:
-                raise AdapterError(
-                    f"não consegui conectar ao Fire TV em {host}:{port}. "
-                    "Ative a Depuração ADB no Fire TV e aceite o aviso na TV "
-                    "(ou rode scripts/firetv_pair.py)."
-                ) from exc
-            if not connected:
-                raise AdapterError(
-                    f"o Fire TV em {host}:{port} recusou a conexão ADB. "
-                    "Ative a Depuração ADB no Fire TV e aceite o aviso de "
-                    "depuração na TV (ou rode scripts/firetv_pair.py)."
-                )
-            try:
-                return callback(adb)
-            except AdapterError:
-                raise
-            except Exception as exc:
-                raise AdapterError(f"o Fire TV falhou ao executar a ação: {exc}") from exc
-        finally:
-            if connected:
+                except Exception as exc:
+                    raise AdapterError(
+                        f"não consegui conectar ao Fire TV em {host}:{port}. "
+                        "Ative a Depuração ADB no Fire TV e aceite o aviso na TV "
+                        "(ou rode scripts/firetv_pair.py)."
+                    ) from exc
+                if not connected:
+                    raise AdapterError(
+                        f"o Fire TV em {host}:{port} recusou a conexão ADB. "
+                        "Ative a Depuração ADB no Fire TV e aceite o aviso de "
+                        "depuração na TV (ou rode scripts/firetv_pair.py)."
+                    )
+                try:
+                    result = callback(adb)
+                except AdapterError:
+                    raise
+                except Exception as exc:
+                    raise AdapterError(
+                        f"o Fire TV falhou ao executar a ação: {exc}"
+                    ) from exc
+            except Exception:
                 try:
                     adb.close()
-                except Exception as exc:  # noqa: BLE001 - fechamento é limpeza
+                except Exception as exc:  # noqa: BLE001 - limpeza
                     log.debug("Fire TV: falha ao fechar ADB: %s", exc)
+                raise
+            self._connections[key] = (adb, mod)
+            return result
 
     async def _call(self, device: Device, callback: Callable[[Any], Any]) -> Any:
         try:

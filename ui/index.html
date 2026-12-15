@@ -997,6 +997,44 @@
   </div>
 </dialog>
 
+<dialog id="firetvRemoteDialog" class="firetv-remote">
+  <div class="remote-head">
+    <div>
+      <strong id="firetvRemoteTitle">Fire TV</strong>
+      <span class="remote-status" id="firetvRemoteStatus">—</span>
+    </div>
+    <button type="button" class="icon" id="firetvRemoteClose" aria-label="Fechar controle">✕</button>
+  </div>
+  <div class="remote-row remote-top">
+    <button type="button" data-remote-action="power" title="Ligar/desligar (CEC — pode não funcionar)">⏻</button>
+    <button type="button" data-remote-action="back">↩ Voltar</button>
+    <button type="button" data-remote-action="home">🏠 Início</button>
+    <button type="button" data-remote-action="mute" title="Mudo">🔇</button>
+  </div>
+  <div class="remote-dpad">
+    <button type="button" class="up" data-remote-action="up" aria-label="Cima">▲</button>
+    <button type="button" class="left" data-remote-action="left" aria-label="Esquerda">◀</button>
+    <button type="button" class="ok" data-remote-action="select" aria-label="OK">OK</button>
+    <button type="button" class="right" data-remote-action="right" aria-label="Direita">▶</button>
+    <button type="button" class="down" data-remote-action="down" aria-label="Baixo">▼</button>
+  </div>
+  <div class="remote-row remote-media">
+    <button type="button" data-remote-action="previous" aria-label="Anterior">⏮</button>
+    <button type="button" data-remote-action="play_pause" aria-label="Play/Pause">▶/⏸</button>
+    <button type="button" data-remote-action="next" aria-label="Próximo">⏭</button>
+    <button type="button" data-remote-action="stop" aria-label="Parar">⏹</button>
+  </div>
+  <div class="remote-row remote-volume">
+    <button type="button" data-remote-action="volume_down">🔉 −</button>
+    <button type="button" data-remote-action="volume_up">🔊 +</button>
+  </div>
+  <div class="remote-apps" id="firetvRemoteApps"></div>
+  <p class="hint">
+    Toque para enviar via ADB local. Volume e power dependem de CEC/configuração e
+    podem não funcionar em todos os Fire TV/TVs.
+  </p>
+</dialog>
+
 <script src="/static/home.js"></script>
 <script src="/static/network.js"></script>
 <script src="/static/music-dance.js"></script>
