@@ -10,7 +10,7 @@ from typing import Any
 
 from ..config import DATA_DIR, Settings
 from . import intents
-from .adapters import AdapterError, HttpAdapter
+from .adapters import TV_ACTIONS, AdapterError, FireTVAdapter, HttpAdapter
 from .registry import CRITICAL_ACTIONS, Device, Registry
 
 log = logging.getLogger("miko.home")
@@ -40,11 +40,17 @@ class HomeService:
         settings: Settings,
         registry: Registry | None = None,
         adapter: HttpAdapter | None = None,
+        firetv_adapter: FireTVAdapter | None = None,
     ) -> None:
         self.settings = settings.home
         self.registry = registry or Registry(DATA_DIR / "home.db")
         self.adapter = adapter or HttpAdapter(
             timeout=self.settings.timeout,
+            allowlist=self.settings.allowlist,
+            allow_private=self.settings.allow_private,
+        )
+        self.firetv = firetv_adapter or FireTVAdapter(
+            timeout=max(8.0, float(self.settings.timeout)),
             allowlist=self.settings.allowlist,
             allow_private=self.settings.allow_private,
         )
@@ -75,9 +81,15 @@ class HomeService:
                 "prompt": self._pending.prompt,
                 "expires_in": max(0, int(self._pending.expires_at - time.monotonic())),
             }
+        devices: list[dict[str, Any]] = []
+        for device in self.registry.list_devices():
+            item = device.public()
+            if device.adapter == "firetv":
+                item["apps"] = self.firetv.apps_for(device)
+            devices.append(item)
         return {
             "enabled": self.settings.enabled,
-            "devices": [device.public() for device in self.registry.list_devices()],
+            "devices": devices,
             "rooms": self.registry.rooms(),
             "scenes": self.registry.list_scenes(),
             "audit": self.registry.list_audit(40),
@@ -85,6 +97,11 @@ class HomeService:
             "fake_device_url": self.settings.fake_device_url,
             "require_confirmation": self.settings.require_confirmation,
         }
+
+    def _adapter_for(self, device: Device) -> Any:
+        if device.adapter == "firetv":
+            return self.firetv
+        return self.adapter
 
     def audit(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.registry.list_audit(limit)
@@ -195,7 +212,7 @@ class HomeService:
         lines: list[str] = []
         for device in devices:
             try:
-                state = await self.adapter.status(device)
+                state = await self._adapter_for(device).status(device)
                 if state:
                     self.registry.update_state(device.id, state)
                     device.state = state
@@ -223,6 +240,8 @@ class HomeService:
             parts.append("aberto" if state["open"] else "fechado")
         if isinstance(state.get("temperature"), (int, float)):
             parts.append(f"{state['temperature']} °C")
+        if state.get("current_app"):
+            parts.append(f"app {state['current_app']}")
         if state.get("online") is False:
             parts.append("offline")
         detail = ", ".join(parts) if parts else "sem estado conhecido"
@@ -257,7 +276,7 @@ class HomeService:
                 failed.append(problem)
                 continue
             try:
-                await self.adapter.execute(device, action, value)
+                await self._adapter_for(device).execute(device, action, value)
                 state = await self._refresh(device)
                 if not state:
                     state = self._optimistic_state(device, action, value)
@@ -304,7 +323,7 @@ class HomeService:
 
     async def _refresh(self, device: Device) -> dict[str, Any]:
         try:
-            state = await self.adapter.status(device)
+            state = await self._adapter_for(device).status(device)
         except Exception:  # noqa: BLE001 - estado é melhor esforço
             return {}
         if state:
@@ -313,8 +332,8 @@ class HomeService:
         return state
 
     async def _prepare_action(
-        self, device: Device, action: str, value: int | None
-    ) -> tuple[str, int | None]:
+        self, device: Device, action: str, value: Any
+    ) -> tuple[str, Any]:
         if action not in ("brightness_up", "brightness_down"):
             return action, value
         state = device.state or {}
@@ -328,7 +347,7 @@ class HomeService:
         return "brightness", max(0, min(100, int(current) - delta))
 
     def _optimistic_state(
-        self, device: Device, action: str, value: int | None
+        self, device: Device, action: str, value: Any
     ) -> dict[str, Any]:
         state = dict(device.state or {})
         if action == "on":
@@ -346,6 +365,11 @@ class HomeService:
             state["open"] = True
         elif action == "close":
             state["open"] = False
+        elif action == "launch_app" and value is not None:
+            state["online"] = True
+            state["current_app"] = str(value)
+        elif action in TV_ACTIONS:
+            state["online"] = True
         return state
 
     # --------------------------------------------------------------- confirmação
@@ -405,6 +429,18 @@ class HomeService:
             return "lock" in capabilities or device.kind == "lock"
         if action in ("open", "close"):
             return "open_close" in capabilities or device.kind == "garage"
+        if action in TV_ACTIONS:
+            if action == "launch_app":
+                return (
+                    "apps" in capabilities
+                    or device.kind == "tv"
+                    or device.adapter == "firetv"
+                )
+            return (
+                "media" in capabilities
+                or device.kind == "tv"
+                or device.adapter == "firetv"
+            )
         return action == "status"
 
     def _validate(self, device: Device, action: str) -> str | None:
@@ -428,7 +464,7 @@ class HomeService:
         self,
         device_id: str,
         action: str,
-        value: int | None = None,
+        value: Any = None,
         confirmed: bool = False,
     ) -> HomeResult:
         async with self._lock_for_loop():
@@ -483,7 +519,7 @@ class HomeService:
             ),
         }
 
-    def _done_phrase(self, device: Device, action: str, value: int | None) -> str:
+    def _done_phrase(self, device: Device, action: str, value: Any) -> str:
         if action == "on":
             verb = "acendi" if device.kind == "light" else "liguei"
             return f"{verb} {device.name}"
@@ -502,4 +538,21 @@ class HomeService:
             return f"abri {device.name}"
         if action == "close":
             return f"fechei {device.name}"
+        phrases = {
+            "play_pause": "pausei/continuei",
+            "next": "avancei",
+            "previous": "voltei",
+            "stop": "parei",
+            "home": "fui para a tela inicial",
+            "back": "voltei",
+            "up": "movi para cima",
+            "down": "movi para baixo",
+            "left": "movi para a esquerda",
+            "right": "movi para a direita",
+            "select": "selecionei",
+        }
+        if action == "launch_app":
+            return f"abri {value} em {device.name}"
+        if action in phrases:
+            return f"{phrases[action]} em {device.name}"
         return f"executei {action} em {device.name}"

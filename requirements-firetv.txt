@@ -1,0 +1,3 @@
+# Controle local do Fire TV via ADB over TCP (Apache-2.0).
+# Instale com: pip install -r requirements-firetv.txt
+adb-shell>=0.4.4

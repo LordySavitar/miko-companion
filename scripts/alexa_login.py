@@ -413,6 +413,19 @@ async def connect(args: argparse.Namespace) -> int:
             ok = await browser_login()
         if not ok:
             return 2
+        # Salva a conta/cookie no settings.json antes de listar/escolher o
+        # dispositivo: se o usuário interromper a escolha, a Miko já reconhece
+        # o e-mail e o cookie na próxima atualização.
+        try:
+            early = Settings.load()
+            early.save_alexa(
+                enabled=True if args.enable else None,
+                provider="alexapy",
+                email=email,
+                amazon_url=url,
+            )
+        except Exception as exc:  # noqa: BLE001 - o salvamento final tenta de novo
+            print(f"Aviso ao salvar configuração inicial: {exc}")
         return await finish()
     finally:
         await _close_login(login)

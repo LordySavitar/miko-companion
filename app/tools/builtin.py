@@ -14,7 +14,28 @@ MAX_READ_CHARS = 8000
 MAX_RESULT_LINES = 30
 MAX_DIFF_CHARS = 4000
 WRITE_MODES = ("create", "overwrite", "append")
-HOME_ACTIONS = ("on", "off", "toggle", "brightness", "lock", "unlock", "open", "close")
+HOME_ACTIONS = (
+    "on",
+    "off",
+    "toggle",
+    "brightness",
+    "lock",
+    "unlock",
+    "open",
+    "close",
+    "play_pause",
+    "next",
+    "previous",
+    "stop",
+    "home",
+    "back",
+    "up",
+    "down",
+    "left",
+    "right",
+    "select",
+    "launch_app",
+)
 
 
 def _human_size(size: int) -> str:
@@ -412,11 +433,22 @@ async def home_control(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if action not in HOME_ACTIONS:
         return ToolResult(False, f"Ação inválida: {action}.", error="invalid_action")
     value = args.get("value")
-    if value is not None and not isinstance(value, int):
-        return ToolResult(False, "O valor precisa ser um número inteiro.", error="invalid_value")
-    if action == "brightness" and (value is None or not (0 <= value <= 100)):
+    if action == "brightness":
+        if not isinstance(value, int) or not (0 <= value <= 100):
+            return ToolResult(
+                False, "Para brilho, informe um valor de 0 a 100.", error="invalid_value"
+            )
+    elif action == "launch_app":
+        if not isinstance(value, str) or not value.strip():
+            return ToolResult(
+                False,
+                "Para abrir um app, informe o nome permitido (ex.: YouTube).",
+                error="invalid_value",
+            )
+        value = value.strip()
+    elif value is not None and not isinstance(value, (int, str)):
         return ToolResult(
-            False, "Para brilho, informe um valor de 0 a 100.", error="invalid_value"
+            False, "O valor precisa ser um número inteiro ou texto.", error="invalid_value"
         )
     try:
         device = _home_device(ctx, str(args.get("device") or ""))
@@ -690,11 +722,16 @@ def builtin_tools() -> list[Tool]:
                     },
                     "action": {
                         "type": "string",
-                        "description": "on, off, toggle, brightness, lock, unlock, open ou close.",
+                        "description": (
+                            "on, off, toggle, brightness, lock, unlock, open, close, "
+                            "ou ações de TV: play_pause, next, previous, stop, home, "
+                            "back, up, down, left, right, select, launch_app."
+                        ),
                     },
                     "value": {
-                        "type": "integer",
-                        "description": "Valor opcional; obrigatório para brightness (0–100).",
+                        "description": (
+                            "Valor opcional: brilho 0–100, ou nome do app para launch_app."
+                        )
                     },
                 },
                 "required": ["device", "action"],

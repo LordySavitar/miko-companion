@@ -1,7 +1,9 @@
 import asyncio
 import importlib.util
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -280,11 +282,13 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
 
     saved = {}
+    saved_calls = []
 
     class FakeSettings:
         alexa = SimpleNamespace(enabled=True)
 
         def save_alexa(self, **kwargs):
+            saved_calls.append(dict(kwargs))
             saved.update(kwargs)
 
     monkeypatch.setattr(module, "DATA_DIR", tmp_path)
@@ -313,6 +317,9 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
         "default_device": "G000",
     }
     assert "senha-secreta" not in json.dumps(saved)
+    assert saved_calls and saved_calls[0]["email"] == "user@example.com"
+    assert saved_calls[0]["provider"] == "alexapy"
+    assert len(saved_calls) >= 2
     assert created["proxies"] and created["proxies"][0].started
     assert created["proxies"][0].stopped
     assert created["logins"][0].password == ""
@@ -366,6 +373,52 @@ def test_alexa_login_script_direct_unknown_status(tmp_path, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert code == 2
     assert "login pelo navegador" in out
+
+
+def test_alexa_service_reloads_external_settings(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps({"alexa": {"enabled": False, "provider": "alexapy", "email": ""}}),
+        encoding="utf-8",
+    )
+    settings = Settings()
+    settings.alexa.email = ""
+    settings.alexa.enabled = False
+    service = AlexaService(
+        settings,
+        data_dir=tmp_path / "alexa",
+        settings_path=settings_file,
+    )
+    monkeypatch.setattr(service, "_import_alexapy", lambda: SimpleNamespace())
+    assert service.snapshot()["ready"] is False
+
+    storage = tmp_path / "alexa" / ".storage"
+    storage.mkdir(parents=True, exist_ok=True)
+    cookie = storage / "alexa_media.user@example.com.cookies"
+    cookie.write_text("sessao", encoding="utf-8")
+    settings_file.write_text(
+        json.dumps(
+            {
+                "alexa": {
+                    "enabled": True,
+                    "provider": "alexapy",
+                    "email": "user@example.com",
+                    "amazon_url": "amazon.com.br",
+                    "default_device": "G000",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    future = time.time_ns() + 2_000_000_000
+    os.utime(settings_file, ns=(future, future))
+    snapshot = service.snapshot()
+    assert snapshot["email"] == "user@example.com"
+    assert snapshot["default_device"] == "G000"
+    assert snapshot["linked"] is True
+    assert snapshot["ready"] is True
+    assert settings.alexa.email == "user@example.com"
+    assert settings.alexa.default_device == "G000"
 
 
 def test_snapshot_disabled_and_local_option(monkeypatch, tmp_path):

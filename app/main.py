@@ -464,7 +464,7 @@ class HomeDeviceIn(BaseModel):
 
 class HomeActionIn(BaseModel):
     action: str
-    value: int | None = None
+    value: int | str | None = None
 
 
 class HomeConfirmIn(BaseModel):

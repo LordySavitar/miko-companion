@@ -1302,8 +1302,9 @@ dialog.library.dragging { outline: 2px dashed var(--accent); outline-offset: -8p
   white-space: nowrap;
 }
 .home-state { margin: 0; color: var(--muted); font-size: 12.5px; }
-.home-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.home-card-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .home-card-actions button { padding: 7px 10px; font-size: 12px; }
+.home-apps-label { font-size: 11px; color: var(--muted); }
 .home-brightness { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .home-brightness input { flex: 1; accent-color: var(--accent); }
 .home-alexa {

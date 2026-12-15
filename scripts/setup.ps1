@@ -1,7 +1,8 @@
 param(
     [switch]$STT,
     [switch]$Piper,
-    [switch]$Alexa
+    [switch]$Alexa,
+    [switch]$FireTV
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,6 +62,11 @@ if ($Piper) {
 if ($Alexa) {
     Write-Host "  instalando AlexaPy (integracao Echo/Alexa opcional)..." -ForegroundColor DarkGray
     & $python -m pip install -r requirements-alexa.txt
+}
+
+if ($FireTV) {
+    Write-Host "  instalando adb-shell (controle local do Fire TV opcional)..." -ForegroundColor DarkGray
+    & $python -m pip install -r requirements-firetv.txt
 }
 
 if (-not (Test-Path .env)) {

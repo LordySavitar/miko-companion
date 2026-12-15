@@ -69,7 +69,9 @@ def _offline_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(
         main,
         "alexa_service",
-        AlexaService(main.settings, data_dir=tmp_path / "alexa"),
+        AlexaService(
+            main.settings, data_dir=tmp_path / "alexa", sync_settings=False
+        ),
     )
     monkeypatch.setattr(
         main,

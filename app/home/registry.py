@@ -23,6 +23,7 @@ CAPABILITIES_BY_KIND: dict[str, list[str]] = {
     "heater": ["on_off", "temperature"],
     "sensor": ["status"],
     "generic": ["on_off"],
+    "tv": ["media", "apps", "status"],
 }
 
 CRITICAL_KINDS = {"lock", "garage", "heater", "stove"}

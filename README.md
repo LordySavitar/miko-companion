@@ -773,6 +773,38 @@ Rotas: `GET /api/home`, `GET/POST /api/home/devices`, `DELETE /api/home/devices/
 A descoberta automática de aparelhos de casa (SSDP/Kasa) ainda é um stub nesta versão:
 cadastre o IP manualmente. O mDNS é usado apenas para o endereço `miko.local` do próprio servidor.
 
+### Fire TV Stick Lite (controle local via ADB)
+
+O adaptador `firetv` controla o Fire TV pela **rede local via ADB over TCP** (porta 5555), sem
+nuvem. Requer a dependência opcional `adb-shell` (Apache-2.0):
+
+```powershell
+pip install -r requirements-firetv.txt        # ou .\scripts\setup.ps1 -FireTV
+```
+
+**Pareamento (uma vez):**
+1. No Fire TV, ative **Configurações → Meu Fire TV → Opções do desenvolvedor → Depuração ADB**.
+2. No PC, rode:
+   ```powershell
+   python scripts\firetv_pair.py --host 192.168.0.50
+   ```
+3. Quando o aviso de depuração aparecer na TV, aceite com o controle remoto. O script gera uma
+   chave RSA local em `data\firetv\adbkey` (fora do git) e confirma a conexão.
+4. Na Miko, abra **🏠 Casa → Adicionar aparelho**: nome (ex.: `Fire TV`), tipo **TV / Fire TV**,
+   adaptador **Fire TV (ADB local)** e o IP do Fire TV. Opcionalmente, em Configuração JSON:
+   `{"apps":{"YouTube":"com.amazon.firebat","Netflix":"com.netflix.ninja"}}` para ajustar a
+   allowlist de apps (já há YouTube, Netflix, Prime Video, Disney+ e Spotify por padrão).
+
+- **Controles:** play/pause, próximo/anterior, parar, home, voltar e direcional/OK (via API/agente),
+  **abrir apps da allowlist** e status (app atual/modelo, melhor esforço). No chat: `pausa o fire tv`,
+  `próximo no fire tv`, `abre o youtube na tv`.
+- **Segurança:** o adaptador só aceita comandos fixos e packages da allowlist; nunca executa shell
+  livre da LLM. Toda ação passa pelo `HomeService` com auditoria em `data/home.db`; a ferramenta do
+  agente (`home_control`, permissão `home`) pede confirmação.
+- **Limitações:** volume/ligar a TV dependem de CEC/IR e não são garantidos no MVP; alguns apps
+  não expõem o app atual em `dumpsys` (status pode ficar vazio, mas os comandos funcionam). Manter
+  a Depuração ADB ligada dá acesso amplo ao dispositivo — use só na rede local confiável.
+
 ### Echo / Alexa (opcional — nuvem opt-in, caminho rápido)
 
 O **Echo Dot** não expõe uma API local oficial de controle. O caminho rápido implementado é um
@@ -1230,6 +1262,7 @@ app/
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
     intents.py   comandos em português (determinísticos)
     service.py   permissões, confirmação, execução e auditoria
+    adapters/firetv.py  Fire TV local via ADB (mídia, apps allowlist, status)
   alexa.py     Echo/Alexa opcional (AlexaPy na nuvem; provedor Matter local reservado)
   prompt.py    montagem do prompt
   tts.py       síntese de voz + cache
@@ -1244,7 +1277,7 @@ config/
   settings.example.json, local-models.json, avatars.json, persona.md
 scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
-  network-setup.ps1, network-off.ps1, serve-ca.ps1,
+  firetv_pair.py, network-setup.ps1, network-off.ps1, serve-ca.ps1,
   start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
@@ -1262,7 +1295,9 @@ tests/
   descoberta automática e Bluetooth LE ficam para as próximas fases.
 - Echo/Alexa usa o conector **opt-in na nuvem via AlexaPy** (não oficial, precisa de internet e
   conta Amazon; pode quebrar se a Amazon mudar a API). O provedor **Matter local** está apenas
-  reservado no seletor/roadmap por enquanto. Fire TV Stick Lite (ADB local) ainda está no roadmap.
+  reservado no seletor/roadmap por enquanto.
+- Fire TV Stick Lite usa **ADB local** (exige Depuração ADB aceita na TV e `adb-shell`); volume/ligação
+  da TV dependem de CEC/IR e o status do app atual é melhor esforço em alguns apps.
 - Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
   texto/TTS/casa funcionam, mas o app oferece apenas envio de áudio/foto pelo sistema.
 - O certificado é renovado no startup para o IP atual usando a mesma CA; `miko.local` é
@@ -1309,6 +1344,7 @@ tests/
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
+- [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status e pareamento)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
@@ -1321,8 +1357,6 @@ tests/
 
 - [ ] **Casa inteligente — descoberta + MQTT**: primeiro passo de maior alcance, testável com
       simuladores/broker local.
-- [ ] **Casa inteligente — Fire TV Stick Lite (ADB local)**: play/pause, próximo/anterior, abrir
-      apps permitidos e status, com allowlist, pareamento guiado (aceite na TV) e auditoria.
 - [ ] **Casa inteligente — Kasa/Tapo**: credenciais locais e confirmação de risco existentes.
 - [ ] **Casa inteligente — Bluetooth LE**: `bleak` com allowlist por UUID.
 - [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push

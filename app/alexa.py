@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .config import DATA_DIR, Settings
+from .config import DATA_DIR, SETTINGS_FILE, Settings
 
 log = logging.getLogger("miko.alexa")
 
@@ -163,9 +163,17 @@ class AlexaService:
         self,
         settings: Settings,
         data_dir: Path | None = None,
+        *,
+        sync_settings: bool = True,
+        settings_path: Path | None = None,
     ) -> None:
         self.settings = settings
         self.data_dir = Path(data_dir) if data_dir is not None else DATA_DIR / "alexa"
+        self._sync_settings = bool(sync_settings)
+        self._settings_path = (
+            Path(settings_path) if settings_path is not None else Path(SETTINGS_FILE)
+        )
+        self._settings_mtime = self._current_settings_mtime()
         self._login: Any = None
         self._alexapy: Any = None
         self._login_key: tuple[str, str] | None = None
@@ -176,6 +184,50 @@ class AlexaService:
         self._lock_loop: asyncio.AbstractEventLoop | None = None
 
     # ------------------------------------------------------------------ estado
+
+    def _current_settings_mtime(self) -> int | None:
+        try:
+            return self._settings_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _sync_config_from_disk(self) -> None:
+        """Recarrega o bloco alexa se o script externo alterou settings.json."""
+        if not self._sync_settings:
+            return
+        mtime = self._current_settings_mtime()
+        if mtime is None:
+            self._settings_mtime = None
+            return
+        if mtime == self._settings_mtime:
+            return
+        self._settings_mtime = mtime
+        try:
+            raw = json.loads(self._settings_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            return
+        block = raw.get("alexa") if isinstance(raw, dict) else None
+        if not isinstance(block, dict):
+            return
+        cfg = self.settings.alexa
+        if "enabled" in block:
+            cfg.enabled = bool(block.get("enabled"))
+        provider = str(block.get("provider") or cfg.provider).strip().lower()
+        if provider in ("alexapy", "local"):
+            cfg.provider = provider
+        if isinstance(block.get("email"), str):
+            cfg.email = block["email"].strip()
+        if isinstance(block.get("amazon_url"), str) and block["amazon_url"].strip():
+            cfg.amazon_url = block["amazon_url"].strip()
+        if isinstance(block.get("default_device"), str):
+            cfg.default_device = block["default_device"].strip()[:120]
+        try:
+            if block.get("timeout") is not None:
+                cfg.timeout = float(block["timeout"])
+        except (TypeError, ValueError):
+            pass
+        if not self._cookie_present(cfg.email):
+            self._devices = []
 
     def _lock_for_loop(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -282,6 +334,7 @@ class AlexaService:
         ]
 
     def describe(self) -> dict[str, Any]:
+        self._sync_config_from_disk()
         return {
             "enabled": bool(self.settings.alexa.enabled),
             "provider": self.settings.alexa.provider,
@@ -294,6 +347,7 @@ class AlexaService:
         }
 
     def snapshot(self) -> dict[str, Any]:
+        self._sync_config_from_disk()
         cfg = self.settings.alexa
         installed = self._installed()
         provider = cfg.provider if cfg.provider in ("alexapy", "local") else "alexapy"
@@ -356,6 +410,7 @@ class AlexaService:
             log.debug("alexa: falha ao fechar sessão antiga: %s", exc)
 
     async def _ensure_connection(self) -> tuple[Any, Any]:
+        self._sync_config_from_disk()
         cfg = self.settings.alexa
         if not cfg.enabled:
             raise AlexaError(
@@ -508,6 +563,7 @@ class AlexaService:
 
     async def list_devices(self, refresh: bool = False) -> list[dict[str, Any]]:
         async with self._lock_for_loop():
+            self._sync_config_from_disk()
             try:
                 if refresh or not self._devices:
                     login, mod = await self._ensure_connection()

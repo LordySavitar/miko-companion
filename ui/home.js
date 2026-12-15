@@ -54,6 +54,7 @@
     heater: "Aquecedor",
     sensor: "Sensor",
     generic: "Aparelho",
+    tv: "TV / Fire TV",
   };
 
   let snapshot = null;
@@ -307,8 +308,43 @@
     if ("locked" in state) parts.push(state.locked ? "trancada" : "destrancada");
     if ("open" in state) parts.push(state.open ? "aberto" : "fechado");
     if (typeof state.temperature === "number") parts.push(state.temperature + " °C");
+    if (state.current_app) parts.push("app " + state.current_app);
     if (state.online === false) parts.push("offline");
     return parts.join(" · ") || "sem estado";
+  }
+
+  function mediaActions(device) {
+    const row = node("div", "home-card-actions");
+    const buttons = [
+      ["previous", "⏮", "Anterior"],
+      ["play_pause", "▶/⏸", "Play/Pause"],
+      ["next", "⏭", "Próximo"],
+      ["stop", "⏹", "Parar"],
+      ["home", "🏠", "Tela inicial"],
+      ["back", "↩", "Voltar"],
+    ];
+    for (const [action, label, title] of buttons) {
+      const button = node("button", "", label);
+      button.type = "button";
+      button.title = title;
+      button.addEventListener("click", () => act(device, action));
+      row.appendChild(button);
+    }
+    const apps = device.apps || {};
+    const names = Object.keys(apps);
+    if (names.length) {
+      const appsRow = node("div", "home-card-actions");
+      appsRow.appendChild(node("span", "home-apps-label", "Apps:"));
+      for (const name of names) {
+        const button = node("button", "", name);
+        button.type = "button";
+        button.title = "Abrir " + name + " (" + apps[name] + ")";
+        button.addEventListener("click", () => act(device, "launch_app", name));
+        appsRow.appendChild(button);
+      }
+      return [row, appsRow];
+    }
+    return [row];
   }
 
   function renderDevices() {
@@ -390,6 +426,10 @@
     });
     actions.appendChild(remove);
     card.appendChild(actions);
+
+    if (caps.includes("media") || device.kind === "tv") {
+      for (const row of mediaActions(device)) card.appendChild(row);
+    }
 
     if (caps.includes("brightness")) {
       const row = node("label", "home-brightness");

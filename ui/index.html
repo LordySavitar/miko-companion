@@ -876,9 +876,11 @@
   </form>
   <div class="home-body">
     <p class="hint">
-      Controle luzes, tomadas e fechaduras direto na rede local. Nada sai da sua casa;
-      ações críticas pedem confirmação. Para testar sem aparelho, rode
-      <code>python scripts/fake_device.py</code> e toque em “Adicionar simulador”.
+      Controle luzes, tomadas, fechaduras e o Fire TV direto na rede local. Nada sai da sua
+      casa; ações críticas pedem confirmação. Para testar sem aparelho, rode
+      <code>python scripts/fake_device.py</code> e toque em “Adicionar simulador”. Para o
+      Fire TV, ative a Depuração ADB na TV e rode
+      <code>python scripts/firetv_pair.py --host 192.168.x.x</code> uma vez.
     </p>
     <div class="home-toolbar">
       <button type="button" class="primary" id="homeAddSimulator">Adicionar simulador</button>
@@ -971,6 +973,7 @@
             <option value="heater">Aquecedor</option>
             <option value="sensor">Sensor</option>
             <option value="generic">Genérico</option>
+            <option value="tv">TV / Fire TV</option>
           </select>
         </label>
         <label>Adaptador
@@ -979,13 +982,14 @@
             <option value="shelly">Shelly</option>
             <option value="tasmota">Tasmota</option>
             <option value="http">HTTP genérico</option>
+            <option value="firetv">Fire TV (ADB local)</option>
           </select>
         </label>
-        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50"></label>
+        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50 ou IP do Fire TV"></label>
         <label>Apelidos <input id="homeAliases" placeholder="luz da sala, abajur"></label>
-        <label class="home-config-label">Configuração JSON (HTTP genérico)
+        <label class="home-config-label">Configuração JSON (HTTP genérico / apps do Fire TV)
           <textarea id="homeConfig" rows="3" spellcheck="false"
-            placeholder='{"status_path":"/status","state_map":{"on":"relay.ison"}}'></textarea>
+            placeholder='{"apps":{"YouTube":"com.amazon.firebat"}}'></textarea>
         </label>
         <button type="submit" class="primary">Adicionar</button>
       </form>

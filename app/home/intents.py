@@ -247,6 +247,94 @@ def _brightness(norm: str, registry: Registry) -> Intent | None:
     return None
 
 
+TV_MEDIA_VERBS: dict[str, tuple[str, ...]] = {
+    "play_pause": (
+        "pause",
+        "pausa",
+        "pausar",
+        "play",
+        "toca",
+        "tocar",
+        "continua",
+        "continuar",
+        "retoma",
+        "retomar",
+        "despausa",
+        "despausear",
+    ),
+    "next": ("proximo", "proxima", "avanca", "avancar", "pula", "pular"),
+    "previous": ("anterior", "retrocede", "retroceder"),
+    "stop": ("para", "pare", "parar", "interrompe", "interromper"),
+}
+
+TV_LAUNCH_VERBS = (
+    "abre",
+    "abra",
+    "abrir",
+    "coloca",
+    "coloque",
+    "bota",
+    "ponha",
+    "inicia",
+    "inicie",
+    "roda",
+    "rode",
+    "toca",
+    "toque",
+)
+
+
+def _is_tv(device: Device) -> bool:
+    return (
+        device.kind == "tv"
+        or device.adapter == "firetv"
+        or "media" in (device.capabilities or [])
+    )
+
+
+def _tv_command(
+    registry: Registry, action: str, target: str, value: Any = None
+) -> Intent | None:
+    devices, problem = _resolve(registry, target)
+    if problem is not None:
+        return problem if problem.kind == "clarify" else None
+    if not devices or not all(_is_tv(device) for device in devices):
+        return None
+    return Intent(
+        kind="command",
+        action=action,
+        value=value,
+        target=target,
+        devices=devices,
+    )
+
+
+def _media_intent(norm: str, registry: Registry) -> Intent | None:
+    launch = re.match(
+        r"^(" + "|".join(TV_LAUNCH_VERBS) + r")\s+(.+?)\s+(?:na|no|em)\s+(.+)$",
+        norm,
+    )
+    if launch:
+        app = _strip_target(launch.group(2))
+        target = _strip_target(launch.group(3))
+        if app and target:
+            intent = _tv_command(registry, "launch_app", target, app)
+            if intent is not None:
+                return intent
+    for action, verbs in TV_MEDIA_VERBS.items():
+        for verb in sorted(verbs, key=len, reverse=True):
+            match = re.match(rf"^{re.escape(verb)}\s+(.+)$", norm)
+            if not match:
+                continue
+            target = _strip_target(match.group(1))
+            if not target:
+                continue
+            intent = _tv_command(registry, action, target)
+            if intent is not None:
+                return intent
+    return None
+
+
 def parse(text: str, registry: Registry) -> Intent:
     norm = _clean_text(text)
     if not norm:
@@ -275,6 +363,10 @@ def parse(text: str, registry: Registry) -> Intent:
     status = _status(norm, registry)
     if status is not None:
         return status
+
+    media = _media_intent(norm, registry)
+    if media is not None:
+        return media
 
     brightness = _brightness(norm, registry)
     if brightness is not None:
