@@ -25,6 +25,7 @@ class ToolContext:
     session: str = "default"
     home: Any = None
     backups: Any = None
+    alexa: Any = None
 
 
 @dataclass

@@ -773,6 +773,43 @@ Rotas: `GET /api/home`, `GET/POST /api/home/devices`, `DELETE /api/home/devices/
 A descoberta automática de aparelhos de casa (SSDP/Kasa) ainda é um stub nesta versão:
 cadastre o IP manualmente. O mDNS é usado apenas para o endereço `miko.local` do próprio servidor.
 
+### Echo / Alexa (opcional — nuvem opt-in, caminho rápido)
+
+O **Echo Dot** não expõe uma API local oficial de controle. O caminho rápido implementado é um
+conector **opt-in** usando o [AlexaPy](https://github.com/alandtse/alexa) (API não oficial da
+Alexa via conta Amazon, licença Apache-2.0), com a opção **local via Matter** reservada no
+roadmap como alternativa futura (selecionável em Casa → Echo/Alexa, mas ainda indisponível).
+
+**Instalação e conexão (uma vez):**
+
+```powershell
+pip install -r requirements-alexa.txt        # ou .\scripts\setup.ps1 -Alexa
+python scripts\alexa_login.py --email seu@email.com
+```
+
+O script pede a senha (e 2FA/captcha se a Amazon solicitar) no terminal, **não salva a senha** e
+grava somente o cookie de sessão em `data\alexa` (fora do git). Ele lista os Echoes da conta e
+permite escolher o dispositivo padrão. Depois abra **🏠 Casa → Echo / Alexa**, escolha o
+provedor, ative o switch e salve. Para já ativar na conexão, use `--enable` no script.
+
+- **O que dá para fazer:** mandar o Echo **falar** uma mensagem/anúncio; **executar rotinas** da
+  Alexa pelo nome; ajustar **volume** (0–100) e **parar** o áudio. No painel 🏠 há botões e
+  histórico de ações; no chat funcionam comandos determinísticos sem LLM, como
+  `fale no echo que a pizza chegou`, `execute a rotina cinema no echo`, `volume do echo em 40` e
+  `pare o echo`. O agente também ganhou ferramentas `alexa_speak`, `alexa_routine` (com
+  confirmação), `alexa_volume`, `alexa_stop` e `alexa_devices` (permissão `home`).
+- **Segurança e limites:** é nuvem (precisa de internet e conta Amazon), usa API não oficial que
+  pode mudar, e o Echo fala com a voz da Alexa (não com a voz clonada da Miko). A integração fica
+  desligada por padrão, a senha não é armazenada no projeto e cada ação é auditada em
+  `data\alexa\audit.jsonl`. Rotinas podem ter efeitos colaterais; no agente/UI pedem confirmação.
+- **Opção local (Matter):** o provedor `local` aparece no seletor e retorna uma mensagem clara de
+  que está reservado para o futuro. O caminho ideal de longo prazo é expor os aparelhos da Miko
+  como ponte Matter para o Echo controlar localmente — sem nuvem —, mas exige SDK Matter e fica
+  para uma fase posterior.
+- Rotas: `GET /api/alexa`, `POST /api/alexa/config`, `POST /api/alexa/devices`,
+  `POST /api/alexa/speak`, `POST /api/alexa/routine`, `POST /api/alexa/volume`,
+  `POST /api/alexa/stop`.
+
 ### Rede local e celular (HTTPS + pareamento)
 
 Por padrão a Miko escuta **só em `127.0.0.1`**. Para usar no celular/tablet na mesma Wi-Fi:
@@ -1188,6 +1225,7 @@ app/
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
     intents.py   comandos em português (determinísticos)
     service.py   permissões, confirmação, execução e auditoria
+  alexa.py     Echo/Alexa opcional (AlexaPy na nuvem; provedor Matter local reservado)
   prompt.py    montagem do prompt
   tts.py       síntese de voz + cache
   usage.py     contador de tokens e custo
@@ -1200,7 +1238,7 @@ ui/
 config/
   settings.example.json, local-models.json, avatars.json, persona.md
 scripts/
-  setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py,
+  setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
   network-setup.ps1, network-off.ps1, serve-ca.ps1,
   start.ps1, start-background.ps1, stop.ps1
 tests/
@@ -1217,6 +1255,9 @@ tests/
   traseira é o padrão (frontal para selfie, com botão de troca).
 - Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico) e simulador. Kasa/Tapo, MQTT,
   descoberta automática e Bluetooth LE ficam para as próximas fases.
+- Echo/Alexa usa o conector **opt-in na nuvem via AlexaPy** (não oficial, precisa de internet e
+  conta Amazon; pode quebrar se a Amazon mudar a API). O provedor **Matter local** está apenas
+  reservado no seletor/roadmap por enquanto. Fire TV Stick Lite (ADB local) ainda está no roadmap.
 - Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
   texto/TTS/casa funcionam, mas o app oferece apenas envio de áudio/foto pelo sistema.
 - O certificado é renovado no startup para o IP atual usando a mesma CA; `miko.local` é
@@ -1262,6 +1303,7 @@ tests/
 - [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
+- [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
@@ -1274,14 +1316,24 @@ tests/
 
 - [ ] **Casa inteligente — descoberta + MQTT**: primeiro passo de maior alcance, testável com
       simuladores/broker local.
+- [ ] **Casa inteligente — Fire TV Stick Lite (ADB local)**: play/pause, próximo/anterior, abrir
+      apps permitidos e status, com allowlist, pareamento guiado (aceite na TV) e auditoria.
 - [ ] **Casa inteligente — Kasa/Tapo**: credenciais locais e confirmação de risco existentes.
 - [ ] **Casa inteligente — Bluetooth LE**: `bleak` com allowlist por UUID.
-- [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push.
+- [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push
+      (incluindo “modo cinema” com luzes + Fire TV).
+- [ ] **Casa inteligente — Echo local via Matter (alternativa ao conector em nuvem)**: ponte
+      Matter para a Alexa controlar localmente os aparelhos da Miko, sem conta/tokens.
 - [ ] **Memória/recuperação**: embeddings leves calibrados (tamanho real do cache, reindexação e
       benchmark pt-BR).
 - [ ] Visão local em 8 GB com Qwen2.5-VL 3B (opção de qualidade)
 - [ ] Discord/Telegram
 - [ ] Voz clonada local (Piper treinado ou XTTS)
+- [ ] **Etapa 8 (futuro) — Assistente de PC estilo JARVIS**: evolução em camadas com opt-in,
+      confirmação, auditoria, backup e sem shell livre — diagnóstico/controle seguro do PC (apps
+      permitidos, volume/mídia), automação de arquivos/projetos autorizados com diff/preview,
+      criação/edição de código com testes/comandos allowlisted em ambiente controlado e, por
+      último, agente de PC completo com modo simulação e permissões granulares.
 
 ## Como contribuir
 

@@ -96,6 +96,14 @@
     "timeout": 3.0,
     "fake_device_url": "http://127.0.0.1:8791"
   },
+  "alexa": {
+    "enabled": false,
+    "provider": "alexapy",
+    "email": "",
+    "amazon_url": "amazon.com.br",
+    "default_device": "",
+    "timeout": 20.0
+  },
   "network": {
     "enabled": false,
     "host": "0.0.0.0",

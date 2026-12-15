@@ -2,6 +2,7 @@ import pytest
 
 from app import main
 from app.agent import Agent
+from app.alexa import AlexaService
 from app.audit import ToolAudit
 from app.backups import BackupStore
 from app.push import NotificationStore, PushService
@@ -60,6 +61,16 @@ def _offline_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(main.settings.memory, "rolling_summary", False)
     monkeypatch.setattr(main.settings.proactive, "enabled", False)
     monkeypatch.setattr(main.settings.proactive, "check_interval", 3600)
+    monkeypatch.setattr(main.settings.alexa, "enabled", False)
+    monkeypatch.setattr(main.settings.alexa, "provider", "alexapy")
+    monkeypatch.setattr(main.settings.alexa, "email", "")
+    monkeypatch.setattr(main.settings.alexa, "amazon_url", "amazon.com.br")
+    monkeypatch.setattr(main.settings.alexa, "default_device", "")
+    monkeypatch.setattr(
+        main,
+        "alexa_service",
+        AlexaService(main.settings, data_dir=tmp_path / "alexa"),
+    )
     monkeypatch.setattr(
         main,
         "proactive_service",

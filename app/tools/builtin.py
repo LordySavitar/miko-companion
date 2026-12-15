@@ -439,6 +439,91 @@ async def home_control(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     )
 
 
+async def alexa_devices(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.alexa is None:
+        return ToolResult(False, "Integração Echo/Alexa indisponível.", error="alexa_unavailable")
+    state = ctx.alexa.snapshot()
+    if not state.get("ready"):
+        return ToolResult(
+            False,
+            state.get("message") or "Integração Echo/Alexa não configurada.",
+            error="alexa_unavailable",
+        )
+    devices = list(state.get("devices") or [])
+    if not devices:
+        try:
+            devices = await ctx.alexa.list_devices(refresh=True)
+        except Exception as exc:  # noqa: BLE001 - erro vira resultado
+            return ToolResult(False, str(exc), error="alexa_error")
+    if not devices:
+        return ToolResult(True, "Nenhum Echo/Alexa encontrado na conta.", data={"devices": []})
+    lines = [f"- {item.get('name')} ({item.get('serial')})" for item in devices]
+    return ToolResult(True, "Echo/Alexa:\n" + "\n".join(lines), data={"devices": devices})
+
+
+async def alexa_speak(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.alexa is None:
+        return ToolResult(False, "Integração Echo/Alexa indisponível.", error="alexa_unavailable")
+    message = str(args.get("message") or "").strip()
+    device = str(args.get("device") or "").strip()
+    try:
+        reply = await ctx.alexa.speak(message, device)
+    except Exception as exc:  # noqa: BLE001 - erro vira resultado
+        return ToolResult(False, f"Não consegui falar no Echo: {exc}", error="alexa_error")
+    return ToolResult(
+        True,
+        reply,
+        data={"alexa_action": "speak", "message": message, "device": device},
+    )
+
+
+async def alexa_routine(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.alexa is None:
+        return ToolResult(False, "Integração Echo/Alexa indisponível.", error="alexa_unavailable")
+    utterance = str(args.get("utterance") or "").strip()
+    try:
+        reply = await ctx.alexa.run_routine(utterance)
+    except Exception as exc:  # noqa: BLE001 - erro vira resultado
+        return ToolResult(False, f"Não consegui executar a rotina: {exc}", error="alexa_error")
+    return ToolResult(
+        True,
+        reply,
+        data={"alexa_action": "routine", "utterance": utterance},
+    )
+
+
+def _alexa_routine_preview(args: dict[str, Any], ctx: ToolContext) -> ToolPreview:
+    utterance = str(args.get("utterance") or "").strip()
+    return ToolPreview(
+        "Executar rotina no Echo/Alexa",
+        f"Executar a rotina “{utterance}” no Echo/Alexa.",
+        {"utterance": utterance},
+    )
+
+
+async def alexa_volume(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.alexa is None:
+        return ToolResult(False, "Integração Echo/Alexa indisponível.", error="alexa_unavailable")
+    level = args.get("level")
+    if not isinstance(level, int):
+        return ToolResult(False, "Informe o volume como inteiro de 0 a 100.", error="invalid_value")
+    try:
+        reply = await ctx.alexa.set_volume(level)
+    except Exception as exc:  # noqa: BLE001 - erro vira resultado
+        return ToolResult(False, f"Não consegui ajustar o volume: {exc}", error="alexa_error")
+    return ToolResult(True, reply, data={"alexa_action": "volume", "level": level})
+
+
+async def alexa_stop(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.alexa is None:
+        return ToolResult(False, "Integração Echo/Alexa indisponível.", error="alexa_unavailable")
+    try:
+        reply = await ctx.alexa.stop()
+    except Exception as exc:  # noqa: BLE001 - erro vira resultado
+        return ToolResult(False, f"Não consegui parar o Echo: {exc}", error="alexa_error")
+    return ToolResult(True, reply, data={"alexa_action": "stop"})
+
+
 def builtin_tools() -> list[Tool]:
     return [
         Tool(
@@ -618,5 +703,80 @@ def builtin_tools() -> list[Tool]:
             handler=home_control,
             requires_confirmation=True,
             preview=_home_preview,
+        ),
+        Tool(
+            name="alexa_devices",
+            description="Lista os dispositivos Echo/Alexa conectados na conta Amazon.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            permissions=("home",),
+            handler=alexa_devices,
+            read_only=True,
+        ),
+        Tool(
+            name="alexa_speak",
+            description=(
+                "Faz o Echo Dot/Alexa falar uma mensagem em voz alta pela conta "
+                "Amazon configurada (integração opcional na nuvem)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Mensagem curta que o Echo deve falar.",
+                    },
+                    "device": {
+                        "type": "string",
+                        "description": "Serial ou nome opcional do Echo; vazio usa o padrão/todos.",
+                    },
+                },
+                "required": ["message"],
+            },
+            permissions=("home",),
+            handler=alexa_speak,
+        ),
+        Tool(
+            name="alexa_routine",
+            description=(
+                "Executa uma rotina da Alexa pelo nome. O app pede confirmação antes, "
+                "porque rotinas podem controlar outros aparelhos."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "utterance": {
+                        "type": "string",
+                        "description": "Nome da rotina Alexa.",
+                    }
+                },
+                "required": ["utterance"],
+            },
+            permissions=("home",),
+            handler=alexa_routine,
+            requires_confirmation=True,
+            preview=_alexa_routine_preview,
+        ),
+        Tool(
+            name="alexa_volume",
+            description="Ajusta o volume do Echo/Alexa padrão (0 a 100).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "level": {
+                        "type": "integer",
+                        "description": "Volume de 0 a 100.",
+                    }
+                },
+                "required": ["level"],
+            },
+            permissions=("home",),
+            handler=alexa_volume,
+        ),
+        Tool(
+            name="alexa_stop",
+            description="Para o áudio/reprodução no Echo/Alexa.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            permissions=("home",),
+            handler=alexa_stop,
         ),
     ]

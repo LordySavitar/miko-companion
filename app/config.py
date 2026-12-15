@@ -101,6 +101,14 @@ DEFAULTS: dict[str, Any] = {
         "timeout": 3.0,
         "fake_device_url": "http://127.0.0.1:8791",
     },
+    "alexa": {
+        "enabled": False,
+        "provider": "alexapy",
+        "email": "",
+        "amazon_url": "amazon.com.br",
+        "default_device": "",
+        "timeout": 20.0,
+    },
     "network": {
         "enabled": False,
         "host": "0.0.0.0",
@@ -315,6 +323,16 @@ class HomeConfig:
 
 
 @dataclass
+class AlexaConfig:
+    enabled: bool = False
+    provider: str = "alexapy"
+    email: str = ""
+    amazon_url: str = "amazon.com.br"
+    default_device: str = ""
+    timeout: float = 20.0
+
+
+@dataclass
 class NetworkConfig:
     enabled: bool = False
     host: str = "0.0.0.0"
@@ -403,6 +421,7 @@ class Settings:
     routines: RoutinesConfig = field(default_factory=RoutinesConfig)
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     home: HomeConfig = field(default_factory=HomeConfig)
+    alexa: AlexaConfig = field(default_factory=AlexaConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
     offline: OfflineConfig = field(default_factory=OfflineConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
@@ -458,6 +477,7 @@ class Settings:
             routines=_pick(RoutinesConfig, merged["routines"]),
             skills=_pick(SkillsConfig, merged["skills"]),
             home=_pick(HomeConfig, merged["home"]),
+            alexa=_pick(AlexaConfig, merged["alexa"]),
             network=_pick(NetworkConfig, merged["network"]),
             offline=_pick(OfflineConfig, merged["offline"]),
             local=_pick(LocalConfig, merged["local"]),
@@ -747,6 +767,60 @@ class Settings:
             block = {}
         block["piper_model"] = model
         raw["tts"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_alexa(
+        self,
+        *,
+        enabled: bool | None = None,
+        provider: str | None = None,
+        email: str | None = None,
+        amazon_url: str | None = None,
+        default_device: str | None = None,
+    ) -> None:
+        """Persiste a integração Echo/Alexa sem guardar senha nem tokens no JSON."""
+        if enabled is not None:
+            self.alexa.enabled = bool(enabled)
+        if provider is not None:
+            chosen = str(provider).strip().lower()
+            if chosen not in ("alexapy", "local"):
+                raise ValueError("Provedor Alexa inválido (use alexapy ou local).")
+            self.alexa.provider = chosen
+        if email is not None:
+            cleaned = email.strip()
+            if cleaned and not re.fullmatch(r"[^@\s/\\]+@[^@\s/\\]+", cleaned):
+                raise ValueError("E-mail da Amazon inválido.")
+            self.alexa.email = cleaned
+        if amazon_url is not None:
+            cleaned = amazon_url.strip().lower()
+            cleaned = re.sub(r"^https?://", "", cleaned).rstrip("/")
+            if not re.fullmatch(r"[a-z0-9.-]+", cleaned):
+                raise ValueError("Domínio da Amazon inválido (ex.: amazon.com.br).")
+            self.alexa.amazon_url = cleaned or "amazon.com.br"
+        if default_device is not None:
+            self.alexa.default_device = default_device.strip()[:120]
+        block = {
+            "enabled": self.alexa.enabled,
+            "provider": self.alexa.provider,
+            "email": self.alexa.email,
+            "amazon_url": self.alexa.amazon_url,
+            "default_device": self.alexa.default_device,
+            "timeout": self.alexa.timeout,
+        }
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        existing = raw.get("alexa")
+        if isinstance(existing, dict):
+            merged = dict(existing)
+            merged.update(block)
+            block = merged
+        raw["alexa"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

@@ -1,6 +1,7 @@
 param(
     [switch]$STT,
-    [switch]$Piper
+    [switch]$Piper,
+    [switch]$Alexa
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,6 +56,11 @@ if ($STT) {
 if ($Piper) {
     Write-Host "  instalando Piper (TTS offline)..." -ForegroundColor DarkGray
     & $python -m pip install -r requirements-piper.txt
+}
+
+if ($Alexa) {
+    Write-Host "  instalando AlexaPy (integracao Echo/Alexa opcional)..." -ForegroundColor DarkGray
+    & $python -m pip install -r requirements-alexa.txt
 }
 
 if (-not (Test-Path .env)) {

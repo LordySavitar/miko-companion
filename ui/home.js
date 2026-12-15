@@ -28,6 +28,22 @@
     address: $("#homeAddress"),
     aliases: $("#homeAliases"),
     config: $("#homeConfig"),
+    alexaStatus: $("#alexaStatus"),
+    alexaEnabled: $("#alexaEnabled"),
+    alexaProvider: $("#alexaProvider"),
+    alexaProviderHint: $("#alexaProviderHint"),
+    alexaDevice: $("#alexaDevice"),
+    alexaSave: $("#alexaSave"),
+    alexaRefreshDevices: $("#alexaRefreshDevices"),
+    alexaMessage: $("#alexaMessage"),
+    alexaSpeak: $("#alexaSpeak"),
+    alexaRoutine: $("#alexaRoutine"),
+    alexaRoutineRun: $("#alexaRoutineRun"),
+    alexaVolume: $("#alexaVolume"),
+    alexaVolumeSet: $("#alexaVolumeSet"),
+    alexaStop: $("#alexaStop"),
+    alexaAudit: $("#alexaAudit"),
+    alexaBadge: $("#alexaBadge"),
   };
 
   const KIND = {
@@ -41,6 +57,7 @@
   };
 
   let snapshot = null;
+  let alexaSnapshot = null;
 
   function notify(message, kind) {
     if (window.mikoNotice) window.mikoNotice(message, kind);
@@ -68,6 +85,12 @@
     render();
   }
 
+  function updateAlexa(data) {
+    if (!data) return;
+    alexaSnapshot = data;
+    renderAlexa();
+  }
+
   function render() {
     if (!snapshot) return;
     renderRooms();
@@ -75,6 +98,176 @@
     renderScenes();
     renderAudit();
     renderPending();
+    renderAlexa();
+  }
+
+  function renderAlexa() {
+    if (!el.alexaStatus) return;
+    const data = alexaSnapshot || {
+      enabled: false,
+      provider: "alexapy",
+      ready: false,
+      devices: [],
+      providers: [],
+      message: "Carregando…",
+      audit: [],
+    };
+    const provider = data.provider || "alexapy";
+    let text = data.message || "—";
+    if (data.last_error) text += " Último erro: " + data.last_error;
+    el.alexaStatus.textContent = text;
+    if (el.alexaEnabled) el.alexaEnabled.checked = Boolean(data.enabled);
+    if (el.alexaProvider) el.alexaProvider.value = provider;
+    if (el.alexaBadge) {
+      el.alexaBadge.textContent =
+        provider === "local" ? "local (futuro)" : "nuvem opt-in";
+    }
+    if (el.alexaProviderHint) {
+      const info = (data.providers || []).find((item) => item.id === provider);
+      const note = info && info.note ? info.note : "—";
+      el.alexaProviderHint.textContent =
+        provider === "local"
+          ? note
+          : note +
+            " Conecte com: python scripts/alexa_login.py --email seu@email.com";
+    }
+    if (el.alexaDevice) {
+      const current = data.default_device || "";
+      el.alexaDevice.innerHTML = "";
+      const all = document.createElement("option");
+      all.value = "";
+      all.textContent = "Todos os Echoes (anúncio)";
+      el.alexaDevice.appendChild(all);
+      const devices = data.devices || [];
+      for (const device of devices) {
+        const option = document.createElement("option");
+        option.value = device.serial || "";
+        option.textContent =
+          (device.name || device.serial) +
+          (device.serial ? " · " + device.serial : "") +
+          (device.online === false ? " (offline)" : "");
+        el.alexaDevice.appendChild(option);
+      }
+      if (current && !devices.some((device) => device.serial === current)) {
+        const extra = document.createElement("option");
+        extra.value = current;
+        extra.textContent = current + " (não listado)";
+        el.alexaDevice.appendChild(extra);
+      }
+      el.alexaDevice.value = current;
+    }
+    const ready = Boolean(data.ready);
+    for (const button of [
+      el.alexaRefreshDevices,
+      el.alexaSpeak,
+      el.alexaRoutineRun,
+      el.alexaVolumeSet,
+      el.alexaStop,
+    ]) {
+      if (!button) continue;
+      button.disabled = !ready;
+      button.title = ready ? "" : "Conecte e ative o Echo/Alexa primeiro";
+    }
+    if (el.alexaAudit) {
+      el.alexaAudit.innerHTML = "";
+      const audit = (data.audit || []).slice(0, 12);
+      if (!audit.length) {
+        el.alexaAudit.appendChild(node("li", "hint", "Nenhuma ação no Echo ainda."));
+      } else {
+        for (const entry of audit) {
+          const item = node("li", entry.ok ? "home-audit-ok" : "home-audit-error");
+          const when = String(entry.at || "").replace("T", " ").slice(0, 16);
+          const detail = entry.ok ? entry.detail : entry.error || entry.detail;
+          item.textContent = when + " · " + (entry.action || "echo") + " · " + detail;
+          el.alexaAudit.appendChild(item);
+        }
+      }
+    }
+  }
+
+  async function saveAlexa() {
+    try {
+      const data = await api("/api/alexa/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: Boolean(el.alexaEnabled && el.alexaEnabled.checked),
+          provider: (el.alexaProvider && el.alexaProvider.value) || "alexapy",
+          default_device: (el.alexaDevice && el.alexaDevice.value) || "",
+        }),
+      });
+      if (data.state) updateAlexa(data.state);
+      notify("Integração Echo/Alexa salva.");
+    } catch (err) {
+      notify("Não consegui salvar o Echo/Alexa: " + err.message, "error");
+    }
+  }
+
+  async function refreshAlexaDevices() {
+    try {
+      const data = await api("/api/alexa/devices", { method: "POST" });
+      if (data.state) updateAlexa(data.state);
+      notify(
+        (data.devices || []).length
+          ? "Echoes atualizados (" + (data.devices || []).length + ")."
+          : "Nenhum Echo encontrado na conta."
+      );
+    } catch (err) {
+      notify("Não consegui atualizar os Echoes: " + err.message, "error");
+    }
+  }
+
+  async function alexaPost(path, payload) {
+    try {
+      const data = await api(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      });
+      if (data.state) updateAlexa(data.state);
+      if (data.reply) notify(data.reply);
+      return data;
+    } catch (err) {
+      notify("Não consegui falar com o Echo: " + err.message, "error");
+      return null;
+    }
+  }
+
+  async function speakAlexa() {
+    const message = (el.alexaMessage && el.alexaMessage.value || "").trim();
+    if (!message) {
+      notify("Escreva a mensagem que o Echo deve falar.", "notice");
+      return;
+    }
+    const data = await alexaPost("/api/alexa/speak", {
+      message,
+      device: (el.alexaDevice && el.alexaDevice.value) || "",
+    });
+    if (data && el.alexaMessage) el.alexaMessage.value = "";
+  }
+
+  async function runAlexaRoutine() {
+    const utterance = (el.alexaRoutine && el.alexaRoutine.value || "").trim();
+    if (!utterance) {
+      notify("Informe o nome da rotina Alexa.", "notice");
+      return;
+    }
+    if (!window.confirm("Executar a rotina “" + utterance + "” no Echo?")) return;
+    const data = await alexaPost("/api/alexa/routine", { utterance });
+    if (data && el.alexaRoutine) el.alexaRoutine.value = "";
+  }
+
+  async function setAlexaVolume() {
+    const level = Math.round(Number(el.alexaVolume && el.alexaVolume.value));
+    if (!Number.isFinite(level) || level < 0 || level > 100) {
+      notify("Informe o volume de 0 a 100.", "notice");
+      return;
+    }
+    await alexaPost("/api/alexa/volume", { level });
+  }
+
+  async function stopAlexa() {
+    await alexaPost("/api/alexa/stop", {});
   }
 
   function renderRooms() {
@@ -376,7 +569,12 @@
 
   async function refresh() {
     try {
-      update(await api("/api/home"));
+      const [homeData, alexaData] = await Promise.all([
+        api("/api/home"),
+        api("/api/alexa").catch(() => null),
+      ]);
+      update(homeData);
+      if (alexaData) updateAlexa(alexaData);
     } catch (err) {
       notify("Não consegui carregar a casa: " + err.message, "error");
     }
@@ -396,6 +594,18 @@
   if (el.confirmNo) el.confirmNo.addEventListener("click", () => confirmAction(false));
   if (el.deviceForm) el.deviceForm.addEventListener("submit", addDevice);
   if (el.sceneForm) el.sceneForm.addEventListener("submit", createScene);
+  if (el.alexaSave) el.alexaSave.addEventListener("click", saveAlexa);
+  if (el.alexaRefreshDevices) {
+    el.alexaRefreshDevices.addEventListener("click", refreshAlexaDevices);
+  }
+  if (el.alexaSpeak) el.alexaSpeak.addEventListener("click", speakAlexa);
+  if (el.alexaRoutineRun) {
+    el.alexaRoutineRun.addEventListener("click", runAlexaRoutine);
+  }
+  if (el.alexaVolumeSet) {
+    el.alexaVolumeSet.addEventListener("click", setAlexaVolume);
+  }
+  if (el.alexaStop) el.alexaStop.addEventListener("click", stopAlexa);
 
   window.mikoHome = { open, update, refresh };
 })();

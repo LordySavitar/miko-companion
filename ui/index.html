@@ -892,6 +892,52 @@
     </div>
     <div id="homeRooms" class="home-rooms"></div>
     <div id="homeDevices" class="home-devices"></div>
+    <section class="home-alexa" id="homeAlexa">
+      <h3>Echo / Alexa <span class="home-kind" id="alexaBadge">nuvem opt-in</span></h3>
+      <p class="hint" id="alexaStatus">Carregando…</p>
+      <label class="switch-row">
+        <input type="checkbox" id="alexaEnabled">
+        <span>Ativar integração Echo/Alexa (usa conta Amazon na nuvem)</span>
+      </label>
+      <div class="home-alexa-grid">
+        <label>Provedor
+          <select id="alexaProvider">
+            <option value="alexapy">Alexa na nuvem (AlexaPy) — rápido</option>
+            <option value="local">Matter local (futuro)</option>
+          </select>
+        </label>
+        <label>Dispositivo padrão
+          <select id="alexaDevice">
+            <option value="">Todos os Echoes (anúncio)</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint" id="alexaProviderHint">—</p>
+      <div class="settings-actions">
+        <button type="button" id="alexaSave">Salvar</button>
+        <button type="button" id="alexaRefreshDevices">Atualizar Echoes</button>
+      </div>
+      <div class="home-inline-form">
+        <input id="alexaMessage" placeholder="Mensagem para o Echo falar" maxlength="300">
+        <button type="button" id="alexaSpeak">Falar no Echo</button>
+      </div>
+      <div class="home-inline-form">
+        <input id="alexaRoutine" placeholder="Nome da rotina Alexa" maxlength="80">
+        <button type="button" id="alexaRoutineRun">Executar rotina</button>
+      </div>
+      <div class="home-inline-form">
+        <input id="alexaVolume" type="number" min="0" max="100" value="40" aria-label="Volume">
+        <button type="button" id="alexaVolumeSet">Volume %</button>
+        <button type="button" id="alexaStop">Parar</button>
+      </div>
+      <ul id="alexaAudit" class="home-audit"></ul>
+      <p class="hint">
+        Caminho rápido: <code>pip install -r requirements-alexa.txt</code> e depois
+        <code>python scripts/alexa_login.py --email seu@email.com</code>. A senha não é salva;
+        somente o cookie de sessão fica local em <code>data/alexa</code>. A opção local via
+        Matter fica reservada para o futuro do roadmap.
+      </p>
+    </section>
     <div class="home-columns">
       <section>
         <h3>Cenas</h3>

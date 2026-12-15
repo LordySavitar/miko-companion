@@ -36,6 +36,7 @@ from . import files as files_service
 from . import ocr as ocr_service
 from . import stt as stt_service
 from .agent import Agent, StepResult, is_follow_up
+from .alexa import AlexaError, AlexaService
 from .audio import SentenceBuffer, clean_for_speech
 from .audit import ToolAudit
 from .backups import BackupStore
@@ -88,6 +89,7 @@ style = Style(settings)
 vision = Vision(settings)
 tts = TTS(settings)
 home = HomeService(settings)
+alexa_service = AlexaService(settings)
 network = NetworkManager(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
 audit = ToolAudit()
@@ -184,7 +186,7 @@ async def _routine_loop() -> None:
             for routine in routines.due():
                 ctx = ToolContext(
                     settings, memory, learning, session="routine",
-                    home=home, backups=backups,
+                    home=home, backups=backups, alexa=alexa_service,
                 )
                 try:
                     run = await routines.run(
@@ -473,6 +475,27 @@ class HomeSceneIn(BaseModel):
     name: str
     actions: list[dict[str, object]] = Field(default_factory=list)
     aliases: list[str] | None = None
+
+
+class AlexaConfigIn(BaseModel):
+    enabled: bool | None = None
+    provider: str | None = None
+    email: str | None = None
+    amazon_url: str | None = None
+    default_device: str | None = None
+
+
+class AlexaSpeakIn(BaseModel):
+    message: str = ""
+    device: str = ""
+
+
+class AlexaRoutineIn(BaseModel):
+    utterance: str = ""
+
+
+class AlexaVolumeIn(BaseModel):
+    level: int = 40
 
 
 class NetworkConfigIn(BaseModel):
@@ -777,6 +800,7 @@ async def get_config() -> dict[str, object]:
             "max_inputs": settings.skills.max_inputs,
         },
         "home": home.describe(),
+        "alexa": alexa_service.describe(),
         "network": network.describe(),
         "offline": {
             "force_local": settings.offline.force_local,
@@ -1141,7 +1165,7 @@ async def create_routine(payload: RoutineIn) -> dict[str, object]:
         and settings.agent.enabled
     ):
         try:
-            ctx = ToolContext(settings, memory, learning, "api", home=home, backups=backups)
+            ctx = ToolContext(settings, memory, learning, "api", home=home, backups=backups, alexa=alexa_service)
             plan = await agent.plan_text(parsed.action, ctx)
             parsed.steps = [
                 {"tool": step.tool, "args": step.args} for step in plan.steps
@@ -1178,7 +1202,7 @@ async def delete_routine(routine_id: str) -> dict[str, object]:
 
 def _skill_ctx(session: str = "api") -> ToolContext:
     return ToolContext(
-        settings, memory, learning, session, home=home, backups=backups
+        settings, memory, learning, session, home=home, backups=backups, alexa=alexa_service
     )
 
 
@@ -1976,6 +2000,71 @@ async def add_home_simulator(payload: HomeDeviceIn | None = None) -> dict[str, o
     return await add_home_device(data)
 
 
+@app.get("/api/alexa")
+async def get_alexa() -> dict[str, object]:
+    return alexa_service.snapshot()
+
+
+@app.post("/api/alexa/config")
+async def set_alexa_config(payload: AlexaConfigIn) -> dict[str, object]:
+    try:
+        settings.save_alexa(
+            enabled=payload.enabled,
+            provider=payload.provider,
+            email=payload.email,
+            amazon_url=payload.amazon_url,
+            default_device=payload.default_device,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "state": alexa_service.snapshot()}
+
+
+@app.post("/api/alexa/devices")
+async def refresh_alexa_devices() -> dict[str, object]:
+    try:
+        devices = await alexa_service.list_devices(refresh=True)
+    except AlexaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "devices": devices, "state": alexa_service.snapshot()}
+
+
+@app.post("/api/alexa/speak")
+async def alexa_speak(payload: AlexaSpeakIn) -> dict[str, object]:
+    try:
+        reply = await alexa_service.speak(payload.message, payload.device)
+    except AlexaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "reply": reply, "state": alexa_service.snapshot()}
+
+
+@app.post("/api/alexa/routine")
+async def alexa_routine(payload: AlexaRoutineIn) -> dict[str, object]:
+    try:
+        reply = await alexa_service.run_routine(payload.utterance)
+    except AlexaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "reply": reply, "state": alexa_service.snapshot()}
+
+
+@app.post("/api/alexa/volume")
+async def alexa_volume(payload: AlexaVolumeIn) -> dict[str, object]:
+    try:
+        reply = await alexa_service.set_volume(payload.level)
+    except AlexaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "reply": reply, "state": alexa_service.snapshot()}
+
+
+@app.post("/api/alexa/stop")
+async def alexa_stop() -> dict[str, object]:
+    try:
+        reply = await alexa_service.stop()
+    except AlexaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "reply": reply, "state": alexa_service.snapshot()}
+
+
 @app.post("/api/stt")
 async def transcribe(file: UploadFile = File(...)) -> JSONResponse:
     if not settings.stt.enabled or not stt_service.available():
@@ -2084,7 +2173,7 @@ class Connection:
     def _tool_confirm_payload(self, pending: PendingRun) -> dict[str, Any]:
         request = pending.request
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
         )
         preview_map = {
             str(item.get("step_id")): item
@@ -2188,7 +2277,7 @@ class Connection:
             await self._execute_skill_pending(pending)
             return
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
         )
         results: list[StepResult] = []
         for step in pending.steps:
@@ -2295,7 +2384,7 @@ class Connection:
             await self.send({"type": "done"})
             return
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
         )
         execution = await skill_executor.run(
             skill,
@@ -2375,7 +2464,7 @@ class Connection:
     ) -> None:
         clean_inputs = dict(inputs or {})
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
         )
         execution = await skill_executor.run(skill, clean_inputs, ctx)
         if execution.status == "pending":
@@ -2870,6 +2959,20 @@ class Connection:
                     await self.send({"type": "usage", "data": usage_log.snapshot()})
                     return
 
+            # Echo/Alexa: comandos determinísticos opcionais (nuvem opt-in).
+            if text and not proactive:
+                try:
+                    alexa_result = await alexa_service.handle(text)
+                except Exception:
+                    log.exception("comando do Echo/Alexa falhou")
+                    alexa_result = None
+                if alexa_result is not None:
+                    await self._deliver(alexa_result.reply)
+                    memory.add_turn(self.session, "assistant", alexa_result.reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+
             # Ferramentas locais: funções explícitas (arquivos, aprender, esquecer,
             # consultar a memória) são executadas por código, sem depender da LLM.
             action = None
@@ -2898,7 +3001,7 @@ class Connection:
 
             tool_context = ""
             tool_ctx = ToolContext(
-                settings, memory, learning, self.session, home=home, backups=backups
+                settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
             )
 
             # Habilidades declarativas: gatilho por frase (antes das rotinas).
