@@ -32,6 +32,7 @@
     realtimeToggle: $("#realtimeToggle"),
     visionInterval: $("#visionInterval"),
     visionMode: $("#visionMode"),
+    visionLocalModel: $("#visionLocalModel"),
     visionOcrLang: $("#visionOcrLang"),
     visionPanel: $("#visionPanel"),
     visionPanelTitle: $("#visionPanelTitle"),
@@ -4633,6 +4634,9 @@
       ? (vision.model || config.llm.model) + (vision.model ? "" : " (mesmo do chat)")
       : "desativada";
     el.visionProvider.value = vision.provider || "auto";
+    if (el.visionLocalModel) {
+      el.visionLocalModel.value = vision.local_model || "moondream";
+    }
     if (el.visionMode) el.visionMode.value = vision.mode || "auto";
     if (el.visionOcrLang) el.visionOcrLang.value = vision.ocr_lang || "pt";
     el.visionInterval.textContent = Math.max(5, Number(vision.interval) || 20);
@@ -4968,20 +4972,47 @@
     }
   }
 
+  const VISION_MODEL_META = {
+    "qwen3.5:4b": {
+      label: "Qwen 3.5 4B",
+      sizeGb: 3.3,
+      installer: "vision-qwen35",
+    },
+    moondream: {
+      label: "Moondream",
+      sizeGb: 1.7,
+      installer: "vision-moondream",
+    },
+  };
+
+  function visionModelMeta(id) {
+    return (
+      VISION_MODEL_META[id] || {
+        label: id || "modelo local",
+        sizeGb: 0,
+        installer: "vision-moondream",
+      }
+    );
+  }
+
   function renderVisionStatus(data) {
     if (!data) return;
     el.visionProvider.value = data.provider || "auto";
+    if (el.visionLocalModel) {
+      el.visionLocalModel.value = data.model || "moondream";
+    }
     if (el.visionMode && data.mode) el.visionMode.value = data.mode;
     if (el.visionOcrLang && data.ocr_lang) el.visionOcrLang.value = data.ocr_lang;
+    const meta = visionModelMeta(data.model);
     const parts = [];
-    if (data.installed) parts.push("Moondream instalada");
-    else parts.push("não instalada (~1,7 GB)");
+    const size = meta.sizeGb ? " (~" + meta.sizeGb + " GB)" : "";
+    parts.push(meta.label + (data.installed ? " instalado" : " não instalado") + size);
     if (data.installed && !data.running) parts.push("Ollama parado");
     if (!data.running && data.error) parts.push("Ollama indisponível");
     el.infoVisionLocal.textContent = parts.join(" · ");
     el.btnVisionInstall.textContent = data.installed
-      ? "Reinstalar visão local"
-      : "Instalar visão local";
+      ? "Reinstalar " + meta.label
+      : "Instalar " + meta.label;
   }
 
   async function refreshVisionStatus() {
@@ -5026,22 +5057,35 @@
         body: JSON.stringify({
           mode: el.visionMode.value,
           ocr_lang: el.visionOcrLang.value,
+          ...(el.visionLocalModel
+            ? { local_model: el.visionLocalModel.value }
+            : {}),
         }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
       renderVisionStatus(payload);
-      addNotice("Modo da câmera atualizado.");
+      addNotice("Configuração de visão atualizada.");
       await refreshConfig();
     } catch (err) {
-      addNotice("Não consegui mudar o modo da câmera: " + err.message, "error");
+      addNotice("Não consegui mudar a visão: " + err.message, "error");
+      await refreshVisionStatus();
     }
   }
 
   async function installVision() {
+    const selected =
+      (el.visionLocalModel && el.visionLocalModel.value) ||
+      (config && config.vision && config.vision.local_model) ||
+      "moondream";
+    const meta = visionModelMeta(selected);
+    const size = meta.sizeGb ? " (~" + meta.sizeGb + " GB)" : "";
     if (
       !window.confirm(
-        "Baixar o Moondream (~1,7 GB) para visão local?\nEle fica no Ollama e pode ser removido depois."
+        "Baixar o modelo de visão local " +
+          meta.label +
+          size +
+          " para o Ollama?\nEle fica no Ollama e pode ser removido depois."
       )
     ) {
       return;
@@ -5053,13 +5097,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           profile: (config && config.local && config.local.profile) || "leve",
-          only: ["vision"],
+          only: [meta.installer],
           install_ollama: false,
         }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.detail || "HTTP " + response.status);
-      addNotice("Baixando a visão local… acompanhe o progresso em Configurações.");
+      addNotice(
+        "Baixando " + meta.label + "… acompanhe o progresso em Configurações."
+      );
       renderLocalJob(payload);
       startLocalPolling();
     } catch (err) {
@@ -5390,6 +5436,9 @@
     el.btnLocalRemove.addEventListener("click", removeLocal);
     el.visionProvider.addEventListener("change", setVisionProvider);
     if (el.visionMode) el.visionMode.addEventListener("change", setVisionConfig);
+    if (el.visionLocalModel) {
+      el.visionLocalModel.addEventListener("change", setVisionConfig);
+    }
     if (el.visionOcrLang) el.visionOcrLang.addEventListener("change", setVisionConfig);
     el.btnVisionInstall.addEventListener("click", installVision);
     el.btnVisionWarm.addEventListener("click", warmVision);

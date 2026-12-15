@@ -77,10 +77,15 @@ if ($Only) {
         elseif ($value -eq "embeddings") { $filters += "fastembed" }
         elseif ($value -eq "tts") { $filters += "piper" }
         elseif ($value -eq "vision") { $filters += "vision-moondream" }
+        elseif ($value -in @("vision-qwen", "vision-qwen35", "qwen", "vision-quality")) { $filters += "vision-qwen35" }
+        elseif ($value -eq "vision-all") {
+            $filters += "vision-moondream"
+            $filters += "vision-qwen35"
+        }
         elseif ($value) { $filters += $value }
     }
-    if ($filters -contains "vision-moondream") {
-        foreach ($extraId in $manifest.extras) {
+    foreach ($extraId in $manifest.extras) {
+        if ($filters -contains $extraId) {
             $extra = $manifest.items.$extraId
             if ($extra) {
                 $extra | Add-Member -NotePropertyName id -NotePropertyValue $extraId -Force

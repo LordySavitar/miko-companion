@@ -221,7 +221,13 @@
         <select id="visionProvider">
           <option value="auto">Automático (nuvem → local)</option>
           <option value="cloud">Nuvem</option>
-          <option value="local">Local (Moondream)</option>
+          <option value="local">Local (Ollama)</option>
+        </select>
+      </label>
+      <label>Modelo de visão local
+        <select id="visionLocalModel">
+          <option value="moondream">Moondream · leve (~1,7 GB, ~1,2 GB VRAM)</option>
+          <option value="qwen3.5:4b">Qwen 3.5 4B · qualidade (~3,3 GB, ~3 GB VRAM)</option>
         </select>
       </label>
       <label>Modo padrão da câmera
@@ -249,8 +255,10 @@
         deixa o microfone aberto para você conversar sem segurar o botão.
       </p>
       <p class="hint">
-        Visão local: o Moondream descreve a cena no seu PC e o cérebro normal responde.
-        A imagem não sai da máquina; no modo automático a nuvem tem prioridade.
+        Visão local: o modelo escolhido descreve a cena no seu PC e o cérebro normal responde.
+        O Qwen 3.5 4B entende melhor português e texto (pede GPU/6 GB de VRAM); o Moondream
+        continua como opção leve. A imagem não sai da máquina; no modo automático a nuvem tem
+        prioridade.
       </p>
       <div class="settings-actions">
         <button type="button" id="btnVisionInstall">Instalar visão local</button>

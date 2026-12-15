@@ -80,14 +80,23 @@
     },
     "vision-moondream": {
       "kind": "ollama",
-      "label": "Visao local (Moondream)",
+      "label": "Visão local leve (Moondream)",
       "model": "moondream",
       "size_gb": 1.7,
       "license": "Apache-2.0",
       "num_ctx": 2048
+    },
+    "vision-qwen35": {
+      "kind": "ollama",
+      "label": "Visão local forte (Qwen 3.5 4B)",
+      "model": "qwen3.5:4b",
+      "size_gb": 3.3,
+      "license": "Apache-2.0",
+      "num_ctx": 4096
     }
   },
   "extras": [
-    "vision-moondream"
+    "vision-moondream",
+    "vision-qwen35"
   ]
 }

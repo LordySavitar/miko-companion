@@ -430,6 +430,7 @@ class VisionConfigIn(BaseModel):
     provider: str | None = None
     mode: str | None = None
     ocr_lang: str | None = None
+    local_model: str | None = None
 
 
 class AvatarIn(BaseModel):
@@ -1424,10 +1425,16 @@ async def set_vision_provider(payload: VisionProviderIn) -> dict[str, object]:
 
 @app.post("/api/vision/config")
 async def set_vision_config(payload: VisionConfigIn) -> dict[str, object]:
+    local_model = payload.local_model
+    if local_model is not None:
+        local_model = local_model.strip()
+        if local_model not in local_models.vision_model_ids():
+            raise HTTPException(status_code=400, detail="Modelo de visão local desconhecido.")
     settings.save_vision(
         provider=payload.provider,
         mode=payload.mode,
         ocr_lang=payload.ocr_lang,
+        local_model=local_model,
     )
     vision._health = None
     return {"ok": True, **await vision.status()}

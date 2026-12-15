@@ -229,5 +229,6 @@ def test_config_exposes_vision(tmp_path, monkeypatch):
 
     assert data["vision"]["enabled"] == main.settings.vision.enabled
     assert data["vision"]["model"] == "fake-vision"
+    assert data["vision"]["local_model"] == main.settings.vision.local_model
     assert data["vision"]["interval"] == main.settings.vision.interval
     assert data["vision"]["min_gap"] == main.settings.vision.min_gap

@@ -541,8 +541,9 @@ class Settings:
         provider: str | None = None,
         mode: str | None = None,
         ocr_lang: str | None = None,
+        local_model: str | None = None,
     ) -> None:
-        """Persiste provedor, modo da câmera e idioma do OCR."""
+        """Persiste provedor, modelo local, modo da câmera e idioma do OCR."""
         updates: dict[str, Any] = {}
         if provider in ("auto", "cloud", "local"):
             self.vision.provider = provider
@@ -553,6 +554,10 @@ class Settings:
         if ocr_lang in ("pt", "en"):
             self.vision.ocr_lang = ocr_lang
             updates["ocr_lang"] = ocr_lang
+        if isinstance(local_model, str) and local_model.strip():
+            chosen = local_model.strip()
+            self.vision.local_model = chosen
+            updates["local_model"] = chosen
         if not updates:
             return
         raw: dict[str, Any] = {}

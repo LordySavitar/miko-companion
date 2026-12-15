@@ -119,8 +119,8 @@ cp .env.example .env        # preencha a chave
     "enabled": true,                   // liga/desliga a câmera e a visão
     "provider": "auto",                // auto | cloud | local
     "model": "",                       // nuvem (vazio = mesmo modelo do chat)
-    "local_model": "moondream",        // visão local (Ollama)
-    "local_mode": "describe",          // Moondream descreve; o chat responde
+    "local_model": "moondream",        // visão local: moondream (leve) ou qwen3.5:4b (qualidade)
+    "local_mode": "describe",          // o modelo local descreve; o chat responde
     "mode": "auto",                    // auto | describe | read | objects
     "realtime_mode": "describe",       // modo usado no assistente em tempo real
     "ocr_lang": "pt",                  // OCR local (RapidOCR)
@@ -281,6 +281,28 @@ python scripts\bench_kokoro.py   # opcional: benchmark e WAVs de amostra
 No PC atual: carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido que o tempo real),
 RAM de pico ~565 MB. Os WAVs de comparação ficam em `data/models/kokoro/samples/`.
 Licenças: Kokoro-82M/vozes Apache-2.0; `kokoro-onnx` MIT.
+
+#### TTS pesado experimental (F5-TTS PT-BR)
+
+O `scripts\bench_tts_heavy.py` testa o **F5-TTS PT-BR** (`firstpixel/F5-TTS-pt-br`, pesos
+CC-BY-NC-4.0, uso não comercial) em um venv isolado com PyTorch CUDA — sem entrar no
+`requirements.txt` nem no runtime padrão da Miko. Na GTX 1660 Ti (6 GB), com `nfe=16` e
+`float32`:
+
+- carregamento ~3,5 s e ~1,4 GB de VRAM só do modelo (~2,6 GB no total com o resto da GPU);
+- 5 frases pt-BR: 5,4–7,8 s por frase, **RTF médio ~1,49** (mais lento que o tempo real);
+  com `nfe=8` o RTF cai para ~0,94, mas a qualidade piora;
+- `float16` foi bem mais lento que `float32` nos testes desta GPU (por isso o script usa fp32);
+- ~1,35 GB de checkpoint + vocoder (`charactr/vocos-mel-24khz`) baixado pelo `f5-tts` na
+  primeira execução.
+
+O **Kokoro continua sendo o TTS local recomendado** (RTF ~0,26 em CPU, ~565 MB de RAM,
+Apache-2.0, sem PyTorch). O F5 não foi integrado ao runtime porque, em 6 GB, fica mais lento que
+o tempo real, disputaria VRAM com o Qwen 3.5 4B e os pesos não permitem redistribuição comercial.
+Rodando o F5 junto com o Qwen 3.5 4B já carregado no Ollama, a VRAM estourou e uma frase curta
+levou ~40 s; um backend F5 futuro precisaria descarregar o Ollama antes. O script e os WAVs em
+`data/models/tts/f5-ptbr/out/` (fora do git) ficam para avaliar em outra GPU ou ouvir a qualidade
+antes de decidir por um backend opcional.
 
 #### Voz offline (Piper e SAPI)
 
@@ -516,11 +538,19 @@ imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
 // Nuvem: modelo barato e multimodal só para visão
 "vision": { "enabled": true, "provider": "cloud", "model": "openai/gpt-4o-mini" }
 
-// Visão local: Moondream descreve e o chat responde
+// Visão local leve: Moondream descreve e o chat responde
 "vision": {
   "enabled": true,
   "provider": "local",
   "local_model": "moondream",
+  "local_mode": "describe"
+}
+
+// Visão local de qualidade (GPU, ~3 GB de VRAM): Qwen 3.5 4B
+"vision": {
+  "enabled": true,
+  "provider": "local",
+  "local_model": "qwen3.5:4b",
   "local_mode": "describe"
 }
 ```
@@ -544,38 +574,66 @@ imagens. O padrão é `openai/gpt-4o-mini`, multimodal e barato.
 - **Limites:** letra pequena, foto torta, reflexo ou baixa luz podem atrapalhar o OCR; a lista de
   objetos é aproximada e não substitui um detector dedicado.
 
-### Visão local (Moondream)
+### Visão local (Moondream ou Qwen 3.5 4B)
 
-Instalação (item extra, ~1,7 GB, fora do perfil leve):
+Dois modelos opcionais fora do perfil leve (ambos Apache-2.0):
+
+- **Qwen 3.5 4B** (`qwen3.5:4b`, ~3,3 GB): opção de qualidade para PCs com GPU (6 GB+ de VRAM).
+  Entende português, transcreve texto e descreve cenas com mais detalhe; a Miko envia
+  `think: false` e usa 4K de contexto para a resposta sair direta.
+- **Moondream** (`moondream`, ~1,7 GB, ~1,2 GB de VRAM): opção leve para PCs modestos/8 GB sem
+  GPU. É rápido, mas tem contexto de 2K e português limitado; por isso recebe um prompt curto
+  em inglês (`Describe this image.`) e devolve a descrição para o cérebro normal responder.
+
+Instalação (escolha o modelo no seletor ou use o script):
 
 ```powershell
-.\scripts\setup-local.ps1 -Only vision
+.\scripts\setup-local.ps1 -Only vision-qwen35   # Qwen 3.5 4B (qualidade, GPU)
+.\scripts\setup-local.ps1 -Only vision          # Moondream (leve)
+.\scripts\setup-local.ps1 -Only vision-all      # os dois
 ```
 
-Ou **Configurações → Câmera e visão → Instalar visão local**. O status mostra se o modelo está
-instalado e há botão para aquecer.
+Ou **Configurações → Câmera e visão → Modelo de visão local → Instalar ...**. O status mostra
+se o modelo escolhido está instalado e há botão para aquecer.
 
 Como funciona:
 
-1. o Moondream recebe o quadro e o prompt curto `Describe this image.` (2K de contexto, sem
-   persona/histórico). Se o build do modelo devolver vazio, há fallbacks igualmente curtos;
-2. ele devolve uma descrição objetiva da cena;
+1. o modelo local recebe o quadro e um prompt curto sem persona/histórico (Moondream em inglês;
+   Qwen 3.5 4B em português, com `think: false` e fallbacks);
+2. ele devolve uma descrição objetiva da cena (e o texto visível, no caso do Qwen);
 3. o cérebro normal (nuvem, Ollama ou modo local) responde em português, com memória e estilo.
 
-> O Moondream no Ollama 0.40.x fica em silêncio com prompts longos, então o texto enviado ao
-> modelo é sempre uma frase curta. O idioma da resposta continua sendo o do cérebro normal.
+> O Moondream no Ollama 0.40.x fica em silêncio com prompts longos, então o texto enviado a ele
+> é sempre uma frase curta. O Qwen 3.5 4B aceita prompts em português e devolve descrições/OCR
+> bem melhores, mas usa ~3 GB de VRAM.
+
+**Benchmark na GTX 1660 Ti (6 GB, Ollama 0.40.22)** — imagens sintéticas de documento e cena,
+`python scripts\bench_vision.py`:
+
+| Modelo | VRAM | Documento | Cena | Resultado |
+|---|---|---|---|---|
+| Moondream | ~1,2 GB | 5,7 s | 4,5 s | resposta vazia em português; leve/inglês |
+| Qwen2.5-VL 3B | ~2,7 GB | 30,6 s | 13,4 s | OCR exato; cena só disse "SOL" |
+| Qwen3-VL 4B Instruct | ~3,4 GB | 31,1 s | 14,9 s | boa descrição; errou o título |
+| **Qwen 3.5 4B** | **~3,0 GB** | **12,8 s** | **10,4 s** | **melhor PT-BR, OCR e descrição** |
+
+Os tempos incluem carregar o modelo do zero a cada imagem; com o modelo quente, a legenda do
+Qwen 3.5 4B fica em ~8 s nesta GPU. Em 6 GB, visão Qwen + chat local 3B disputam VRAM: o Ollama
+descarrega um para carregar o outro; para uso mais fluido, combine o Qwen 3.5 4B com chat na
+nuvem ou use o Moondream como fallback leve. Em 8 GB sem GPU, o combo recomendado continua
+**Moondream + chat na nuvem**.
 
 O seletor **Provedor de visão** tem três modos:
 
-- **Automático**: nuvem primeiro; cai para o Moondream se a nuvem estiver bloqueada/offline.
+- **Automático**: nuvem primeiro; cai para o modelo local se a nuvem estiver bloqueada/offline.
 - **Nuvem**: só o modelo multimodal remoto.
-- **Local**: só o Moondream; a imagem **nunca** sai da máquina. Se o chat estiver na nuvem, só a
-  legenda é enviada — para 100% local, use também um cérebro local.
+- **Local**: só o modelo local escolhido; a imagem **nunca** sai da máquina. Se o chat estiver na
+  nuvem, só a legenda é enviada — para 100% local, use também um cérebro local.
 
 No modo tempo real com visão local, o intervalo sobe para ~30 s e a legenda é comparada com a
-anterior; cenas parecidas resultam em `[silêncio]` sem chamar o chat. Latência típica: ~1 s para a
-legenda e o restante depende do cérebro. Em 8 GB, o combo recomendado é **Moondream + chat na
-nuvem**; Moondream + chat local 3B é possível, mas justo.
+anterior; cenas parecidas resultam em `[silêncio]` sem chamar o chat. No Qwen 3.5 4B a legenda
+leva alguns segundos; se quiser comentários mais frequentes, use uma GPU mais forte ou o
+Moondream. A latência restante depende do cérebro.
 
 **Privacidade:** com `provider: local`, a imagem não é enviada a nenhum provedor. A legenda é dado
 derivado da imagem; se o chat for remoto, ela é enviada para gerar a resposta.
@@ -976,8 +1034,9 @@ opcional e cabe em ~2,7 GB no perfil padrão:
 | **leve** (padrão) | qwen2.5:3b ≈ 1,9 GB | whisper small ≈ 0,48 GB | Helena ≈ 0,09 GB | e5-small ≈ 0,12 GB | **≈ 2,7 GB** |
 | **qualidade** | qwen2.5:7b ≈ 4,7 GB | whisper base ≈ 0,15 GB | Helena ≈ 0,09 GB | e5-small ≈ 0,12 GB | **≈ 5,1 GB** |
 
-Extras opcionais ficam fora do perfil: **visão local** (Moondream, ~1,7 GB) é instalada com
-`.\scripts\setup-local.ps1 -Only vision` ou pelo painel de câmera.
+Extras opcionais ficam fora do perfil: **visão local** — Qwen 3.5 4B (~3,3 GB, GPU) ou
+Moondream (~1,7 GB, leve) — é instalada com `-Only vision-qwen35` / `-Only vision` ou pelo
+painel de câmera.
 
 Instalação guiada (também disponível em **Configurações → Base local**):
 
@@ -1284,6 +1343,7 @@ config/
 scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
   firetv_pair.py, network-setup.ps1, network-off.ps1, serve-ca.ps1,
+  bench_vision.py, bench_tts_heavy.py,
   start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
@@ -1291,9 +1351,9 @@ tests/
 ## Limitações conhecidas (MVP)
 
 - A visão é **amostragem**, não vídeo contínuo: um quadro JPEG a cada `interval` segundos.
-  A visão local usa o Moondream (~1,7 GB), que é leve e rápido, mas tem contexto de 2K e
-  português limitado — por isso ele descreve/listas objetos em inglês e o chat responde em
-  português. O OCR é local (RapidOCR) e funciona melhor em texto impresso nítido; manuscrito,
+  A visão local usa Moondream (~1,7 GB, leve, contexto 2K e inglês) ou Qwen 3.5 4B (~3,3 GB,
+  GPU/6 GB, melhor em PT-BR/OCR); o Moondream recebe prompts curtos em inglês e o chat responde
+  em português. O OCR é local (RapidOCR) e funciona melhor em texto impresso nítido; manuscrito,
   reflexo e baixa luz ainda erram. A lista de objetos é aproximada e ainda não tem caixas.
   O quality gate recusa frames escuros/desfocados e pede outra foto; no celular, a câmera
   traseira é o padrão (frontal para selfie, com botão de troca).
@@ -1346,6 +1406,8 @@ tests/
 - [x] Voz local expressiva (Kokoro/pf_dora) opcional
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
+- [x] Visão local de qualidade com Qwen 3.5 4B (Ollama, `think:false`) + Moondream leve
+- [x] Benchmarks em 6 GB: visão (Qwen 3.5 4B vencedor) e TTS pesado (F5-TTS experimental; Kokoro mantido)
 - [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
@@ -1371,9 +1433,9 @@ tests/
       Matter para a Alexa controlar localmente os aparelhos da Miko, sem conta/tokens.
 - [ ] **Memória/recuperação**: embeddings leves calibrados (tamanho real do cache, reindexação e
       benchmark pt-BR).
-- [ ] Visão local em 8 GB com Qwen2.5-VL 3B (opção de qualidade)
 - [ ] Discord/Telegram
 - [ ] Voz clonada local (Piper treinado ou XTTS)
+- [ ] TTS pesado opcional em GPUs maiores (F5-TTS/XTTS), se a latência e a licença forem aceitáveis
 - [ ] **Etapa 8 (futuro) — Assistente de PC estilo JARVIS**: evolução em camadas com opt-in,
       confirmação, auditoria, backup e sem shell livre — diagnóstico/controle seguro do PC (apps
       permitidos, volume/mídia), automação de arquivos/projetos autorizados com diff/preview,
@@ -1398,4 +1460,7 @@ Antes de abrir um PR:
 
 ## Licença
 
-MIT para o código. Assets de terceiros mantêm suas licenças.
+MIT para o código. Assets de terceiros mantêm suas licenças. Os modelos de visão Moondream e
+Qwen 3.5 4B são Apache-2.0; os pesos do F5-TTS PT-BR usados só no benchmark
+(`firstpixel/F5-TTS-pt-br`) são CC-BY-NC-4.0 (não comerciais) e não são redistribuídos no
+repositório.

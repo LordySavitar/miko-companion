@@ -1,11 +1,14 @@
-"""Visão local: Moondream descreve a câmera e o cérebro normal responde.
+"""Visão local: um modelo multimodal do Ollama descreve a câmera e o cérebro responde.
 
-O Moondream tem contexto pequeno (2K) e é mais forte em inglês, então ele recebe
-apenas a imagem + um prompt curto de descrição. A legenda volta para o fluxo
-normal do chat, que mantém persona, memória e português.
+O Moondream é a opção leve (contexto 2K, mais forte em inglês), então recebe
+apenas a imagem + um prompt curto de descrição. O Qwen 3.5 4B (Apache-2.0) é a
+opção de qualidade para PCs com GPU: entende bem português, lê texto e descreve
+cenas com mais detalhe. O prompt, o contexto e o raciocínio são ajustados por
+família de modelo; a legenda volta para o fluxo normal do chat, que mantém
+persona, memória e português.
 
 O build atual do Moondream no Ollama 0.40.x devolve uma resposta vazia com prompts
-longos; por isso o prompt fica em uma frase curta e há fallbacks também curtos.
+longos; por isso ele mantém prompts curtos e fallbacks.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from . import ocr
+from . import local_models, ocr
 from .config import Settings
 
 log = logging.getLogger("miko.vision")
@@ -30,6 +33,12 @@ HEALTH_TTL = 20.0
 CAPTION_PROMPTS = (
     "Describe this image.",
     "What do you see in this image?",
+    "Descreva a imagem.",
+)
+
+QWEN_CAPTION_PROMPTS = (
+    "Descreva a imagem em português do Brasil e transcreva exatamente todo o texto visível.",
+    "O que você vê nesta imagem?",
     "Descreva a imagem.",
 )
 
@@ -288,6 +297,13 @@ class Vision:
     def provider(self) -> str:
         return (self.cfg.provider or "auto").lower()
 
+    def _is_qwen(self) -> bool:
+        return "qwen" in (self.cfg.local_model or "").lower()
+
+    @staticmethod
+    def _model_matches(name: str, wanted: str) -> bool:
+        return local_models.model_matches(name, wanted)
+
     # ------------------------------------------------------------- decisão
 
     def plan(self, *, cloud_blocked: bool, offline: bool) -> str:
@@ -329,12 +345,9 @@ class Vision:
                     info["error"] = f"HTTP {response.status_code}"
         except Exception as exc:  # noqa: BLE001 - indisponível é estado normal
             info["error"] = str(exc)
-        wanted = (self.cfg.local_model or "").lower()
+        wanted = self.cfg.local_model or ""
         info["installed"] = any(
-            name.lower() == wanted
-            or name.lower() == wanted + ":latest"
-            or name.lower().split(":")[0] == wanted.split(":")[0]
-            for name in info["models"]
+            self._model_matches(name, wanted) for name in info["models"]
         )
         self._health = (now, info)
         return info
@@ -383,12 +396,14 @@ class Vision:
             raise VisionError(
                 f"O modelo de visão '{self.cfg.local_model}' não está instalado."
             )
-        payload = {
+        qwen = self._is_qwen()
+        prompts = QWEN_CAPTION_PROMPTS if qwen else CAPTION_PROMPTS
+        payload: dict[str, Any] = {
             "model": self.cfg.local_model,
             "messages": [
                 {
                     "role": "user",
-                    "content": CAPTION_PROMPTS[0],
+                    "content": prompts[0],
                     "images": [self._image_base64(image)],
                 }
             ],
@@ -396,13 +411,17 @@ class Vision:
             "keep_alive": self.cfg.keep_alive or "5m",
             "options": {
                 "temperature": 0.2,
-                "num_predict": 160,
-                "num_ctx": 2048,
+                "num_predict": 320 if qwen else 160,
+                "num_ctx": 4096 if qwen else 2048,
             },
         }
+        if qwen:
+            # Qwen 3.x pode gastar o orçamento "pensando"; a visão precisa da
+            # resposta direta e mais rápida possível.
+            payload["think"] = False
         text = ""
         data: dict[str, Any] = {}
-        for prompt in CAPTION_PROMPTS:
+        for prompt in prompts:
             payload["messages"][0]["content"] = prompt
             data = await self._post_chat(payload)
             text = str((data.get("message") or {}).get("content") or "").strip()
@@ -646,6 +665,10 @@ class Vision:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=3)) as client:
                 response = await client.post(url + "/api/chat", json=payload)
+                if response.status_code >= 400 and "think" in payload:
+                    # Alguns builds/modelos não aceitam o campo think; repete sem ele.
+                    retry = {key: value for key, value in payload.items() if key != "think"}
+                    response = await client.post(url + "/api/chat", json=retry)
                 if response.status_code >= 400:
                     raise VisionError(
                         f"Ollama respondeu {response.status_code}: {response.text[:200]}"
@@ -663,12 +686,14 @@ class Vision:
                 f"Instale o modelo de visão '{self.cfg.local_model}' primeiro."
             )
         url = info["url"] + "/api/generate"
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.cfg.local_model,
             "prompt": "",
             "stream": False,
             "keep_alive": self.cfg.keep_alive or "5m",
         }
+        if self._is_qwen():
+            payload["think"] = False
         started = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=3)) as client:

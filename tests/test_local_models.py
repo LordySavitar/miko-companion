@@ -54,8 +54,38 @@ def test_status_reports_installed_items(monkeypatch):
     assert voice["installed"] is False
     extras = {item["id"]: item for item in data["extras"]}
     assert "vision-moondream" in extras
+    assert "vision-qwen35" in extras
     assert extras["vision-moondream"]["installed"] is False
+    assert extras["vision-qwen35"]["installed"] is False
     assert data["installed_gb"] == pytest.approx(0.48, abs=0.01)
+
+
+def test_vision_model_matching_and_install_status(monkeypatch):
+    async def fake_info(settings):
+        return {
+            "url": "http://127.0.0.1:11434",
+            "installed": True,
+            "running": True,
+            "version": "0.40.22",
+            "models": [
+                {"name": "qwen3.5:4b", "size_gb": 3.32},
+                {"name": "moondream:latest", "size_gb": 1.74},
+            ],
+            "error": None,
+        }
+
+    monkeypatch.setattr(local_models, "ollama_info", fake_info)
+    monkeypatch.setattr(local_models, "whisper_cached", lambda model: False)
+    monkeypatch.setattr(local_models, "embeddings_cached", lambda: False)
+    monkeypatch.setattr(local_models, "piper_ready", lambda: False)
+
+    data = asyncio.run(local_models.status(Settings()))
+    extras = {item["id"]: item for item in data["extras"]}
+    assert extras["vision-qwen35"]["installed"] is True
+    assert extras["vision-moondream"]["installed"] is True
+    assert local_models.model_matches("qwen3.5:4b", "qwen3.5:4b") is True
+    assert local_models.model_matches("qwen3.5:9b", "qwen3.5:4b") is False
+    assert local_models.model_matches("moondream:latest", "moondream") is True
 
 
 def test_status_reports_offline_voice(monkeypatch):
@@ -119,3 +149,29 @@ def test_installer_dry_run():
     assert "plano:" in result.stdout
     assert "qwen2.5:3b" in result.stdout
     assert "piper" in result.stdout.lower()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="instalador e PowerShell")
+def test_installer_dry_run_vision_qwen():
+    result = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(local_models.SCRIPT_PATH),
+            "-Profile",
+            "leve",
+            "-Only",
+            "vision-qwen35",
+            "-DryRun",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "qwen3.5:4b" in result.stdout
+    assert "moondream" not in result.stdout.lower()

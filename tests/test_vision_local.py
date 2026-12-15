@@ -1,9 +1,11 @@
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app import config as config_module
 from app import main
 from app.config import Settings
 from app.learning import Learning
@@ -82,6 +84,43 @@ def test_caption_uses_short_prompt_and_reports_usage(monkeypatch):
     assert "persona" not in captured["messages"][0]["content"].lower()
 
 
+def test_caption_qwen_disables_thinking_and_uses_pt_prompt(monkeypatch):
+    settings = Settings()
+    settings.vision.provider = "local"
+    settings.vision.local_model = "qwen3.5:4b"
+    vision = Vision(settings)
+    captured = {}
+
+    async def fake_status(force=False):
+        return {
+            "running": True,
+            "installed": True,
+            "models": ["qwen3.5:4b"],
+            "url": "http://127.0.0.1:11434",
+            "error": None,
+        }
+
+    async def fake_post(payload):
+        captured.update(payload)
+        return {
+            "message": {"content": "Um documento com texto e formas coloridas."},
+            "prompt_eval_count": 80,
+            "eval_count": 20,
+        }
+
+    monkeypatch.setattr(vision, "local_status", fake_status)
+    monkeypatch.setattr(vision, "_post_chat", fake_post)
+
+    caption = asyncio.run(vision.caption(IMAGE))
+    assert caption.text == "Um documento com texto e formas coloridas."
+    assert caption.model == "qwen3.5:4b"
+    assert captured["model"] == "qwen3.5:4b"
+    assert captured["think"] is False
+    assert captured["options"]["num_ctx"] == 4096
+    assert captured["options"]["num_predict"] == 320
+    assert "português" in captured["messages"][0]["content"].lower()
+
+
 def test_caption_falls_back_to_short_prompts(monkeypatch):
     vision = Vision(_settings("local"))
     prompts = []
@@ -128,6 +167,77 @@ def test_caption_unavailable(monkeypatch):
     monkeypatch.setattr(vision, "local_status", not_running)
     with pytest.raises(VisionError):
         asyncio.run(vision.caption(IMAGE))
+
+
+def test_local_status_matches_model_tags(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"models": [{"name": "qwen3.5:9b"}]}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url):
+            return FakeResponse()
+
+    monkeypatch.setattr("app.vision.httpx.AsyncClient", FakeClient)
+    settings = Settings()
+    settings.vision.local_model = "qwen3.5:4b"
+    info = asyncio.run(Vision(settings).local_status(force=True))
+    assert info["installed"] is False
+
+    settings.vision.local_model = "moondream"
+    info = asyncio.run(Vision(settings).local_status(force=True))
+    assert info["installed"] is False
+
+
+def test_vision_config_api_sets_local_model(monkeypatch):
+    saved = {}
+    monkeypatch.setattr(
+        main.settings, "save_vision", lambda **kwargs: saved.update(kwargs)
+    )
+
+    async def fake_status():
+        return {
+            "provider": "local",
+            "model": "qwen3.5:4b",
+            "mode": "auto",
+            "ocr_lang": "pt",
+        }
+
+    monkeypatch.setattr(main.vision, "status", fake_status)
+
+    with TestClient(main.app) as client:
+        good = client.post(
+            "/api/vision/config", json={"local_model": "qwen3.5:4b"}
+        )
+        assert good.status_code == 200
+        assert saved["local_model"] == "qwen3.5:4b"
+        assert good.json()["model"] == "qwen3.5:4b"
+
+        bad = client.post(
+            "/api/vision/config", json={"local_model": "modelo-inexistente"}
+        )
+        assert bad.status_code == 400
+
+
+def test_save_vision_persists_local_model(monkeypatch, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    monkeypatch.setattr(config_module, "SETTINGS_FILE", settings_file)
+    settings = Settings()
+    settings.save_vision(local_model="qwen3.5:4b")
+    data = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert data["vision"]["local_model"] == "qwen3.5:4b"
+    assert settings.vision.local_model == "qwen3.5:4b"
 
 
 def test_context_and_proactive_messages():

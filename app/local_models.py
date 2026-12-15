@@ -92,6 +92,36 @@ def extras_items() -> list[dict[str, Any]]:
     return items
 
 
+def vision_items() -> list[dict[str, Any]]:
+    """Modelos de visão local disponíveis no manifesto."""
+    return [
+        item
+        for item in extras_items()
+        if str(item.get("id") or "").startswith("vision-")
+    ]
+
+
+def vision_model_ids() -> set[str]:
+    return {
+        str(item.get("model") or "").strip()
+        for item in vision_items()
+        if str(item.get("model") or "").strip()
+    }
+
+
+def model_matches(name: str, wanted: str) -> bool:
+    """Compara nomes de modelos do Ollama sem confundir tags diferentes."""
+    current = (name or "").strip().lower()
+    target = (wanted or "").strip().lower()
+    if not current or not target:
+        return False
+    if current == target or current == target + ":latest":
+        return True
+    if ":" in target:
+        return False
+    return current.split(":")[0] == target
+
+
 def validate_manifest() -> list[str]:
     """Erros de consistência do manifesto (usado nos testes e no status)."""
     errors: list[str] = []
@@ -237,10 +267,9 @@ async def ollama_info(settings: Settings) -> dict[str, Any]:
 def _installed(item: dict[str, Any], info: dict[str, Any]) -> bool:
     kind = item.get("kind")
     if kind == "ollama":
-        wanted = str(item.get("model") or "").lower()
-        short = wanted.split(":")[0]
+        wanted = str(item.get("model") or "")
         return any(
-            str(model.get("name") or "").lower().split(":")[0] == short
+            model_matches(str(model.get("name") or ""), wanted)
             for model in info.get("models", [])
         )
     if kind == "whisper":
