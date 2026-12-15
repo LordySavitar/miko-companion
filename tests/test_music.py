@@ -104,6 +104,75 @@ def _band_track(bpm: float, seconds: float = 8.0, syncopated: bool = False) -> n
     return np.clip(out, -1.0, 1.0)
 
 
+def _dense_rock(bpm: float, seconds: float = 8.0) -> np.ndarray:
+    """Mix denso/roque sintético: guitarra distorcida, baixo, bateria e ruído."""
+    rng = np.random.default_rng(int(bpm))
+    size = int(SAMPLE_RATE * seconds)
+    out = np.zeros(size, dtype=np.float32)
+    beat = 60.0 / bpm
+    roots = (110.0, 123.47, 82.41, 98.0)
+    for index in range(int(seconds / beat) + 1):
+        start = int(index * beat * SAMPLE_RATE)
+        end = min(size, int((index + 1) * beat * SAMPLE_RATE))
+        if start >= size:
+            break
+        root = roots[(index // 4) % len(roots)]
+        seg_t = np.arange(end - start, dtype=np.float32) / SAMPLE_RATE
+        wave = np.zeros(end - start, dtype=np.float32)
+        for freq, gain in ((root, 1.0), (root * 1.5, 0.7), (root * 2.0, 0.5)):
+            for harmonic in range(1, 9):
+                wave += gain * np.sin(
+                    2 * np.pi * freq * harmonic * seg_t + harmonic * 0.7
+                ) / (harmonic**0.8)
+        out[start:end] += np.tanh(wave * 2.2).astype(np.float32) * 0.14
+        out[start:end] += (
+            np.sin(2 * np.pi * (root / 2) * seg_t) * 0.22
+        ).astype(np.float32)
+    time = np.arange(size, dtype=np.float32) / SAMPLE_RATE
+    out += (
+        np.sin(2 * np.pi * 330 * time) * 0.03
+        + np.sin(2 * np.pi * 495 * time) * 0.02
+    ).astype(np.float32)
+
+    def add(sample: np.ndarray, start: float) -> None:
+        index = int(start * SAMPLE_RATE)
+        if index >= size:
+            return
+        length = min(len(sample), size - index)
+        out[index : index + length] += sample[:length]
+
+    def tone(freq: float, dur: float, amp: float, decay: float) -> np.ndarray:
+        tt = np.arange(int(dur * SAMPLE_RATE), dtype=np.float32) / SAMPLE_RATE
+        return (
+            np.sin(2 * np.pi * freq * tt) * np.exp(-tt * decay) * amp
+        ).astype(np.float32)
+
+    def noise(dur: float, amp: float, decay: float, seed: int) -> np.ndarray:
+        local = np.random.default_rng(seed)
+        count = int(dur * SAMPLE_RATE)
+        tt = np.arange(count, dtype=np.float32) / SAMPLE_RATE
+        return (
+            local.normal(0, 1, count).astype(np.float32) * np.exp(-tt * decay) * amp
+        )
+
+    kick = tone(65, 0.25, 0.55, 16)
+    snare = noise(0.12, 0.32, 22, 5) + tone(200, 0.12, 0.15, 25)
+    hat = noise(0.04, 0.12, 70, 9)
+    crash = noise(0.8, 0.18, 4, 11)
+    for index in range(int(seconds / beat) + 1):
+        start = index * beat
+        add(kick, start)
+        if index % 2 == 1:
+            add(snare, start)
+        add(hat, start)
+        add(hat * 0.7, start + beat * 0.5)
+        if index % 8 == 0:
+            add(crash, start)
+    out += rng.normal(0, 0.015, size).astype(np.float32)
+    peak = float(np.max(np.abs(out)))
+    return np.clip(out / max(1.0, peak / 0.98), -1.0, 1.0)
+
+
 def _speech_like(seconds: float = 5.0) -> np.ndarray:
     rng = np.random.default_rng(3)
     size = int(SAMPLE_RATE * seconds)
@@ -160,6 +229,45 @@ def test_polyphonic_and_syncopated_tracks_keep_accurate_bpm():
         assert last["mood"] == expected_mood, (bpm, last["mood"])
         assert 0.0 <= last["beat_phase"] <= 1.0
         assert any(state["beat"] for state in states), bpm
+
+
+def test_dense_rock_mix_detects_tempo_70_to_170():
+    for bpm, expected_mood in (
+        (70, "relaxed"),
+        (96, "happy"),
+        (128, "happy"),
+        (144, "happy"),
+        (160, "happy"),
+        (170, "happy"),
+    ):
+        states = _feed_signal(_dense_rock(bpm))
+        last = states[-1]
+        assert last["active"] is True, (bpm, last["debug"])
+        assert abs(last["bpm"] - bpm) <= 3.0, (bpm, last["bpm"])
+        assert last["mood"] == expected_mood, (bpm, last["mood"])
+        debug = last["debug"]
+        assert debug["frames"] > 0
+        assert debug["sustain"] >= 0.6
+        assert any(state["beat"] for state in states), bpm
+
+
+def test_debug_diagnostics_fields():
+    last = _feed_signal(_click_track(120, 3.0))[-1]
+    debug = last["debug"]
+    for key in (
+        "rms",
+        "raw_bpm",
+        "confidence",
+        "alignment",
+        "sustain",
+        "condition",
+        "reason",
+        "gates",
+        "frames",
+    ):
+        assert key in debug, key
+    assert set(debug["gates"]) == {"energy", "confidence", "alignment"}
+    assert debug["reason"] in {"ok", "confirming"}
 
 
 def test_ignores_silence_noise_and_speech_like_signal():
@@ -227,9 +335,11 @@ def test_websocket_music_protocol(monkeypatch):
 
     monkeypatch.setattr(main.llm, "complete", fail_complete)
     conn = main.Connection(_FakeWS(), "music-session")
+    counts = {"chunks": 0}
 
     async def scenario():
         chunks = _pcm_bytes(_click_track(120, 3.0))
+        counts["chunks"] = len(chunks)
         for seq, chunk in enumerate(chunks):
             await conn.handle_music(
                 {
@@ -257,7 +367,12 @@ def test_websocket_music_protocol(monkeypatch):
     states = [item for item in conn.ws.sent if item.get("type") == "music_state"]
     assert states and states[-1]["active"] is False
     assert states[-1]["seq"] is None
+    assert states[-1]["debug"]["reason"] == "stopped"
+    assert states[-1]["frames_received"] == counts["chunks"]
+    assert conn.music_frames_received == 0
     assert any(item.get("active") is True for item in states[:-1])
     assert all(item.get("seq") is not None for item in states[:-1])
+    assert all(item.get("frames_received") for item in states[:-1])
+    assert all("debug" in item for item in states[:-1])
     assert calls["llm"] == 0
     assert not any(item.get("type") == "usage" for item in conn.ws.sent)

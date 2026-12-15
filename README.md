@@ -1031,25 +1031,48 @@ a nuvem**, e nenhuma chamada de LLM/tokens é feita — a análise é 100% DSP l
 - **Fonte do áudio:**
   - **Áudio do PC (sistema/aba)** — padrão em desktop Chrome/Edge: usa `getDisplayMedia` e pede para
     escolher uma tela/aba e marcar **“Compartilhar áudio”**. Captura a música tocada pelo próprio PC
-    mesmo em fone, sem ruído da sala; a faixa de vídeo fica desligada (só mantida viva) e apenas o
-    áudio é analisado. Se o áudio do sistema continuar em segundo plano, a captura permanece ativa
-    enquanto o usuário não parar o compartilhamento no navegador. Exige novo clique a cada
-    carregamento da página.
+    mesmo em fone, sem ruído da sala; a faixa de vídeo de 1 fps só é mantida viva (nunca anexada à
+    página) e apenas o áudio é analisado. No seletor, prefira **Tela inteira** ou uma **Aba** —
+    janelas isoladas às vezes não oferecem a caixa de áudio. Se o áudio do sistema continuar em
+    segundo plano, a captura permanece ativa enquanto o usuário não parar o compartilhamento no
+    navegador. Exige novo clique a cada carregamento da página.
   - **Microfone (ambiente)** — celular ou caixas externas: captura crua sem echo/noise/AGC do
     navegador (para não degradar música); solta o microfone quando a aba fica oculta e reabre ao
     voltar, com permissão HTTPS/pareamento já existente.
-- **Detector v2** (`app/music.py`):
-  - fluxo espectral logarítmico em 3 bandas (grave/médio/agudo) + picos de onset adaptativos;
-  - autocorrelação harmônica (1×/2×/3×) + prior de tempo + alinhamento de fases dos onsets em
-    candidatos de 50–200 BPM (passo de 0,5 BPM);
+- **Ciclo de vida da captura:** o `AudioContext` é criado e retomado **sincronamente dentro do
+  gesto do usuário**, antes de qualquer `await` do seletor/permissão (senão Chrome/Edge pode deixá-lo
+  `suspended` e nenhum bloco chegar). O sucesso só é anunciado depois do primeiro bloco PCM real;
+  estado suspenso/sem blocos aparece na hora com botão **Retomar captura** (também retoma ao clicar
+  na página) e eventos `mute`/`ended` da faixa são tratados.
+- **Diagnóstico visível (Configurações → Música e indicador no palco):**
+  - Captura (fonte, `contexto running/suspended`, faixa viva/muda, AudioWorklet/ScriptProcessor),
+    Frames (total, taxa ≈4/s, idade do último bloco) e RMS local do último bloco;
+  - Detector: BPM bruto/ativo, confiança, alinhamento, ativo/inativo e, quando inativo, motivo
+    (`sinal baixo`, `confiança baixa`, `batida irregular`, `som com pausas`, `confirmando…`) com os
+    limiares de energia/confiança/alinhamento;
+  - botão **Testar captura por 5 s** mede só amplitude/frames localmente (sem enviar áudio) e diz
+    se o áudio está chegando ou se é quase silêncio/não chegou;
+  - botão **Testar com arquivo…** (com o modo música desligado) decodifica um WAV/MP3/OGG/M4A
+    local no próprio navegador por até 20 s, alimenta o mesmo detector via WS local e informa BPM,
+    humor/confiança/motivo — nada sai da máquina;
+  - indicador discreto no rodapé do palco/PiP com `🎧/🎙 BPM · confiança%`, `ouvindo…`, `pausado` ou
+    `⚠ captura`.
+- **Detector v2** (`app/music.py`, calibrado para música densa/roque):
+  - fluxo de energia logarítmica por bandas (grave/médio/agudo, mais peso em bumbo/baixo) e
+    envelope com subtração de média móvel (~0,15 s) para destacar ataques;
+  - autocorrelação (1×/2×/3×) + prior de tempo em 50–200 BPM (passo de 0,5 BPM) e **concentração de
+    fase** dos onsets para desambiguar metade/dobro e 2/3–3/2, com candidatos de oitava avaliados;
   - BPM suavizado por mediana e beat tracker por fase (emite `beat`/`beat_phase`); o avatar usa a
     fase do beat para balançar sincronizado;
-  - histerese de ~2 s para entrar e ~3,5 s de sinal ruim para sair, confiança/energia/brilho;
-    ignora silêncio, ruído e fala sintética.
+  - histerese de ~2 s para entrar e ~3,5 s de sinal ruim para sair; “sustain” de energia evita
+    confundir fala/som com pausas com música contínua, e batidas muito claras entram mesmo picadas;
+    confiança/energia/brilho; ignora silêncio, ruído e fala sintética.
 - Humor local: músicas rápidas/energéticas viram `happy`; lentas/suaves, `relaxed`.
 - Protocolo WS: cliente envia `music_audio` (`pcm`, `seq`, `sensitivity`) ou `music_stop`; servidor
-  responde `music_state` (`active`, `bpm`, `energy`, `confidence`, `mood`, `beat`, `beat_phase`).
-  O detector vive só na memória da conexão; ao desconectar, é descartado.
+  responde `music_state` (`active`, `bpm`, `energy`, `confidence`, `mood`, `beat`, `beat_phase`,
+  `frames_received` e `debug` com `rms`, `raw_bpm`, `confidence`, `alignment`, `sustain`,
+  `condition`, `reason`, `gates`, `frames`). O detector vive só na memória da conexão; ao
+  desconectar, é descartado.
 - O avatar (Live2D e canvas embutido) ganha `setMusic`: balanço suave com pivô na base, leve
   sobe/desce no beat e troca de expressão gradual com prioridade para a voz/TTS enquanto a Miko
   fala. Sem expressão mapeada no modelo, só o balanço acontece.
@@ -1235,6 +1258,7 @@ tests/
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
 - [x] Resumo rolante da conversa + orçamento de contexto para contextos longos
 - [x] Modo música ambiente local (DSP/NumPy, sem tokens) com balanço/expressão no avatar
+- [x] Modo música v2: áudio do PC/aba (`getDisplayMedia`), detector robusto e diagnóstico de captura
 - [x] Desktop pet em PiP (Chrome/Edge) reaproveitando avatar, expressões e modo música
 
 ### Próximas etapas (ordem sugerida)

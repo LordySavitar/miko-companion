@@ -2056,6 +2056,7 @@ class Connection:
         self.pending_inputs: PendingInputs | None = None
         self._summary_task: asyncio.Task | None = None
         self.music_detector: MusicDetector | None = None
+        self.music_frames_received = 0
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -2659,6 +2660,8 @@ class Connection:
         if kind == "music_stop":
             if self.music_detector is not None:
                 self.music_detector.reset()
+            frames_received = self.music_frames_received
+            self.music_frames_received = 0
             await self.send(
                 {
                     "type": "music_state",
@@ -2670,6 +2673,18 @@ class Connection:
                     "beat": False,
                     "beat_phase": 0.0,
                     "seq": payload.get("seq"),
+                    "frames_received": frames_received,
+                    "debug": {
+                        "rms": 0.0,
+                        "raw_bpm": 0.0,
+                        "confidence": 0.0,
+                        "alignment": 0.0,
+                        "sustain": 0.0,
+                        "condition": False,
+                        "reason": "stopped",
+                        "gates": {},
+                        "frames": 0,
+                    },
                 }
             )
             return
@@ -2690,9 +2705,11 @@ class Connection:
         if detector is None:
             detector = MusicDetector()
             self.music_detector = detector
+        self.music_frames_received += 1
         state = detector.feed(data, sensitivity=sensitivity)
-        seq = payload.get("seq")
         state["type"] = "music_state"
+        state["frames_received"] = self.music_frames_received
+        seq = payload.get("seq")
         if isinstance(seq, (int, float)):
             state["seq"] = int(seq)
         await self.send(state)

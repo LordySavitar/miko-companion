@@ -75,6 +75,7 @@
       </div>
       <div class="stage-foot">
         <span id="stateLabel">conectando…</span>
+        <span id="musicIndicator" class="music-indicator" hidden></span>
         <span id="memoryLabel"></span>
       </div>
       <div class="pet-detached" id="petDetached" hidden>
@@ -316,11 +317,27 @@
         </select>
       </label>
       <p class="hint" id="musicStatus">Desligado</p>
+      <dl class="info music-diag" id="musicDiag" hidden>
+        <div><dt>Captura</dt><dd id="musicDiagCapture">—</dd></div>
+        <div><dt>Frames</dt><dd id="musicDiagFrames">—</dd></div>
+        <div><dt>RMS local</dt><dd id="musicDiagRms">—</dd></div>
+        <div><dt>Detector</dt><dd id="musicDiagDetector">—</dd></div>
+      </dl>
+      <p class="hint" id="musicDiagReason" hidden></p>
+      <div class="settings-actions">
+        <button type="button" id="btnMusicResume" hidden>Retomar captura</button>
+        <button type="button" id="btnMusicProbe">Testar captura por 5 s</button>
+        <button type="button" id="btnMusicFile">Testar com arquivo…</button>
+      </div>
+      <input type="file" id="musicFileInput" accept="audio/*" hidden>
+      <p class="hint" id="musicProbeResult" hidden></p>
       <p class="hint">
         O áudio é analisado localmente em tempo real para achar o ritmo e o humor; nada é
         gravado nem enviado para a nuvem, e nenhum token é usado. Pausa enquanto a Miko fala ou
         você usa o microfone. No PC, “Áudio do PC” captura o som do próprio computador (inclusive
-        de fone) pelo compartilhamento do navegador; no celular use o microfone perto da caixa.
+        de fone) pelo compartilhamento do navegador: no seletor, prefira <strong>Tela inteira</strong>
+        ou uma <strong>Aba</strong> e marque <strong>“Compartilhar áudio”</strong> — janelas
+        isoladas às vezes não oferecem áudio. No celular use o microfone perto da caixa.
       </p>
     </div>
 

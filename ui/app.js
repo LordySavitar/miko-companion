@@ -188,6 +188,18 @@
     musicSourceHint: $("#musicSourceHint"),
     musicSensitivity: $("#musicSensitivity"),
     musicStatus: $("#musicStatus"),
+    musicDiag: $("#musicDiag"),
+    musicDiagCapture: $("#musicDiagCapture"),
+    musicDiagFrames: $("#musicDiagFrames"),
+    musicDiagRms: $("#musicDiagRms"),
+    musicDiagDetector: $("#musicDiagDetector"),
+    musicDiagReason: $("#musicDiagReason"),
+    musicProbeResult: $("#musicProbeResult"),
+    btnMusicResume: $("#btnMusicResume"),
+    btnMusicProbe: $("#btnMusicProbe"),
+    btnMusicFile: $("#btnMusicFile"),
+    musicFileInput: $("#musicFileInput"),
+    musicIndicator: $("#musicIndicator"),
     avatarSelect: $("#avatarSelect"),
     avatarRefresh: $("#avatarRefresh"),
     avatarApply: $("#avatarApply"),
@@ -237,12 +249,23 @@
   let musicPaused = false;
   let musicRuntimeStatus = "off";
   let musicStatusDetail = "";
+  let musicProbeBusy = false;
+  let musicProbeResult = "";
+  let musicFileBusy = false;
+  let musicFileTimer = null;
+  let musicFileWatch = null;
+  let musicDiagRate = { frames: 0, time: 0, rate: 0 };
   let musicState = {
     active: false,
     bpm: 0,
     energy: 0,
     confidence: 0,
     mood: "neutral",
+    beat: false,
+    beat_phase: 0,
+    debug: null,
+    frames_received: 0,
+    seq: null,
   };
   let installEntry = null;
   let installTimer = null;
@@ -727,7 +750,24 @@
           energy: Number(message.energy) || 0,
           confidence: Number(message.confidence) || 0,
           mood: message.mood || "neutral",
+          beat: Boolean(message.beat),
+          beat_phase: Number(message.beat_phase) || 0,
+          debug:
+            message.debug && typeof message.debug === "object"
+              ? message.debug
+              : musicState.debug,
+          frames_received: Number(message.frames_received) || 0,
+          seq: typeof message.seq === "number" ? message.seq : null,
         };
+        if (musicFileWatch && musicState.active) {
+          musicFileWatch.lastActive = {
+            active: true,
+            bpm: musicState.bpm,
+            confidence: musicState.confidence,
+            mood: musicState.mood,
+            debug: musicState.debug,
+          };
+        }
         if (avatar && avatar.setMusic) avatar.setMusic(musicState);
         updateMusicUi();
         break;
@@ -3503,36 +3543,262 @@
     return MUSIC_SENSITIVITY[level] || 1.0;
   }
 
-  function updateMusicUi() {
-    updatePetStatus();
-    if (!el.musicStatus) return;
-    const sourceLabel = musicSourceValue() === "system" ? "Áudio do PC" : "Microfone";
-    let text = "Desligado";
-    if (musicOn) {
-      if (musicRuntimeStatus === "error") {
-        text = "Erro: " + (musicStatusDetail || "não consegui acessar a fonte de áudio");
-      } else if (musicRuntimeStatus === "hidden") {
-        text = "Pausado (aba oculta)";
-      } else if (musicRuntimeStatus === "paused" || musicPaused) {
-        text = "Pausado enquanto a Miko fala/escuta";
-      } else if (musicState.active) {
-        const moodLabel = musicState.mood === "relaxed" ? "relaxada" : "alegre";
-        text =
-          "Música detectada (" +
-          sourceLabel +
-          ") · " +
-          Math.round(musicState.bpm || 0) +
-          " BPM · " +
-          moodLabel;
-      } else if (musicRuntimeStatus === "listening") {
-        text = "Ouvindo (" + sourceLabel + ")…";
-      } else {
-        text = sourceLabel === "Áudio do PC"
-          ? "Aguardando compartilhamento de áudio…"
-          : "Ativando microfone…";
+  function musicSourceLabel(kind) {
+    return (kind || musicSourceValue()) === "system" ? "Áudio do PC" : "Microfone";
+  }
+
+  function musicReasonLabel(reason) {
+    switch (reason) {
+      case "low_energy":
+        return "sinal baixo";
+      case "no_bpm":
+        return "sem pulso confiável";
+      case "low_confidence":
+        return "confiança baixa";
+      case "irregular_beat":
+        return "batida irregular";
+      case "intermittent_sound":
+        return "som com pausas (fala?)";
+      case "confirming":
+        return "confirmando (~2 s)";
+      case "ok":
+        return "ok";
+      case "stopped":
+        return "parado";
+      default:
+        return reason || "aguardando";
+    }
+  }
+
+  function updateMusicDiagnostics() {
+    const diag =
+      musicMode && typeof musicMode.getDiagnostics === "function"
+        ? musicMode.getDiagnostics()
+        : null;
+    if (el.musicDiag) el.musicDiag.hidden = !musicOn;
+    if (el.musicProbeResult) {
+      el.musicProbeResult.hidden = !musicProbeResult;
+      el.musicProbeResult.textContent = musicProbeResult;
+    }
+    if (el.btnMusicResume) {
+      const needsResume =
+        musicOn &&
+        (musicRuntimeStatus === "suspended" || musicRuntimeStatus === "stalled");
+      el.btnMusicResume.hidden = !needsResume;
+      el.btnMusicResume.disabled = Boolean(musicProbeBusy);
+    }
+    if (el.btnMusicProbe) {
+      el.btnMusicProbe.disabled = !musicOn || musicProbeBusy;
+      el.btnMusicProbe.textContent = musicProbeBusy
+        ? "Testando 5 s…"
+        : "Testar captura por 5 s";
+    }
+    if (el.btnMusicFile) {
+      el.btnMusicFile.disabled = musicProbeBusy || musicFileBusy || musicOn;
+      el.btnMusicFile.title = musicOn
+        ? "Desative o modo música para testar com arquivo"
+        : "Escolhe um arquivo local e roda o detector sem gravar nem enviar para a nuvem";
+      el.btnMusicFile.textContent = musicFileBusy
+        ? "Analisando arquivo…"
+        : "Testar com arquivo…";
+    }
+    if (el.musicIndicator) {
+      const show = musicOn || Boolean(musicState.active);
+      el.musicIndicator.hidden = !show;
+      if (show) {
+        const icon =
+          (diag ? diag.source : musicSourceValue()) === "system" ? "🎧" : "🎙";
+        if (
+          musicOn &&
+          (musicRuntimeStatus === "error" ||
+            musicRuntimeStatus === "suspended" ||
+            musicRuntimeStatus === "stalled")
+        ) {
+          el.musicIndicator.textContent = icon + " ⚠ captura";
+        } else if (
+          musicOn &&
+          (musicRuntimeStatus === "paused" ||
+            musicPaused ||
+            musicRuntimeStatus === "hidden")
+        ) {
+          el.musicIndicator.textContent = icon + " pausado";
+        } else if (musicState.active) {
+          const confidence = Math.round((musicState.confidence || 0) * 100);
+          el.musicIndicator.textContent =
+            icon +
+            " " +
+            Math.round(musicState.bpm || 0) +
+            " BPM · " +
+            confidence +
+            "%";
+        } else if (musicOn) {
+          el.musicIndicator.textContent = icon + " ouvindo…";
+        }
       }
     }
-    el.musicStatus.textContent = text;
+    if (!musicOn) {
+      musicDiagRate = { frames: 0, time: 0, rate: 0 };
+      return;
+    }
+    if (diag) {
+      const now = performance.now();
+      if (musicDiagRate.time && now - musicDiagRate.time >= 350) {
+        const dt = (now - musicDiagRate.time) / 1000;
+        const delta = Math.max(0, diag.frames - musicDiagRate.frames);
+        musicDiagRate = {
+          frames: diag.frames,
+          time: now,
+          rate: delta / Math.max(0.001, dt),
+        };
+      } else if (!musicDiagRate.time || diag.frames < musicDiagRate.frames) {
+        musicDiagRate = { frames: diag.frames, time: now, rate: 0 };
+      }
+    }
+    const frameRateText = musicDiagRate.rate.toFixed(1);
+    if (el.musicDiagCapture) {
+      const sourceLabel = musicSourceLabel(diag ? diag.source : musicSourceValue());
+      let text = sourceLabel;
+      if (diag) {
+        text += " · contexto " + diag.contextState;
+        if (diag.audioMuted) text += " · faixa muda";
+        else if (diag.enabled && !diag.audioLive) text += " · sem faixa de áudio";
+        text += diag.usingWorklet ? " · AudioWorklet" : " · ScriptProcessor";
+      }
+      el.musicDiagCapture.textContent = text;
+    }
+    if (el.musicDiagFrames) {
+      if (!diag) {
+        el.musicDiagFrames.textContent = "—";
+      } else if (diag.frames === 0) {
+        el.musicDiagFrames.textContent = "nenhum bloco ainda · 0.0/s";
+      } else {
+        const age = ((diag.lastFrameAgeMs || 0) / 1000).toFixed(1);
+        el.musicDiagFrames.textContent =
+          diag.frames + " blocos · " + frameRateText + "/s · último há " + age + " s";
+      }
+    }
+    if (el.musicDiagRms) {
+      el.musicDiagRms.textContent =
+        diag && diag.frames > 0 ? diag.rms.toFixed(4) : "—";
+    }
+    const debug =
+      musicState.debug && typeof musicState.debug === "object"
+        ? musicState.debug
+        : null;
+    if (el.musicDiagDetector) {
+      if (!debug || typeof debug.raw_bpm !== "number") {
+        el.musicDiagDetector.textContent = "aguardando áudio…";
+      } else {
+        const rawBpm = Number(debug.raw_bpm) || 0;
+        const confidence = Number(debug.confidence) || 0;
+        const alignment = Number(debug.alignment) || 0;
+        const statusText = musicState.active ? "ativo" : "inativo";
+        const bpmPart = musicState.active
+          ? Math.round(musicState.bpm || 0) + " BPM (bruto " + rawBpm.toFixed(1) + ")"
+          : "bruto " + rawBpm.toFixed(1) + " BPM";
+        el.musicDiagDetector.textContent =
+          bpmPart +
+          " · conf " +
+          confidence.toFixed(2) +
+          " · alinh " +
+          alignment.toFixed(2) +
+          " · " +
+          statusText;
+      }
+    }
+    if (el.musicDiagReason) {
+      let reasonText = "";
+      if (debug && typeof debug.raw_bpm === "number") {
+        const gates = debug.gates || {};
+        if (musicState.active) {
+          reasonText =
+            "Detector ativo" +
+            (debug.reason && debug.reason !== "ok"
+              ? " (" + musicReasonLabel(debug.reason) + ")"
+              : "") +
+            " · " +
+            (musicState.mood === "relaxed" ? "humor relaxado" : "humor alegre");
+        } else {
+          reasonText =
+            "Motivo: " +
+            musicReasonLabel(debug.reason) +
+            " · RMS " +
+            Number(debug.rms || 0).toFixed(4) +
+            (gates.energy !== undefined
+              ? " (mín " + Number(gates.energy).toFixed(4) + ")"
+              : "") +
+            " · conf " +
+            Number(debug.confidence || 0).toFixed(2) +
+            (gates.confidence !== undefined
+              ? " (mín " + Number(gates.confidence).toFixed(2) + ")"
+              : "") +
+            " · alinh " +
+            Number(debug.alignment || 0).toFixed(2) +
+            (gates.alignment !== undefined
+              ? " (mín " + Number(gates.alignment).toFixed(2) + ")"
+              : "");
+        }
+      } else if (diag && diag.frames > 0) {
+        reasonText = "Blocos chegando; aguardando resposta do servidor local…";
+      } else if (diag) {
+        reasonText = "Aguardando blocos de áudio da fonte selecionada.";
+      }
+      el.musicDiagReason.textContent = reasonText;
+      el.musicDiagReason.hidden = !reasonText;
+    }
+  }
+
+  function updateMusicUi() {
+    updatePetStatus();
+    if (el.musicStatus) {
+      const sourceKind =
+        musicMode && musicMode.isEnabled && musicMode.isEnabled()
+          ? musicMode.source()
+          : musicSourceValue();
+      const sourceLabel = musicSourceLabel(sourceKind);
+      let text = "Desligado";
+      if (musicOn) {
+        if (musicRuntimeStatus === "error") {
+          text =
+            "Erro: " + (musicStatusDetail || "não consegui acessar a fonte de áudio");
+        } else if (musicRuntimeStatus === "hidden") {
+          text = "Pausado (aba oculta)";
+        } else if (musicRuntimeStatus === "suspended") {
+          text = "Captura pausada pelo navegador — clique em “Retomar captura”";
+        } else if (musicRuntimeStatus === "stalled") {
+          text =
+            "Sem blocos de áudio — verifique “Compartilhar áudio” e tente “Retomar captura”";
+        } else if (musicRuntimeStatus === "muted") {
+          text =
+            "Fonte de áudio muda — " +
+            (musicStatusDetail || "confira o compartilhamento");
+        } else if (musicRuntimeStatus === "paused" || musicPaused) {
+          text = "Pausado enquanto a Miko fala/escuta";
+        } else if (musicState.active) {
+          const moodLabel = musicState.mood === "relaxed" ? "relaxada" : "alegre";
+          const confidence = Math.round((musicState.confidence || 0) * 100);
+          text =
+            "Música detectada (" +
+            sourceLabel +
+            ") · " +
+            Math.round(musicState.bpm || 0) +
+            " BPM · " +
+            moodLabel +
+            " · confiança " +
+            confidence +
+            "%";
+        } else if (musicRuntimeStatus === "listening") {
+          text = "Ouvindo (" + sourceLabel + ")…";
+        } else {
+          text =
+            sourceLabel === "Áudio do PC"
+              ? "Aguardando compartilhamento de áudio…"
+              : "Ativando microfone…";
+        }
+      }
+      el.musicStatus.textContent = text;
+    }
+    updateMusicDiagnostics();
   }
 
   // ------------------------------------------------------- desktop pet (PiP)
@@ -3732,6 +3998,11 @@
       energy: 0,
       confidence: 0,
       mood: "neutral",
+      beat: false,
+      beat_phase: 0,
+      debug: null,
+      frames_received: 0,
+      seq: null,
     };
     if (avatar && avatar.setMusic) avatar.setMusic(musicState);
     updateMusicUi();
@@ -3772,6 +4043,7 @@
     musicPaused = false;
     musicRuntimeStatus = "starting";
     musicStatusDetail = "";
+    musicProbeResult = "";
     if (el.musicEnabled) el.musicEnabled.checked = true;
     localStorage.setItem("miko.musicEnabled", "1");
     musicMode.setSensitivity(musicSensitivityValue());
@@ -3808,7 +4080,27 @@
     }
     try {
       await startMusicCapture();
-      addNotice("Modo música ativado. Toque uma música por perto.");
+      const sourceLabel = musicSourceLabel();
+      if (musicRuntimeStatus === "listening") {
+        addNotice(
+          sourceLabel === "Áudio do PC"
+            ? "Modo música ativado (Áudio do PC). Mantenha “Compartilhar áudio” marcado e toque a música no PC."
+            : "Modo música ativado (Microfone). Toque uma música por perto."
+        );
+      } else if (musicRuntimeStatus === "suspended") {
+        addNotice(
+          "O navegador pausou a captura de áudio. Clique em “Retomar captura”.",
+          "notice"
+        );
+      } else if (musicRuntimeStatus === "stalled") {
+        addNotice(
+          musicStatusDetail ||
+            "Nenhum bloco de áudio chegou; verifique “Compartilhar áudio”.",
+          "error"
+        );
+      } else {
+        addNotice("Modo música ativado (" + sourceLabel + ").");
+      }
     } catch (err) {
       if (el.musicEnabled) el.musicEnabled.checked = false;
       setAvatarMusicInactive();
@@ -3835,13 +4127,232 @@
     stopMusicCapture();
     try {
       await startMusicCapture();
-      addNotice(
-        "Fonte de música: " +
-          (value === "system" ? "Áudio do PC" : "Microfone") +
-          "."
-      );
+      const label = value === "system" ? "Áudio do PC" : "Microfone";
+      if (musicRuntimeStatus === "listening") {
+        addNotice("Fonte de música: " + label + ". Captura ativa.");
+      } else if (musicRuntimeStatus === "suspended") {
+        addNotice(
+          "Fonte de música: " + label + ". Clique em “Retomar captura”.",
+          "notice"
+        );
+      } else if (musicRuntimeStatus === "stalled") {
+        addNotice(
+          musicStatusDetail || "Nenhum bloco de áudio chegou da fonte " + label + ".",
+          "error"
+        );
+      } else {
+        addNotice("Fonte de música: " + label + ".");
+      }
     } catch (err) {
       addNotice("Não consegui trocar a fonte de música: " + err.message, "error");
+    }
+  }
+
+  async function onMusicResumeClick() {
+    if (!musicOn || !musicMode || musicProbeBusy) return;
+    try {
+      const ok = await musicMode.resume();
+      if (ok) {
+        addNotice("Captura de áudio retomada.");
+      } else {
+        addNotice(
+          "Ainda não consegui retomar: " +
+            (musicStatusDetail || "tente novamente em instantes."),
+          "notice"
+        );
+      }
+    } catch (err) {
+      addNotice("Não consegui retomar a captura: " + err.message, "error");
+    }
+    updateMusicUi();
+  }
+
+  async function onMusicProbeClick() {
+    if (!musicMode || !musicMode.isEnabled()) {
+      addNotice("Ative o modo música antes de testar a captura.", "notice");
+      return;
+    }
+    if (musicProbeBusy) return;
+    if (musicPaused) {
+      addNotice(
+        "A captura está pausada enquanto a Miko fala/escuta; tente de novo em instantes.",
+        "notice"
+      );
+      return;
+    }
+    musicProbeBusy = true;
+    musicProbeResult = "";
+    updateMusicUi();
+    try {
+      const result = await musicMode.probe(5000);
+      if (result.frames > 0) {
+        const average = result.rms || 0;
+        const quiet = average < 0.002;
+        musicProbeResult =
+          "Teste de captura: " +
+          result.frames +
+          " blocos em " +
+          (result.durationMs / 1000).toFixed(1) +
+          " s · RMS médio " +
+          average.toFixed(4) +
+          " · pico " +
+          (result.peak || 0).toFixed(4) +
+          (quiet
+            ? " — quase silêncio; confira volume/compartilhamento."
+            : " — áudio chegando.");
+        addNotice(musicProbeResult, quiet ? "notice" : "");
+      } else {
+        musicProbeResult =
+          "Nenhum bloco de áudio recebido (contexto " +
+          (result.contextState || "?") +
+          "). Verifique se marcou “Compartilhar áudio” e tente “Retomar captura”.";
+        addNotice(musicProbeResult, "error");
+      }
+    } catch (err) {
+      musicProbeResult = "Falha no teste de captura: " + err.message;
+      addNotice(musicProbeResult, "error");
+    } finally {
+      musicProbeBusy = false;
+      updateMusicUi();
+    }
+  }
+
+  function onMusicFileClick() {
+    if (musicOn) {
+      addNotice(
+        "Desative o modo música antes de testar com um arquivo.",
+        "notice"
+      );
+      return;
+    }
+    if (musicFileBusy) return;
+    if (!window.MikoMusic || typeof window.MikoMusic.encodeFile !== "function") {
+      addNotice("Teste com arquivo indisponível neste navegador.", "error");
+      return;
+    }
+    if (el.musicFileInput) {
+      el.musicFileInput.value = "";
+      el.musicFileInput.click();
+    }
+  }
+
+  async function onMusicFileSelected() {
+    const file =
+      el.musicFileInput &&
+      el.musicFileInput.files &&
+      el.musicFileInput.files[0];
+    if (!file || musicFileBusy) return;
+    if (musicOn) {
+      addNotice(
+        "Desative o modo música antes de testar com um arquivo.",
+        "notice"
+      );
+      return;
+    }
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      addNotice("Sem conexão com o servidor local para testar o arquivo.", "error");
+      return;
+    }
+    musicFileBusy = true;
+    musicProbeResult = "";
+    if (musicFileTimer) {
+      clearTimeout(musicFileTimer);
+      musicFileTimer = null;
+    }
+    musicFileWatch = { lastActive: null };
+    updateMusicUi();
+    try {
+      addNotice(
+        "Analisando “" +
+          file.name +
+          "” localmente (nada é gravado nem enviado à nuvem)…"
+      );
+      const result = await window.MikoMusic.encodeFile(file, 20);
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        throw new Error("conexão com o servidor local caiu");
+      }
+      send({ type: "music_stop" });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      musicState.seq = null;
+      const sensitivity = musicSensitivityValue();
+      for (let index = 0; index < result.frames.length; index += 1) {
+        send({
+          type: "music_audio",
+          pcm: result.frames[index],
+          seq: index,
+          sensitivity,
+        });
+        if (index % 4 === 3) {
+          await new Promise((resolve) => setTimeout(resolve, 6));
+        }
+      }
+      const lastSeq = result.frames.length - 1;
+      const startedWait = performance.now();
+      while (performance.now() - startedWait < 6000) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) break;
+        if (musicState.seq === lastSeq) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const finalState =
+        musicState.active || !musicFileWatch || !musicFileWatch.lastActive
+          ? {
+              active: musicState.active,
+              bpm: musicState.bpm,
+              confidence: musicState.confidence,
+              mood: musicState.mood,
+              debug: musicState.debug,
+            }
+          : musicFileWatch.lastActive;
+      const blocks = result.frames.length;
+      const seconds = result.seconds.toFixed(1);
+      let summary;
+      if (finalState.active) {
+        const debug = finalState.debug || {};
+        summary =
+          "detector ativou · " +
+          Math.round(finalState.bpm || 0) +
+          " BPM · " +
+          (finalState.mood === "relaxed" ? "relaxada" : "alegre") +
+          " · confiança " +
+          Math.round((finalState.confidence || 0) * 100) +
+          "%" +
+          (typeof debug.raw_bpm === "number"
+            ? " (bruto " + Number(debug.raw_bpm).toFixed(1) + ")"
+            : "");
+      } else {
+        const debug = finalState.debug || {};
+        summary =
+          "detector não ativou (confiança " +
+          Math.round((finalState.confidence || 0) * 100) +
+          "%" +
+          (debug.reason ? ", motivo: " + musicReasonLabel(debug.reason) : "") +
+          ")";
+      }
+      musicProbeResult =
+        "Arquivo “" +
+        file.name +
+        "”: " +
+        blocks +
+        " blocos (" +
+        seconds +
+        " s de áudio) · " +
+        summary +
+        ".";
+      addNotice(musicProbeResult, finalState.active ? "" : "notice");
+      musicFileTimer = setTimeout(() => {
+        musicFileTimer = null;
+        if (ws && ws.readyState === WebSocket.OPEN) send({ type: "music_stop" });
+      }, 4500);
+    } catch (err) {
+      musicProbeResult = "Não consegui testar o arquivo: " + err.message;
+      addNotice(musicProbeResult, "error");
+      if (ws && ws.readyState === WebSocket.OPEN) send({ type: "music_stop" });
+    } finally {
+      musicFileWatch = null;
+      musicFileBusy = false;
+      if (el.musicFileInput) el.musicFileInput.value = "";
+      updateMusicUi();
     }
   }
 
@@ -4712,6 +5223,18 @@
     if (el.musicSensitivity) {
       el.musicSensitivity.addEventListener("change", onMusicSensitivityChange);
     }
+    if (el.btnMusicResume) {
+      el.btnMusicResume.addEventListener("click", onMusicResumeClick);
+    }
+    if (el.btnMusicProbe) {
+      el.btnMusicProbe.addEventListener("click", onMusicProbeClick);
+    }
+    if (el.btnMusicFile) {
+      el.btnMusicFile.addEventListener("click", onMusicFileClick);
+    }
+    if (el.musicFileInput) {
+      el.musicFileInput.addEventListener("change", onMusicFileSelected);
+    }
     if (el.btnProactiveSave) el.btnProactiveSave.addEventListener("click", saveProactive);
     if (el.btnPushEnable) el.btnPushEnable.addEventListener("click", enablePush);
     if (el.btnPushDisable) el.btnPushDisable.addEventListener("click", disablePush);
@@ -4964,7 +5487,12 @@
         });
       }
     }
-    setInterval(syncMusicPause, 320);
+    setInterval(() => {
+      syncMusicPause();
+      if (musicOn || musicState.active || musicProbeBusy || musicFileBusy) {
+        updateMusicDiagnostics();
+      }
+    }, 320);
     refreshLocalStatus();
     refreshVisionStatus();
     if (!config.user || !config.user.name) {
