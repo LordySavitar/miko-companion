@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -131,7 +132,23 @@ DEFAULTS: dict[str, Any] = {
         "embeddings": True,
         "embedding_model": "intfloat/multilingual-e5-small",
     },
-    "memory": {"extract_every": 4, "recall_turns": 6, "recall_facts": 8, "recent_turns": 12},
+    "memory": {
+        "extract_every": 4,
+        "recall_turns": 6,
+        "recall_facts": 8,
+        "recent_turns": 12,
+        "relationship_limit": 8,
+    },
+    "proactive": {
+        "enabled": False,
+        "level": "leve",
+        "quiet_start": "22:00",
+        "quiet_end": "08:00",
+        "max_per_day": 2,
+        "min_gap_hours": 6,
+        "open_loop_followup": True,
+        "check_interval": 60,
+    },
     "avatar": {
         "mode": "auto",
         "model": "",
@@ -336,6 +353,19 @@ class MemoryConfig:
     recall_turns: int = 6
     recall_facts: int = 8
     recent_turns: int = 12
+    relationship_limit: int = 8
+
+
+@dataclass
+class ProactiveConfig:
+    enabled: bool = False
+    level: str = "leve"  # leve (só assuntos em aberto) | media (inclui check-in)
+    quiet_start: str = "22:00"
+    quiet_end: str = "08:00"
+    max_per_day: int = 2
+    min_gap_hours: int = 6
+    open_loop_followup: bool = True
+    check_interval: int = 60
 
 
 @dataclass
@@ -369,6 +399,7 @@ class Settings:
     offline: OfflineConfig = field(default_factory=OfflineConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
     avatar: AvatarConfig = field(default_factory=AvatarConfig)
     user: dict[str, str] = field(default_factory=lambda: {"name": "", "city": ""})
 
@@ -423,6 +454,7 @@ class Settings:
             offline=_pick(OfflineConfig, merged["offline"]),
             local=_pick(LocalConfig, merged["local"]),
             memory=_pick(MemoryConfig, merged["memory"]),
+            proactive=_pick(ProactiveConfig, merged["proactive"]),
             avatar=_pick(AvatarConfig, merged["avatar"]),
             user=user,
         )
@@ -555,6 +587,56 @@ class Settings:
             except json.JSONDecodeError:
                 raw = {}
         raw["avatar"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_proactive(
+        self,
+        *,
+        enabled: bool | None = None,
+        level: str | None = None,
+        quiet_start: str | None = None,
+        quiet_end: str | None = None,
+        max_per_day: int | None = None,
+        open_loop_followup: bool | None = None,
+    ) -> None:
+        """Persiste as opções de proatividade (opt-in) sem perder o resto."""
+        cfg = self.proactive
+        if enabled is not None:
+            cfg.enabled = bool(enabled)
+        if level is not None:
+            cfg.level = level if level in ("leve", "media") else cfg.level
+        for attr, value in (
+            ("quiet_start", quiet_start),
+            ("quiet_end", quiet_end),
+        ):
+            if value and re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", value.strip()):
+                setattr(cfg, attr, value.strip())
+        if max_per_day is not None:
+            cfg.max_per_day = max(1, min(10, int(max_per_day)))
+        if open_loop_followup is not None:
+            cfg.open_loop_followup = bool(open_loop_followup)
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("proactive")
+        if not isinstance(block, dict):
+            block = {}
+        block.update(
+            {
+                "enabled": cfg.enabled,
+                "level": cfg.level,
+                "quiet_start": cfg.quiet_start,
+                "quiet_end": cfg.quiet_end,
+                "max_per_day": cfg.max_per_day,
+                "open_loop_followup": cfg.open_loop_followup,
+            }
+        )
+        raw["proactive"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

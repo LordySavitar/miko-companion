@@ -51,6 +51,19 @@
     btnLearning: $("#btnLearning"),
     btnStyle: $("#btnStyle"),
     styleSummary: $("#styleSummary"),
+    noteKind: $("#noteKind"),
+    noteText: $("#noteText"),
+    btnNoteAdd: $("#btnNoteAdd"),
+    btnNoteRefresh: $("#btnNoteRefresh"),
+    notesList: $("#notesList"),
+    proactiveEnabled: $("#proactiveEnabled"),
+    proactiveLevel: $("#proactiveLevel"),
+    proactiveQuietStart: $("#proactiveQuietStart"),
+    proactiveQuietEnd: $("#proactiveQuietEnd"),
+    proactiveMax: $("#proactiveMax"),
+    proactiveFollowup: $("#proactiveFollowup"),
+    btnProactiveSave: $("#btnProactiveSave"),
+    proactiveHint: $("#proactiveHint"),
     offlineToggle: $("#offlineToggle"),
     infoWorkspace: $("#infoWorkspace"),
     infoLearning: $("#infoLearning"),
@@ -215,6 +228,10 @@
       this.current = null;
       this.previewSource = null;
       this.onstate = null;
+      this.onitemstart = null;
+      this.onidle = null;
+      this.chain = Promise.resolve();
+      this.generation = 0;
     }
 
     ensure() {
@@ -268,20 +285,33 @@
       return source;
     }
 
-    async enqueue(b64, mime) {
-      if (!this.ensure()) return;
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      let audio;
-      try {
-        audio = await this.ctx.decodeAudioData(bytes.buffer);
-      } catch (err) {
-        console.warn("não decodifiquei o áudio", mime, err);
-        return;
-      }
-      const duration = this.trimmedDuration(audio);
-      if (duration < 0.05) return;
-      this.queue.push({ buffer: audio, duration, gain: this.gainFor(audio) });
-      if (!this.current) this.next();
+    enqueue(b64, mime, meta) {
+      const payload = { b64, mime, meta: meta || {} };
+      const generation = this.generation;
+      const run = async () => {
+        if (generation !== this.generation) return;
+        if (!this.ensure()) return;
+        const bytes = Uint8Array.from(atob(payload.b64), (c) => c.charCodeAt(0));
+        let audio;
+        try {
+          audio = await this.ctx.decodeAudioData(bytes.buffer);
+        } catch (err) {
+          console.warn("não decodifiquei o áudio", payload.mime, err);
+          return;
+        }
+        if (generation !== this.generation) return;
+        const duration = this.trimmedDuration(audio);
+        if (duration < 0.05) return;
+        this.queue.push({
+          buffer: audio,
+          duration,
+          gain: this.gainFor(audio),
+          meta: payload.meta,
+        });
+        if (!this.current) this.next();
+      };
+      this.chain = this.chain.then(run, run);
+      return this.chain;
     }
 
     // O edge-tts preenche frases curtas ("Claro!") com ~1 s de silêncio no fim.
@@ -316,6 +346,7 @@
       if (!item) {
         this.current = null;
         if (this.onstate) this.onstate(false);
+        if (this.onidle) this.onidle();
         return;
       }
       const source = this.makeSource(item.buffer, item.gain);
@@ -324,12 +355,15 @@
         this.next();
       };
       this.current = source;
+      if (this.onitemstart) this.onitemstart(item.meta || {});
       source.start(0, 0, item.duration);
       if (this.onstate) this.onstate(true);
     }
 
     stop() {
+      this.generation += 1;
       this.queue.length = 0;
+      this.chain = Promise.resolve();
       if (this.current) {
         try {
           this.current.stop();
@@ -340,6 +374,7 @@
       }
       this.stopPreview();
       if (this.onstate) this.onstate(false);
+      if (this.onidle) this.onidle();
     }
 
     stopPreview() {
@@ -380,11 +415,52 @@
     }
   }
 
+  let turnHadAudio = false;
+  let lastSentenceEmotion = "neutral";
+  let emotionResetTimer = null;
+
+  function clearEmotionTimer() {
+    if (emotionResetTimer) {
+      clearTimeout(emotionResetTimer);
+      emotionResetTimer = null;
+    }
+  }
+
+  function setAvatarPresence(presence) {
+    if (!avatar) return;
+    if (avatar.setPresence) avatar.setPresence(presence);
+    else if (avatar.setMood) avatar.setMood(presence);
+  }
+
+  function setAvatarEmotion(emotion) {
+    if (!avatar || !avatar.setEmotion) return;
+    clearEmotionTimer();
+    avatar.setEmotion(emotion || "neutral");
+  }
+
+  function resetAvatarEmotion() {
+    setAvatarEmotion("neutral");
+  }
+
+  function flashAvatarEmotion(emotion) {
+    if (!avatar || !avatar.setEmotion) return;
+    if (!emotion || emotion === "neutral") {
+      resetAvatarEmotion();
+      return;
+    }
+    setAvatarEmotion(emotion);
+    emotionResetTimer = setTimeout(() => {
+      emotionResetTimer = null;
+      if (!state.speaking) setAvatarEmotion("neutral");
+    }, 2200);
+  }
+
   const player = new VoicePlayer();
   player.onstate = (playing) => {
     state.speaking = playing;
     if (avatar) {
-      avatar.setMood(playing ? "talking" : state.busy ? "thinking" : "idle");
+      if (playing) setAvatarPresence("talking");
+      else setAvatarPresence(state.busy ? "thinking" : "idle");
     }
     if (playing) {
       setState("falando…");
@@ -393,6 +469,16 @@
     } else {
       setState(realtime ? "tempo real" : "pronta");
     }
+  };
+  player.onitemstart = (meta) => {
+    clearEmotionTimer();
+    if (avatar && avatar.setEmotion) {
+      avatar.setEmotion((meta && meta.emotion) || "neutral");
+    }
+  };
+  player.onidle = () => {
+    clearEmotionTimer();
+    if (avatar && avatar.setEmotion) avatar.setEmotion("neutral");
   };
 
   // ------------------------------------------------------------------ status
@@ -508,8 +594,11 @@
     switch (message.type) {
       case "start":
         state.busy = true;
+        turnHadAudio = false;
+        lastSentenceEmotion = "neutral";
+        clearEmotionTimer();
         beginAssistant();
-        if (avatar) avatar.setMood("thinking");
+        setAvatarPresence("thinking");
         setState("pensando…");
         break;
       case "token":
@@ -517,31 +606,40 @@
         if (state.busy && !state.speaking) setState("pensando…");
         break;
       case "sentence":
+        if (message.emotion) lastSentenceEmotion = message.emotion;
         break;
       case "audio":
         if (el.voiceOfflineTag) {
           el.voiceOfflineTag.hidden = message.mime !== "audio/wav";
         }
-        player.enqueue(message.data, message.mime);
+        turnHadAudio = true;
+        player.enqueue(message.data, message.mime, {
+          seq: message.seq,
+          emotion: message.emotion || "neutral",
+        });
         break;
       case "done":
         state.busy = false;
         endAssistant();
-        if (avatar) avatar.setMood(state.speaking ? "talking" : "idle");
+        setAvatarPresence(state.speaking ? "talking" : "idle");
+        if (!turnHadAudio && lastSentenceEmotion !== "neutral") {
+          flashAvatarEmotion(lastSentenceEmotion);
+        }
         if (!state.speaking) setState(realtime ? "tempo real" : "pronta");
         break;
       case "stopped":
         state.busy = false;
         state.speaking = false;
         endAssistant();
-        if (avatar) avatar.setMood("idle");
+        setAvatarPresence("idle");
+        resetAvatarEmotion();
         setState(realtime ? "tempo real" : "pronta");
         break;
       case "vision_skip":
         // o modo tempo real olhou e decidiu não comentar
         if (!state.busy) {
           setState(realtime ? "tempo real" : "pronta");
-          if (avatar) avatar.setMood("idle");
+          setAvatarPresence("idle");
         }
         break;
       case "usage":
@@ -556,6 +654,10 @@
         break;
       case "learning":
         if (window.mikoLibrary) window.mikoLibrary.refreshLearning();
+        break;
+      case "memory_notes":
+        refreshNotes().catch(() => {});
+        refreshConfig().catch(() => {});
         break;
       case "home":
         if (window.mikoHome) window.mikoHome.update(message.data);
@@ -609,7 +711,8 @@
         player.stop();
         endAssistant();
         addNotice(message.message, "error");
-        if (avatar) avatar.setMood("sad");
+        setAvatarPresence("idle");
+        resetAvatarEmotion();
         if (realtime) {
           stopRealtime(true);
           addNotice("Assistente em tempo real pausado por causa do erro.", "notice");
@@ -1060,7 +1163,7 @@
       state.busy = false;
       return;
     }
-    if (avatar) avatar.setMood("thinking");
+    setAvatarPresence("thinking");
     setState("pensando…");
     el.input.value = "";
     autoresize();
@@ -1093,7 +1196,7 @@
     player.stop();
     state.listening = true;
     el.mic.classList.add("active");
-    if (avatar) avatar.setMood("listening");
+    setAvatarPresence("listening");
     setState("ouvindo…");
     // Com faster-whisper instalado, o servidor transcreve melhor e funciona offline.
     const serverStt = !!(config && config.stt && config.stt.server);
@@ -1160,7 +1263,7 @@
       el.interim.textContent = "";
       el.mic.classList.remove("active");
       state.listening = false;
-      if (avatar) avatar.setMood("idle");
+      setAvatarPresence("idle");
       setState("pronta");
       const text = (recognitionText || "").trim();
       if (!recognitionError && text) submit(text);
@@ -1395,7 +1498,7 @@
         player.stop();
         addMessage("user", "📷 foto");
         state.busy = true;
-        if (avatar) avatar.setMood("thinking");
+        setAvatarPresence("thinking");
         setState("olhando…");
         if (!send({ type: "look", image: data, text: el.input.value.trim(), proactive: false })) {
           state.busy = false;
@@ -1616,7 +1719,7 @@
       autoresize();
     }
     state.busy = true;
-    if (avatar) avatar.setMood("thinking");
+    setAvatarPresence("thinking");
     setState(
       mode === "read" ? "lendo…" : mode === "objects" ? "reconhecendo…" : "olhando…"
     );
@@ -3076,6 +3179,171 @@
     }
   }
 
+  let notesCache = [];
+  let digestsCache = [];
+  const NOTE_LABELS = {
+    memory: "Memória",
+    joke: "Piada interna",
+    sensitive: "Assunto sensível",
+    promise: "Promessa",
+    open_loop: "Assunto em aberto",
+  };
+
+  function renderNotes() {
+    if (!el.notesList) return;
+    el.notesList.innerHTML = "";
+    if (!notesCache.length && !digestsCache.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Nenhuma memória de relacionamento ainda.";
+      el.notesList.appendChild(hint);
+      return;
+    }
+    notesCache.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "audit-row";
+      row.dataset.id = String(item.id);
+      const main = document.createElement("div");
+      main.className = "routine-main";
+      const title = document.createElement("strong");
+      title.textContent = NOTE_LABELS[item.kind] || item.kind;
+      const content = document.createElement("span");
+      content.textContent = item.content;
+      main.append(title, content);
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.dataset.action = "edit";
+      edit.textContent = "Editar";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.action = "delete";
+      remove.className = "danger";
+      remove.textContent = "Esquecer";
+      row.append(main, edit, remove);
+      el.notesList.appendChild(row);
+    });
+    if (digestsCache.length) {
+      const title = document.createElement("p");
+      title.className = "hint";
+      title.textContent = "Resumos recentes da convivência:";
+      el.notesList.appendChild(title);
+      digestsCache.forEach((text) => {
+        const line = document.createElement("p");
+        line.className = "hint";
+        line.textContent = "• " + text;
+        el.notesList.appendChild(line);
+      });
+    }
+  }
+
+  async function refreshNotes() {
+    if (!el.notesList) return;
+    try {
+      const response = await fetch("/api/memory/notes");
+      if (!response.ok) return;
+      const data = await response.json();
+      notesCache = data.items || [];
+      digestsCache = data.digests || [];
+      renderNotes();
+    } catch (_) {
+      /* memórias de relacionamento são opcionais na tela */
+    }
+  }
+
+  async function addNote() {
+    const content = el.noteText ? el.noteText.value.trim() : "";
+    if (!content) {
+      addNotice("Escreva o que guardar primeiro.", "notice");
+      return;
+    }
+    try {
+      const response = await fetch("/api/memory/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: (el.noteKind && el.noteKind.value) || "memory",
+          content,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      if (el.noteText) el.noteText.value = "";
+      notesCache = data.items || notesCache;
+      renderNotes();
+      await refreshConfig();
+      addNotice("Memória guardada.");
+    } catch (err) {
+      addNotice("Não consegui guardar: " + err.message, "error");
+    }
+  }
+
+  async function handleNoteAction(event) {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const row = button.closest(".audit-row");
+    if (!row) return;
+    const id = row.dataset.id;
+    const item = notesCache.find((entry) => String(entry.id) === String(id));
+    if (!item) return;
+    try {
+      if (button.dataset.action === "edit") {
+        const content = prompt("Editar memória:", item.content);
+        if (content === null) return;
+        const response = await fetch("/api/memory/notes/" + encodeURIComponent(id), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+        notesCache = data.items || notesCache;
+        renderNotes();
+        addNotice("Memória atualizada.");
+      } else {
+        if (!confirm("Esquecer esta memória?")) return;
+        const response = await fetch("/api/memory/notes/" + encodeURIComponent(id), {
+          method: "DELETE",
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+        notesCache = data.items || notesCache;
+        renderNotes();
+        await refreshConfig();
+        addNotice("Memória esquecida.");
+      }
+    } catch (err) {
+      addNotice("Não consegui atualizar a memória: " + err.message, "error");
+    }
+  }
+
+  async function saveProactive() {
+    try {
+      const response = await fetch("/api/proactive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: Boolean(el.proactiveEnabled && el.proactiveEnabled.checked),
+          level: (el.proactiveLevel && el.proactiveLevel.value) || "leve",
+          quiet_start: (el.proactiveQuietStart && el.proactiveQuietStart.value) || "22:00",
+          quiet_end: (el.proactiveQuietEnd && el.proactiveQuietEnd.value) || "08:00",
+          max_per_day: Number(el.proactiveMax && el.proactiveMax.value) || 2,
+          open_loop_followup: Boolean(el.proactiveFollowup && el.proactiveFollowup.checked),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "HTTP " + response.status);
+      if (config) config.proactive = data.proactive;
+      fillSettings();
+      addNotice(
+        data.proactive && data.proactive.enabled
+          ? "Proatividade ativada."
+          : "Proatividade desativada."
+      );
+    } catch (err) {
+      addNotice("Não consegui salvar a proatividade: " + err.message, "error");
+    }
+  }
+
   function fillSettings() {
     if (!config) return;
     el.userName.value = (config.user && config.user.name) || "";
@@ -3112,12 +3380,17 @@
     if (el.btnFlipCamera) {
       el.btnFlipCamera.hidden = !visionOn || !(camera && camera.active);
     }
+    const notesCount = (config.relationship && config.relationship.notes) || 0;
     el.infoMemory.textContent = config.memory
-      ? config.memory.facts + " fatos · " + config.memory.turns + " falas"
+      ? config.memory.facts + " fatos · " + notesCount + " relacionais · " + config.memory.turns + " falas"
       : "—";
     el.memory.textContent = config.memory
-      ? config.memory.facts + " memórias"
+      ? config.memory.facts + notesCount + " memórias"
       : "";
+    if (config.memory) {
+      el.memory.textContent =
+        (Number(config.memory.facts || 0) + Number(notesCount || 0)) + " memórias";
+    }
     const local = !!(config.offline && config.offline.force_local);
     el.localTag.hidden = !local;
     el.offlineToggle.checked = local;
@@ -3147,6 +3420,25 @@
     renderRoutines(routinesCache);
     renderSkills();
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
+    const proactive = config.proactive || {};
+    if (el.proactiveEnabled) el.proactiveEnabled.checked = Boolean(proactive.enabled);
+    if (el.proactiveLevel) el.proactiveLevel.value = proactive.level || "leve";
+    if (el.proactiveQuietStart) el.proactiveQuietStart.value = proactive.quiet_start || "22:00";
+    if (el.proactiveQuietEnd) el.proactiveQuietEnd.value = proactive.quiet_end || "08:00";
+    if (el.proactiveMax) el.proactiveMax.value = proactive.max_per_day || 2;
+    if (el.proactiveFollowup) {
+      el.proactiveFollowup.checked = proactive.open_loop_followup !== false;
+    }
+    if (el.proactiveHint) {
+      const today = proactive.today_count || 0;
+      const max = proactive.max_per_day || 2;
+      el.proactiveHint.textContent =
+        (proactive.enabled ? "Ligada" : "Desligada") +
+        " · hoje: " + today + "/" + max +
+        " · silêncio: " + (proactive.quiet_start || "22:00") + "–" +
+        (proactive.quiet_end || "08:00") +
+        (proactive.last_sent ? " · último envio: " + formatAuditTime(proactive.last_sent) : "");
+    }
     if (config.usage) updateUsage(config.usage);
     if (el.voiceTag) el.voiceTag.textContent = "voz: " + voiceLabel();
     if (el.voiceChip) el.voiceChip.textContent = voiceChipLabel();
@@ -3602,6 +3894,7 @@
       refreshConfig().catch(() => {});
       refreshToolAudit().catch(() => {});
       refreshSkills().catch(() => {});
+      refreshNotes().catch(() => {});
       refreshLocalStatus();
       refreshVisionStatus();
       loadAvatars();
@@ -3609,6 +3902,18 @@
       el.dialog.showModal();
     });
     el.btnSave.addEventListener("click", saveUser);
+    if (el.btnNoteAdd) el.btnNoteAdd.addEventListener("click", addNote);
+    if (el.btnNoteRefresh) el.btnNoteRefresh.addEventListener("click", () => refreshNotes());
+    if (el.noteText) {
+      el.noteText.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          addNote();
+        }
+      });
+    }
+    if (el.notesList) el.notesList.addEventListener("click", handleNoteAction);
+    if (el.btnProactiveSave) el.btnProactiveSave.addEventListener("click", saveProactive);
     if (el.permWrite) el.permWrite.addEventListener("change", onPermissionToggle);
     if (el.permHome) el.permHome.addEventListener("change", onPermissionToggle);
     if (el.toolAuditList) {

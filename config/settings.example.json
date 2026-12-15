@@ -124,7 +124,18 @@
     "extract_every": 4,
     "recall_turns": 6,
     "recall_facts": 8,
-    "recent_turns": 12
+    "recent_turns": 12,
+    "relationship_limit": 8
+  },
+  "proactive": {
+    "enabled": false,
+    "level": "leve",
+    "quiet_start": "22:00",
+    "quiet_end": "08:00",
+    "max_per_day": 2,
+    "min_gap_hours": 6,
+    "open_loop_followup": true,
+    "check_interval": 60
   },
   "avatar": {
     "mode": "auto",

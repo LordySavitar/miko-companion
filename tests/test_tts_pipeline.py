@@ -73,3 +73,27 @@ def test_speaker_skips_empty_sentences_and_survives_errors(monkeypatch):
     ]
     assert audio == ["A", "C"]
     assert conn.ws.payloads[-1]["type"] == "done"
+
+
+def test_speaker_audio_carries_seq_and_emotion(monkeypatch):
+    monkeypatch.setattr(main.tts, "backend", "auto")
+    monkeypatch.setattr(main.settings.offline, "force_local", False)
+
+    async def fake_synth(text, **kwargs):
+        return text.encode(), "audio/wav"
+
+    monkeypatch.setattr(main.tts, "synth", fake_synth)
+    conn = _connection()
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def run():
+        for sentence in ("Que bom!", "Sinto muito.", "(sorri) Deixa comigo."):
+            queue.put_nowait(sentence)
+        queue.put_nowait(None)
+        await conn._speaker(queue)
+
+    asyncio.run(run())
+
+    audio = [item for item in conn.ws.payloads if item["type"] == "audio"]
+    assert [item["seq"] for item in audio] == [0, 1, 2]
+    assert [item["emotion"] for item in audio] == ["happy", "sad", "happy"]

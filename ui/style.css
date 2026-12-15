@@ -544,6 +544,9 @@ main {
 }
 .switch-row input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
 
+.note-pair { display: flex; align-items: center; gap: 8px; }
+.note-pair input { flex: 1; min-width: 0; }
+
 .voice-samples { display: flex; flex-wrap: wrap; gap: 8px; }
 .voice-samples button {
   padding: 7px 12px;

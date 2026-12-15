@@ -71,6 +71,7 @@ def build_system(
     learnings: str = "",
     tool_context: str = "",
     style: str = "",
+    relationship: str = "",
 ) -> str:
     now = datetime.now()
     weekday = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"][now.weekday()]
@@ -84,6 +85,7 @@ def build_system(
         settings.persona_text()
         + style
         + _tools_block(settings)
+        + relationship
         + _facts_block(facts)
         + _recalled_block(recalled)
         + learnings
@@ -100,11 +102,20 @@ def build_messages(
     learnings: str = "",
     tool_context: str = "",
     style: str = "",
+    relationship: str = "",
 ) -> list[dict[str, str]]:
     messages: list[dict[str, str]] = [
         {
             "role": "system",
-            "content": build_system(settings, facts, recalled, learnings, tool_context, style),
+            "content": build_system(
+                settings,
+                facts,
+                recalled,
+                learnings,
+                tool_context,
+                style,
+                relationship,
+            ),
         }
     ]
     for turn in turns:

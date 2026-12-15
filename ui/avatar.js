@@ -18,7 +18,8 @@
     let w = 0, h = 0, dpr = 1;
     let t = 0, last = 0;
     let level = 0, targetLevel = 0;
-    let mood = "idle";
+    let presence = "idle";
+    let emotion = "neutral";
     let blink = 0, blinkTimer = 2 + Math.random() * 3;
     let look = { x: 0, y: 0 };
 
@@ -75,13 +76,13 @@
       const cx = w / 2;
       const cy = h * 0.54;
       const R = 118 * s;
-      const bob = Math.sin(t * 1.4) * 3 * s + (mood === "talking" ? Math.sin(t * 9) * 1.2 * s : 0);
+      const bob = Math.sin(t * 1.4) * 3 * s + (presence === "talking" ? Math.sin(t * 9) * 1.2 * s : 0);
 
       ctx.save();
       ctx.translate(cx, cy + bob);
 
       // aura
-      const auraA = 0.12 + level * 0.35 + (mood === "thinking" ? 0.15 : 0);
+      const auraA = 0.12 + level * 0.35 + (presence === "thinking" ? 0.15 : 0);
       const aura = ctx.createRadialGradient(0, R * 0.1, R * 0.2, 0, R * 0.1, R * 2.1);
       aura.addColorStop(0, `rgba(244, 114, 182, ${auraA * 0.5})`);
       aura.addColorStop(1, "rgba(244, 114, 182, 0)");
@@ -134,7 +135,7 @@
       ctx.fill();
 
       // bochechas
-      ctx.globalAlpha = 0.35 + (mood === "happy" ? 0.2 : 0);
+      ctx.globalAlpha = 0.35 + (emotion === "happy" ? 0.2 : 0);
       ctx.fillStyle = "#fb7185";
       for (const side of [-1, 1]) {
         ctx.beginPath();
@@ -145,7 +146,7 @@
 
       // olhos
       const blinkOpen = Math.max(0.08, 1 - blink);
-      const eyeScale = mood === "listening" ? 1.08 : 1;
+      const eyeScale = presence === "listening" ? 1.08 : 1;
       const eyeY = R * 0.08;
       const eyeX = R * 0.36;
       const eyeW = R * 0.27;
@@ -201,7 +202,7 @@
       ctx.lineWidth = 3.2 * s;
       ctx.lineCap = "round";
       for (const side of [-1, 1]) {
-        const lift = mood === "sad" ? -R * 0.02 : mood === "surprised" ? R * 0.05 : 0;
+        const lift = emotion === "sad" ? -R * 0.02 : emotion === "surprised" ? R * 0.05 : 0;
         ctx.beginPath();
         ctx.moveTo(side * eyeX - R * 0.16, -R * 0.24 + lift);
         ctx.quadraticCurveTo(side * eyeX, -R * 0.3 + lift, side * eyeX + R * 0.16, -R * 0.25 + lift);
@@ -230,7 +231,7 @@
         ctx.fill();
       } else {
         ctx.beginPath();
-        const smile = mood === "happy" ? 0.1 : mood === "sad" ? -0.04 : 0.04;
+        const smile = emotion === "happy" ? 0.1 : emotion === "sad" ? -0.04 : 0.04;
         ctx.moveTo(-R * 0.12, R * 0.52);
         ctx.quadraticCurveTo(0, R * (0.52 + smile), R * 0.12, R * 0.52);
         ctx.stroke();
@@ -287,10 +288,10 @@
         }
       }
 
-      if (mood === "thinking") {
+      if (presence === "thinking") {
         look.x += (-0.7 - look.x) * Math.min(1, dt * 3);
         look.y += (-0.8 - look.y) * Math.min(1, dt * 3);
-      } else if (mood === "listening") {
+      } else if (presence === "listening") {
         look.x += (0.2 - look.x) * Math.min(1, dt * 6);
         look.y += (-0.2 - look.y) * Math.min(1, dt * 6);
       } else {
@@ -327,7 +328,24 @@
 
     return {
       setLevel(v) { targetLevel = v; },
-      setMood(m) { mood = m || "idle"; if (m === "surprised") { blink = 0; blinkTimer = 4; } },
+      setPresence(next) { presence = next || "idle"; },
+      setEmotion(next) {
+        emotion = next || "neutral";
+        if (emotion === "surprised") { blink = 0; blinkTimer = 4; }
+      },
+      // Compatibilidade com chamadas antigas.
+      setMood(m) {
+        const value = m || "idle";
+        if (["happy", "sad", "angry", "surprised", "relaxed"].includes(value)) {
+          emotion = value;
+          if (value === "surprised") { blink = 0; blinkTimer = 4; }
+        } else if (value === "idle") {
+          presence = "idle";
+          emotion = "neutral";
+        } else {
+          presence = value;
+        }
+      },
       destroy() {
         cancelAnimationFrame(raf);
         ro.disconnect();

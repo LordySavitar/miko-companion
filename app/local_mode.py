@@ -18,7 +18,7 @@ from typing import Any
 from . import files
 from .config import Settings
 from .learning import Learning
-from .memory import Memory
+from .memory import NOTE_LABELS, Memory
 
 MAX_CONTEXT = 12_000
 MAX_PREVIEW = 1_500
@@ -116,6 +116,43 @@ _KNOWLEDGE_RE = re.compile(
     r"quais\s+s[ãa]o\s+suas\s+lembran[çc]as",
     re.IGNORECASE,
 )
+
+_REL_NOTE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
+    (
+        re.compile(
+            r"^(?:miko[,\s]+)?(?:piada interna|guarda (?:essa|esta) piada|"
+            r"anota (?:essa|esta) piada)\s*[:\-]\s*(.+)$",
+            re.IGNORECASE,
+        ),
+        "joke",
+        "Piada interna",
+    ),
+    (
+        re.compile(
+            r"^(?:miko[,\s]+)?(?:assunto sens[ií]vel|ponto sens[ií]vel)\s*[:\-]\s*(.+)$",
+            re.IGNORECASE,
+        ),
+        "sensitive",
+        "Assunto sensível",
+    ),
+    (
+        re.compile(
+            r"^(?:miko[,\s]+)?(?:promessa|prometi que|combinamos que)\s*[:\-]?\s*(.+)$",
+            re.IGNORECASE,
+        ),
+        "promise",
+        "Promessa",
+    ),
+    (
+        re.compile(
+            r"^(?:miko[,\s]+)?(?:assunto em aberto|para retomar|"
+            r"me pergunta depois sobre|me cobra depois sobre)\s*[:\-]?\s*(.+)$",
+            re.IGNORECASE,
+        ),
+        "open_loop",
+        "Assunto em aberto",
+    ),
+]
 
 
 @dataclass
@@ -228,6 +265,7 @@ def _knowledge_reply(memory: Memory, learning: Learning, style: Any = None) -> s
     limit = {"curta": 5, "media": 12, "longa": 40}.get(_verbosity(style), 12)
     facts = memory.all_facts(limit)
     items = learning.all(limit=limit)
+    notes = memory.all_notes(limit=limit)
     parts: list[str] = []
     if items:
         parts.append("Aprendizados que guardei:")
@@ -237,6 +275,11 @@ def _knowledge_reply(memory: Memory, learning: Learning, style: Any = None) -> s
         parts.append("\nFatos da nossa memória:")
         for fact in facts:
             parts.append(f"- {fact}")
+    if notes:
+        parts.append("\nMemórias de relacionamento:")
+        for note in reversed(notes):
+            label = NOTE_LABELS.get(str(note["kind"]), str(note["kind"]))
+            parts.append(f"- {label}: {note['content']}")
     if not parts:
         return (
             "Ainda não aprendi nada específico sobre você. Se quiser, diga coisas como "
@@ -300,6 +343,34 @@ def handle(
             kind="forget",
             reply=f"Não achei nada guardado sobre “{query}”.",
             local=True,
+        )
+
+    for pattern, kind, label in _REL_NOTE_PATTERNS:
+        match = pattern.match(raw)
+        if not match:
+            continue
+        content = _clean_path(match.group(1))
+        if len(content) < 4:
+            return Action(
+                kind="memory_note",
+                reply="Me conta um pouquinho mais para eu guardar direito.",
+                local=True,
+            )
+        try:
+            item = memory.add_note(content, kind=kind, source="user")
+        except ValueError:
+            item = None
+        if item is None:
+            return Action(
+                kind="memory_note",
+                reply="Isso eu já tinha guardado. 🙂",
+                local=True,
+            )
+        return Action(
+            kind="memory_note",
+            reply=f"Guardei em {label}: {content}",
+            local=True,
+            items=[item],
         )
 
     learn = _LEARN_RE.match(raw)

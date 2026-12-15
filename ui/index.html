@@ -129,6 +129,8 @@
       <button type="button" data-target="settingsVision">Câmera</button>
       <button type="button" data-target="settingsLocal">Local</button>
       <button type="button" data-target="settingsStyle">Estilo</button>
+      <button type="button" data-target="settingsRelationship">Memória</button>
+      <button type="button" data-target="settingsProactive">Proatividade</button>
       <button type="button" data-target="settingsFiles">Arquivos</button>
       <button type="button" data-target="settingsSkills">Habilidades</button>
       <button type="button" data-target="settingsUsage">Tokens</button>
@@ -316,6 +318,63 @@
       <div class="settings-actions">
         <button type="button" id="btnStyle">Ajustar personalidade</button>
       </div>
+    </div>
+
+    <div class="settings-block" id="settingsRelationship">
+      <h3>Memória de relacionamento</h3>
+      <p class="hint">
+        Piadas internas, assuntos sensíveis, promessas e assuntos em aberto. Também dá para
+        guardar pelo chat: “piada interna: ...”, “promessa: ...”, “assunto em aberto: ...”.
+      </p>
+      <label>Tipo
+        <select id="noteKind">
+          <option value="memory">Memória</option>
+          <option value="joke">Piada interna</option>
+          <option value="sensitive">Assunto sensível</option>
+          <option value="promise">Promessa</option>
+          <option value="open_loop">Assunto em aberto</option>
+        </select>
+      </label>
+      <label>Conteúdo
+        <input id="noteText" type="text" maxlength="300" placeholder="ex.: ele ama pão de queijo">
+      </label>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="btnNoteAdd">Guardar memória</button>
+        <button type="button" id="btnNoteRefresh">Atualizar</button>
+      </div>
+      <div id="notesList" class="audit-list"></div>
+    </div>
+
+    <div class="settings-block" id="settingsProactive">
+      <h3>Proatividade (opt-in)</h3>
+      <label class="switch-row">
+        <input type="checkbox" id="proactiveEnabled">
+        <span>Deixar a Miko puxar assunto sozinha</span>
+      </label>
+      <label>Intensidade
+        <select id="proactiveLevel">
+          <option value="leve">Leve (só assuntos em aberto)</option>
+          <option value="media">Média (inclui um “oi” de vez em quando)</option>
+        </select>
+      </label>
+      <label>Horário silencioso
+        <span class="note-pair">
+          <input id="proactiveQuietStart" type="time" value="22:00">
+          <span>até</span>
+          <input id="proactiveQuietEnd" type="time" value="08:00">
+        </span>
+      </label>
+      <label>Máximo por dia
+        <input id="proactiveMax" type="number" min="1" max="10" step="1" value="2">
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" id="proactiveFollowup">
+        <span>Retomar assuntos em aberto</span>
+      </label>
+      <div class="settings-actions">
+        <button type="button" class="primary" id="btnProactiveSave">Salvar proatividade</button>
+      </div>
+      <p class="hint" id="proactiveHint">—</p>
     </div>
 
     <div class="settings-block" id="settingsFiles">

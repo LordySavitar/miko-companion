@@ -12,6 +12,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import uvicorn
@@ -40,12 +41,14 @@ from .backups import BackupStore
 from .brain import Brain
 from .config import DATA_DIR, UI_DIR, settings
 from .embeddings import Embeddings, rrf
+from .emotion import detect_emotion
 from .home import HomeService
 from .learning import Learning
 from .llm import LLM, LLMError, estimate_usage
 from .mdns import MdnsAdvertiser
-from .memory import Memory
+from .memory import NOTE_KINDS, Memory
 from .network import COOKIE_NAME, NetworkManager
+from .proactive import ProactiveService
 from .prompt import build_messages
 from .routines import RoutineService, RoutineStore
 from .skills import (
@@ -96,6 +99,7 @@ skill_executor = SkillExecutor(tool_registry, tool_runner, settings)
 routines = RoutineService(
     RoutineStore(max_items=settings.routines.max_items), settings
 )
+proactive_service = ProactiveService(settings)
 CONNECTIONS: set[object] = set()
 
 
@@ -147,18 +151,87 @@ async def _routine_loop() -> None:
         except Exception:
             log.exception("falha no agendador de rotinas")
 
+
+async def _proactive_tick(now: datetime | None = None) -> bool:
+    """Tenta enviar uma mensagem proativa respeitando silêncio e limites."""
+    if not settings.proactive.enabled or not CONNECTIONS:
+        return False
+    if any(
+        bool(getattr(conn, "task", None) and not conn.task.done())
+        or getattr(conn, "pending_run", None) is not None
+        or getattr(conn, "pending_inputs", None) is not None
+        for conn in CONNECTIONS
+    ):
+        return False
+    current = now or datetime.now()
+    if not proactive_service.allowed(current):
+        return False
+    picked = proactive_service.compose(memory, current)
+    if picked is None:
+        return False
+    text, note_id = picked
+    delivered = False
+    for conn in list(CONNECTIONS):
+        try:
+            await conn.notify(text)  # type: ignore[attr-defined]
+            delivered = True
+        except Exception:  # noqa: BLE001 - conexão pode ter caído
+            CONNECTIONS.discard(conn)
+    if delivered:
+        proactive_service.record_sent(current, note_id)
+        log.info(
+            "proatividade enviada (%s)",
+            "assunto em aberto" if note_id else "check-in",
+        )
+    return delivered
+
+
+async def _proactive_loop() -> None:
+    """Envia retomadas/check-ins opt-in respeitando silêncio e limite diário."""
+    while True:
+        try:
+            await asyncio.sleep(max(10, int(settings.proactive.check_interval)))
+            await _proactive_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("falha no agendador de proatividade")
+
+
 EXTRACT_SYSTEM = """Você mantém a memória de longo prazo de uma companheira virtual.
 Receba uma troca de mensagens e extraia apenas FATOS duráveis e úteis sobre o usuário
 (nome, gostos, rotina, trabalho, família, animais, planos, preferências, datas importantes).
 Ignore banalidades, o clima do momento e o que a assistente disse.
-Responda SOMENTE com um array JSON de strings curtas, em terceira pessoa, em português.
-Exemplo: ["Trabalha como designer", "Tem um gato chamado Tofu"]
-Se não houver nada durável, responda []."""
+Responda SOMENTE com um objeto JSON:
+{"facts": ["fato curto em terceira pessoa"], "notes": [{"kind": "joke|sensitive|promise|open_loop", "content": "texto curto"}], "summary": "resumo curto da conversa ou vazio"}
+Use notes só quando houver algo claramente útil: piada interna, assunto sensível, promessa
+ou assunto em aberto para retomar depois. O summary deve ter no máximo 1 frase.
+Exemplo: {"facts": ["Trabalha como designer"], "notes": [], "summary": "Falou sobre o trabalho."}
+Se não houver nada durável, devolva listas vazias e summary vazio."""
 
 
 class UserIn(BaseModel):
     name: str = ""
     city: str = ""
+
+
+class NoteIn(BaseModel):
+    content: str = ""
+    kind: str = "memory"
+
+
+class NoteUpdateIn(BaseModel):
+    content: str | None = None
+    kind: str | None = None
+
+
+class ProactiveIn(BaseModel):
+    enabled: bool | None = None
+    level: str | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    max_per_day: int | None = None
+    open_loop_followup: bool | None = None
 
 
 class OfflineIn(BaseModel):
@@ -386,11 +459,14 @@ async def lifespan(_app: FastAPI):
     routine_task: asyncio.Task | None = None
     if settings.routines.enabled:
         routine_task = asyncio.create_task(_routine_loop())
+    proactive_task = asyncio.create_task(_proactive_loop())
     try:
         yield
     finally:
         if routine_task is not None:
             routine_task.cancel()
+        if proactive_task is not None and not proactive_task.done():
+            proactive_task.cancel()
         if warmup_task is not None and not warmup_task.done():
             warmup_task.cancel()
         if advertiser is not None:
@@ -649,6 +725,8 @@ async def get_config() -> dict[str, object]:
         },
         "user": settings.user,
         "memory": memory.stats(),
+        "relationship": {"notes": memory.notes_count()},
+        "proactive": proactive_service.describe(),
         "usage": usage_log.snapshot(),
     }
 
@@ -667,7 +745,60 @@ async def set_user(payload: UserIn) -> dict[str, str]:
 @app.post("/api/memory/wipe")
 async def wipe_memory() -> dict[str, object]:
     memory.wipe()
-    return {"ok": True, **memory.stats()}
+    return {"ok": True, **memory.stats(), "notes": memory.notes_count()}
+
+
+@app.get("/api/memory/notes")
+async def get_memory_notes() -> dict[str, object]:
+    return {
+        "items": memory.all_notes(limit=200),
+        "kinds": list(NOTE_KINDS),
+        "digests": memory.latest_digests(limit=3),
+    }
+
+
+@app.post("/api/memory/notes")
+async def add_memory_note(payload: NoteIn) -> dict[str, object]:
+    try:
+        item = memory.add_note(payload.content, kind=payload.kind or "memory", source="user")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=400, detail="Conteúdo vazio ou já guardado.")
+    return {"ok": True, "item": item, "items": memory.all_notes(limit=200)}
+
+
+@app.put("/api/memory/notes/{note_id}")
+async def update_memory_note(note_id: int, payload: NoteUpdateIn) -> dict[str, object]:
+    try:
+        item = memory.update_note(
+            note_id, content=payload.content, kind=payload.kind
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="Memória não encontrada ou duplicada.")
+    return {"ok": True, "item": item, "items": memory.all_notes(limit=200)}
+
+
+@app.delete("/api/memory/notes/{note_id}")
+async def delete_memory_note(note_id: int) -> dict[str, object]:
+    if not memory.delete_note(note_id):
+        raise HTTPException(status_code=404, detail="Memória não encontrada.")
+    return {"ok": True, "items": memory.all_notes(limit=200)}
+
+
+@app.post("/api/proactive")
+async def set_proactive(payload: ProactiveIn) -> dict[str, object]:
+    settings.save_proactive(
+        enabled=payload.enabled,
+        level=payload.level,
+        quiet_start=payload.quiet_start,
+        quiet_end=payload.quiet_end,
+        max_per_day=payload.max_per_day,
+        open_loop_followup=payload.open_loop_followup,
+    )
+    return {"ok": True, "proactive": proactive_service.describe()}
 
 
 # --------------------------------------------------------------- aprendizado
@@ -2528,6 +2659,10 @@ class Connection:
                 if action is not None and action.local:
                     if action.kind in ("learn", "forget"):
                         await self.send({"type": "learning"})
+                    if action.kind == "memory_note":
+                        await self.send(
+                            {"type": "memory_notes", "count": memory.notes_count()}
+                        )
                     await self._deliver(action.reply)
                     memory.add_turn(self.session, "assistant", action.reply)
                     await self.send({"type": "engine", "name": "local"})
@@ -2944,6 +3079,11 @@ class Connection:
         recent = memory.recent(self.session, recent_limit)
         recent_ids = {t.id for t in recent}
         facts = memory.recall_facts(text, settings.memory.recall_facts) if text else []
+        relationship_block = memory.relationship_block(
+            text,
+            limit=settings.memory.relationship_limit,
+            session=self.session,
+        )
         recalled = (
             memory.recall_turns(text, settings.memory.recall_turns, exclude_ids=recent_ids)
             if text
@@ -3084,6 +3224,7 @@ class Connection:
             learnings_block,
             tool_context,
             style.prompt_block(),
+            relationship_block,
         )
         has_vision = bool(caption or read_text or objects)
         if image and not has_vision:
@@ -3148,7 +3289,13 @@ class Connection:
                     continue  # só fala depois de saber se vale a pena
                 await self.send({"type": "token", "text": token})
                 for sentence in buffer.feed(token):
-                    await self.send({"type": "sentence", "text": sentence})
+                    await self.send(
+                        {
+                            "type": "sentence",
+                            "text": sentence,
+                            "emotion": detect_emotion(sentence),
+                        }
+                    )
                     enqueue(sentence)
 
             if proactive:
@@ -3165,12 +3312,20 @@ class Connection:
                 await self.send({"type": "start"})
                 await self.send({"type": "token", "text": answer})
                 for sentence in buffer.feed(answer):
-                    await self.send({"type": "sentence", "text": sentence})
+                    await self.send(
+                        {
+                            "type": "sentence",
+                            "text": sentence,
+                            "emotion": detect_emotion(sentence),
+                        }
+                    )
                     enqueue(sentence)
 
             tail = buffer.flush()
             if tail:
-                await self.send({"type": "sentence", "text": tail})
+                await self.send(
+                    {"type": "sentence", "text": tail, "emotion": detect_emotion(tail)}
+                )
                 enqueue(tail)
 
             if turn_usage:
@@ -3251,13 +3406,21 @@ class Connection:
         try:
             await self.send({"type": "token", "text": answer})
             for sentence in buffer.feed(answer):
-                await self.send({"type": "sentence", "text": sentence})
+                await self.send(
+                    {
+                        "type": "sentence",
+                        "text": sentence,
+                        "emotion": detect_emotion(sentence),
+                    }
+                )
                 if sent < tts.cfg.max_sentences:
                     sent += 1
                     queue.put_nowait(sentence)
             tail = buffer.flush()
             if tail:
-                await self.send({"type": "sentence", "text": tail})
+                await self.send(
+                    {"type": "sentence", "text": tail, "emotion": detect_emotion(tail)}
+                )
                 if sent < tts.cfg.max_sentences:
                     queue.put_nowait(tail)
             if speaker:
@@ -3274,9 +3437,9 @@ class Connection:
         # para a próxima já estar pronta quando a atual terminar. Piper/SAPI
         # usam um worker só (voz/lock compartilhados).
         workers = 1
-        work: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
+        work: asyncio.Queue[tuple[int, str, str] | None] = asyncio.Queue()
         condition = asyncio.Condition()
-        results: dict[int, tuple[tuple[bytes, str] | None, str]] = {}
+        results: dict[int, tuple[tuple[bytes, str] | None, str, str]] = {}
         state = {"next_seq": 0, "queued": 0, "producer_done": False}
         first_buffer = 1.5
 
@@ -3292,18 +3455,19 @@ class Connection:
                 spoken = clean_for_speech(sentence)
                 if not spoken:
                     continue
+                emotion = detect_emotion(sentence)
                 async with condition:
                     seq = state["next_seq"]
                     state["next_seq"] += 1
                     state["queued"] += 1
-                work.put_nowait((seq, spoken))
+                work.put_nowait((seq, spoken, emotion))
 
         async def worker() -> None:
             while True:
                 item = await work.get()
                 if item is None:
                     return
-                seq, spoken = item
+                seq, spoken, emotion = item
                 result: tuple[bytes, str] | None = None
                 try:
                     result = await tts.synth(
@@ -3315,7 +3479,7 @@ class Connection:
                     log.exception("TTS falhou para uma frase")
                 async with condition:
                     state["queued"] -= 1
-                    results[seq] = (result, spoken)
+                    results[seq] = (result, spoken, emotion)
                     condition.notify_all()
 
         producer_task = asyncio.create_task(producer())
@@ -3352,7 +3516,7 @@ class Connection:
                                     )
                                 except TimeoutError:
                                     break
-                    result, _ = results.pop(next_send)
+                    result, _, emotion = results.pop(next_send)
                 if result:
                     data, mime = result
                     await self.send(
@@ -3360,6 +3524,8 @@ class Connection:
                             "type": "audio",
                             "mime": mime,
                             "data": base64.b64encode(data).decode("ascii"),
+                            "seq": next_send,
+                            "emotion": emotion,
                         }
                     )
                 next_send += 1
@@ -3392,9 +3558,15 @@ class Connection:
         if sink:
             usage_log.record(**sink)
             await self.send({"type": "usage", "data": usage_log.snapshot()})
-        for fact in _parse_facts(raw):
+        facts, notes, summary = _parse_extraction(raw)
+        for fact in facts:
             if memory.add_fact(fact, source_turn=user_id):
                 log.info("memória: %s", fact)
+        for kind, content in notes:
+            if memory.add_note(content, kind=kind, source="auto"):
+                log.info("memória de relacionamento (%s): %s", kind, content)
+        if summary:
+            memory.add_digest(self.session, summary)
 
 
 MAX_IMAGE_CHARS = 4_000_000
@@ -3479,6 +3651,46 @@ def _parse_facts(raw: str) -> list[str]:
             if 4 <= len(fact) and fact not in facts:
                 facts.append(fact)
     return facts[:6]
+
+
+def _parse_extraction(raw: str) -> tuple[list[str], list[tuple[str, str]], str]:
+    """Aceita o objeto novo (facts/notes/summary) e o array antigo de fatos."""
+    cleaned = re.sub(r"^```(?:json)?|```$", "", (raw or "").strip(), flags=re.MULTILINE).strip()
+    data: object = None
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start != -1 and end != -1:
+            try:
+                data = json.loads(cleaned[start : end + 1])
+            except json.JSONDecodeError:
+                data = None
+    if isinstance(data, list):
+        return _parse_facts(cleaned), [], ""
+    if not isinstance(data, dict):
+        return [], [], ""
+    facts: list[str] = []
+    for item in data.get("facts") or []:
+        if isinstance(item, str):
+            fact = " ".join(item.split())[:300]
+            if 4 <= len(fact) and fact not in facts:
+                facts.append(fact)
+    notes: list[tuple[str, str]] = []
+    for item in data.get("notes") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").strip().lower()
+        content = " ".join(str(item.get("content") or "").split())[:300]
+        if (
+            kind in NOTE_KINDS
+            and kind != "memory"
+            and len(content) >= 4
+            and (kind, content) not in notes
+        ):
+            notes.append((kind, content))
+    summary = " ".join(str(data.get("summary") or "").split())[:400]
+    return facts[:6], notes[:6], summary
 
 
 @app.websocket("/ws")

@@ -56,6 +56,13 @@ def _offline_defaults(monkeypatch, tmp_path):
     # agente e rotinas são testados explicitamente; por padrão ficam desligados
     monkeypatch.setattr(main.settings.agent, "enabled", False)
     monkeypatch.setattr(main.settings.routines, "enabled", False)
+    monkeypatch.setattr(main.settings.proactive, "enabled", False)
+    monkeypatch.setattr(main.settings.proactive, "check_interval", 3600)
+    monkeypatch.setattr(
+        main,
+        "proactive_service",
+        main.ProactiveService(main.settings, tmp_path / "proactive.json"),
+    )
     monkeypatch.setattr(
         main,
         "routines",

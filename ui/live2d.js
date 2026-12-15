@@ -204,7 +204,8 @@
 
       // A boca é aplicada no ticker do Pixi, depois das motions, para que
       // nenhuma animação abra a boca quando não há áudio tocando.
-      let mood = "idle";
+      let presence = "idle";
+      let emotion = "neutral";
       let mouthLevel = 0;
       let testUntil = 0;
       let expressionTimer = null;
@@ -217,12 +218,12 @@
         let open = 0;
         if (now < testUntil) {
           open = 0.15 + 0.85 * Math.abs(Math.sin((testUntil - now) / 180));
-        } else if (mood === "talking") {
+        } else if (presence === "talking") {
           open = Math.min(1, mouthLevel * mouthGain);
         }
         setParam(mouthParam, open);
         if (formParam) {
-          const form = mood === "talking" ? 0.4 - Math.min(1, mouthLevel) * 0.5 : 0.4;
+          const form = presence === "talking" ? 0.4 - Math.min(1, mouthLevel) * 0.5 : 0.4;
           setParam(formParam, form);
         }
       };
@@ -271,7 +272,9 @@
           mouthDetected,
           expressions: names.slice(),
           expression: lastExpression,
-          mood,
+          emotion,
+          presence,
+          mood: presence,
           framing: { ...framing },
         };
       }
@@ -310,20 +313,51 @@
         model,
       };
 
+      function applyEmotion(next) {
+        const value = next || "neutral";
+        if (expressionTimer) {
+          clearInterval(expressionTimer);
+          expressionTimer = null;
+        }
+        if (value === emotion) {
+          updateInfo();
+          return;
+        }
+        emotion = value;
+        resetExpression();
+        if (emotion === "neutral") {
+          lastExpression = null;
+        } else {
+          const name = expressionFor(emotion);
+          if (name && applyExpression(name)) lastExpression = name;
+          else lastExpression = null;
+        }
+        updateInfo();
+      }
+
       return {
         setLevel(value) {
           mouthLevel = Math.max(0, Math.min(1, Number(value) || 0));
         },
-        setMood(next) {
-          mood = next || "idle";
-          if (mood === "idle") {
-            lastExpression = null;
-            resetExpression();
-          } else if (mood !== "talking") {
-            const name = expressionFor(mood);
-            if (name && applyExpression(name)) lastExpression = name;
-          }
+        setPresence(next) {
+          presence = next || "idle";
           updateInfo();
+        },
+        setEmotion(next) {
+          applyEmotion(next);
+        },
+        // Compatibilidade com chamadas antigas.
+        setMood(next) {
+          const value = next || "idle";
+          if (["happy", "sad", "angry", "surprised", "relaxed"].includes(value)) {
+            applyEmotion(value);
+          } else if (value === "idle") {
+            presence = "idle";
+            applyEmotion("neutral");
+          } else {
+            presence = value === "talking" ? "talking" : value;
+            updateInfo();
+          }
         },
         setFraming(next) {
           if (next) {
@@ -352,11 +386,14 @@
               clearInterval(expressionTimer);
               expressionTimer = null;
               lastExpression = null;
+              emotion = "neutral";
               resetExpression();
+              updateInfo();
               return;
             }
             if (applyExpression(names[index])) lastExpression = names[index];
             index += 1;
+            updateInfo();
           };
           step();
           expressionTimer = setInterval(step, 850);

@@ -688,6 +688,35 @@ e uso natural de ferramentas/habilidades (sem virar relatório). O bloco de resu
 ferramenta pede para liderar pelo achado e evitar a pergunta genérica “o que você gostaria de
 fazer?”; o horário do dia entra no prompt para a saudação se ajustar sem forçar.
 
+### Memória de relacionamento e proatividade
+
+**Memória de relacionamento** (`data/memory.db`, fora do git): além de fatos e histórico, a Miko
+guarda notas por tipo — `memory`, `joke` (piada interna), `sensitive` (assunto sensível),
+`promise` (promessa) e `open_loop` (assunto em aberto). Ficam disponíveis em
+**Configurações → Memória** (adicionar, editar, esquecer) e pelo chat:
+
+```
+piada interna: o pato de chapéu
+assunto sensível: trabalho do irmão
+promessa: levar café sexta
+assunto em aberto: como foi a entrevista
+```
+
+As notas entram no prompt em um bloco curto (`# Memória de relacionamento`), escolhidas por
+palavra-chave e recência, com limite `memory.relationship_limit` (8). A extração periódica
+(`_maybe_extract`) agora pede `facts`, `notes` e `summary` (aceita o array antigo por
+compatibilidade) e guarda o resumo em `digests` por sessão, mostrando os últimos resumos na
+tela. `POST /api/memory/wipe` também apaga notas e resumos. Rotas: `GET/POST /api/memory/notes`,
+`PUT/DELETE /api/memory/notes/{id}`.
+
+**Proatividade opt-in** (`proactive.enabled=false` por padrão, estado em `data/proactive.json`):
+em **Configurações → Proatividade** você liga/desliga, escolhe intensidade (`leve` só retoma
+assuntos em aberto; `media` também manda um “oi” de vez em quando), horário silencioso
+(padrão 22:00–08:00), máximo por dia (2) e se deve retomar assuntos em aberto. O agendador só
+envia quando há conexão ociosa, respeita o intervalo mínimo (6 h), o limite diário e o silêncio;
+assuntos em aberto são alternados para não repetir sempre o mesmo. `GET /api/config` traz o
+status e `POST /api/proactive` salva as opções.
+
 ### Casa inteligente local (Wi-Fi)
 
 O painel 🏠 controla aparelhos **na sua rede local**, sem nuvem e sem conta de fabricante.
@@ -946,6 +975,14 @@ A boca só se move quando há **áudio do TTS tocando**: enquanto o texto está 
 em “pensando”, e nos intervalos entre frases a boca fecha. O nível vem da amplitude real do áudio,
 aplicado depois das animações do Live2D para nenhuma motion abrir a boca sozinha.
 
+As **expressões também seguem o relógio da voz** (não o streaming do texto): o servidor detecta uma
+emoção leve por frase (`neutral`, `happy`, `sad`, `angry`, `surprised`, `thinking`, `relaxed`) em
+`app/emotion.py` e envia `seq` + `emotion` junto de cada `audio`; o cliente guarda os metadados na
+fila do `VoicePlayer` e aplica a expressão no início real de cada áudio, resetando ao terminar a
+fila. O estado `thinking` é só pose/presença — não troca a cara durante o texto. Sem TTS (só texto
+ou falha), a expressão da última frase aparece por alguns segundos como fallback. O avatar embutido
+recebe a mesma separação (`setPresence` para pose, `setEmotion` para rosto).
+
 > **Licenças dos modelos:** o código deste projeto é MIT, mas cada modelo Live2D tem sua licença.
 > **Haru** é material oficial da Live2D (Free Material License), incluído apenas para demonstração
 > local. **Amika/MekaHime** é licença de uso pessoal (18+, sem redistribuição) — se você aceitar os
@@ -964,6 +1001,8 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ tools/      registro de ferramentas + permissões + confirmação
    │                    ├─ agent/      planejador + loop de ferramentas
    │                    ├─ routines.py lembretes/hábitos + agendador
+   │                    ├─ proactive.py proatividade opt-in (silêncio, limite, assuntos em aberto)
+   │                    ├─ emotion.py  emoção leve pt-BR por frase (expressão sincronizada ao áudio)
    │                    ├─ skills/     habilidades declarativas: modelo, store, runner e validação
    │                    ├─ audit.py    auditoria de ferramentas (SQLite)
    │                    ├─ backups.py  backups de arquivos sobrescritos
@@ -1086,6 +1125,8 @@ tests/
 - [x] Aprendizado de preferências/estilo + modo local sem LLM
 - [x] Base local com instalador (Ollama + STT + embeddings) e recall híbrido
 - [x] Personalidade adaptativa (tom, tamanho, emojis, apelido e ritmo da voz)
+- [x] Memória de relacionamento (notas, resumos) e proatividade opt-in
+- [x] Expressões do avatar sincronizadas com o áudio da fala
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
 - [x] Voz local expressiva (Kokoro/pf_dora) opcional
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais

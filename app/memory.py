@@ -27,7 +27,35 @@ CREATE TABLE IF NOT EXISTS facts (
     source_turn INTEGER,
     ts REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL DEFAULT 'memory',
+    content TEXT NOT NULL,
+    norm TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL DEFAULT 'user',
+    ts REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notes_kind ON notes(kind, id);
+
+CREATE TABLE IF NOT EXISTS digests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    content TEXT NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS digests_session ON digests(session, id);
 """
+
+NOTE_KINDS = ("memory", "joke", "sensitive", "promise", "open_loop")
+NOTE_LABELS = {
+    "memory": "Memória",
+    "joke": "Piada interna",
+    "sensitive": "Assunto sensível",
+    "promise": "Promessa",
+    "open_loop": "Assunto em aberto",
+}
 
 FTS_SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS turns_fts USING fts5(
@@ -189,6 +217,187 @@ class Memory:
                 return [r["content"] for r in rows]
         return self.all_facts(limit)
 
+    # ----- memória de relacionamento --------------------------------------
+
+    @staticmethod
+    def _note_dict(row: sqlite3.Row) -> dict[str, object]:
+        return {
+            "id": int(row["id"]),
+            "kind": str(row["kind"]),
+            "content": str(row["content"]),
+            "source": str(row["source"]),
+            "ts": float(row["ts"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def add_note(
+        self, content: str, kind: str = "memory", source: str = "user"
+    ) -> dict[str, object] | None:
+        kind = (kind or "memory").strip().lower()
+        if kind not in NOTE_KINDS:
+            raise ValueError("Tipo de memória inválido.")
+        text = " ".join((content or "").split()).strip()[:300]
+        norm = _normalize(text)
+        if len(norm) < 3:
+            return None
+        now = time.time()
+        try:
+            with self._conn() as conn:
+                cur = conn.execute(
+                    "INSERT INTO notes(kind, content, norm, source, ts, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (kind, text, norm, source, now, now),
+                )
+                note_id = int(cur.lastrowid)
+        except sqlite3.IntegrityError:
+            return None
+        return self.get_note(note_id)
+
+    def get_note(self, note_id: int) -> dict[str, object] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id, kind, content, source, ts, updated_at FROM notes WHERE id = ?",
+                (int(note_id),),
+            ).fetchone()
+        return self._note_dict(row) if row else None
+
+    def all_notes(
+        self, limit: int = 100, kind: str | None = None
+    ) -> list[dict[str, object]]:
+        sql = "SELECT id, kind, content, source, ts, updated_at FROM notes"
+        params: list[object] = []
+        if kind:
+            sql += " WHERE kind = ?"
+            params.append(kind)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._note_dict(row) for row in rows]
+
+    def update_note(
+        self,
+        note_id: int,
+        *,
+        content: str | None = None,
+        kind: str | None = None,
+    ) -> dict[str, object] | None:
+        current = self.get_note(note_id)
+        if current is None:
+            return None
+        new_kind = current["kind"]
+        if kind is not None:
+            new_kind = kind.strip().lower()
+            if new_kind not in NOTE_KINDS:
+                raise ValueError("Tipo de memória inválido.")
+        new_content = current["content"]
+        if content is not None:
+            new_content = " ".join(content.split()).strip()[:300]
+            if len(_normalize(str(new_content))) < 3:
+                return None
+        try:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE notes SET kind = ?, content = ?, norm = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (
+                        new_kind,
+                        new_content,
+                        _normalize(str(new_content)),
+                        time.time(),
+                        int(note_id),
+                    ),
+                )
+        except sqlite3.IntegrityError:
+            return None
+        return self.get_note(note_id)
+
+    def delete_note(self, note_id: int) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM notes WHERE id = ?", (int(note_id),))
+            return cur.rowcount > 0
+
+    def notes_count(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM notes").fetchone()
+        return int(row["n"])
+
+    def open_loops(self, limit: int = 5) -> list[dict[str, object]]:
+        return self.all_notes(limit=limit, kind="open_loop")
+
+    def recall_notes(self, query: str = "", limit: int = 8) -> list[dict[str, object]]:
+        notes = self.all_notes(limit=200)
+        if not notes:
+            return []
+        terms = self._terms(query)
+        if terms:
+            folded = [
+                (note, _normalize(str(note["content"])))
+                for note in notes
+            ]
+            scored: list[tuple[int, dict[str, object]]] = []
+            for note, text in folded:
+                score = sum(1 for term in terms if term in text)
+                if score:
+                    scored.append((score, note))
+            if scored:
+                scored.sort(key=lambda item: (item[0], int(item[1]["id"])), reverse=True)
+                return [item[1] for item in scored[:limit]]
+        return notes[:limit]
+
+    def relationship_block(
+        self, query: str = "", limit: int = 8, session: str = ""
+    ) -> str:
+        notes = self.recall_notes(query, limit)
+        digests = self.recent_digests(session, 2) if session else []
+        if not notes and not digests:
+            return ""
+        lines = []
+        if notes:
+            lines.append("Coisas que você guardou da convivência (use com naturalidade, sem recitar):")
+            for note in notes:
+                label = NOTE_LABELS.get(str(note["kind"]), str(note["kind"]))
+                lines.append(f"- {label}: {note['content']}")
+        if digests:
+            if lines:
+                lines.append("")
+            lines.append("Resumo recente da convivência:")
+            lines.extend(f"- {item}" for item in digests)
+        return "\n\n# Memória de relacionamento\n" + "\n".join(lines)
+
+    # ----- resumo de convivência (diário) ----------------------------------
+
+    def add_digest(self, session: str, content: str, keep: int = 14) -> None:
+        text = " ".join((content or "").split()).strip()[:500]
+        if len(text) < 4:
+            return
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO digests(session, content, ts) VALUES (?, ?, ?)",
+                (session, text, time.time()),
+            )
+            conn.execute(
+                "DELETE FROM digests WHERE session = ? AND id NOT IN ("
+                "SELECT id FROM digests WHERE session = ? ORDER BY id DESC LIMIT ?)",
+                (session, session, max(1, int(keep))),
+            )
+
+    def recent_digests(self, session: str, limit: int = 3) -> list[str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT content FROM digests WHERE session = ? ORDER BY id DESC LIMIT ?",
+                (session, int(limit)),
+            ).fetchall()
+        return [str(row["content"]) for row in reversed(rows)]
+
+    def latest_digests(self, limit: int = 5) -> list[str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT content FROM digests ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [str(row["content"]) for row in reversed(rows)]
+
     # ----- manutenção ------------------------------------------------------
 
     def stats(self) -> dict[str, int]:
@@ -201,6 +410,8 @@ class Memory:
         with self._conn() as conn:
             conn.execute("DELETE FROM turns")
             conn.execute("DELETE FROM facts")
+            conn.execute("DELETE FROM notes")
+            conn.execute("DELETE FROM digests")
             if self.fts:
                 conn.execute("INSERT INTO turns_fts(turns_fts) VALUES('rebuild')")
                 conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
