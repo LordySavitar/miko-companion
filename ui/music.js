@@ -1,0 +1,308 @@
+/* Captura opt-in do microfone para o Modo música ambiente.
+   O áudio é reduzido para PCM 16 kHz mono em blocos de 250 ms e enviado só para
+   o servidor local da Miko via WebSocket; nada é gravado nem enviado à nuvem. */
+(function () {
+  "use strict";
+
+  const TARGET_RATE = 16000;
+  const CHUNK_SAMPLES = 4000; // 250 ms a 16 kHz
+
+  const WORKLET_SOURCE = `
+    class MikoMusicTap extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.buffer = new Float32Array(4096);
+        this.length = 0;
+      }
+      process(inputs) {
+        const input = inputs[0];
+        if (!input || !input[0]) return true;
+        const channel = input[0];
+        let offset = 0;
+        while (offset < channel.length) {
+          const take = Math.min(this.buffer.length - this.length, channel.length - offset);
+          this.buffer.set(channel.subarray(offset, offset + take), this.length);
+          this.length += take;
+          offset += take;
+          if (this.length >= this.buffer.length) {
+            this.port.postMessage(this.buffer.slice(0));
+            this.length = 0;
+          }
+        }
+        return true;
+      }
+    }
+    registerProcessor("miko-music-tap", MikoMusicTap);
+  `;
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const step = 0x8000;
+    for (let index = 0; index < bytes.length; index += step) {
+      binary += String.fromCharCode.apply(
+        null,
+        bytes.subarray(index, Math.min(bytes.length, index + step))
+      );
+    }
+    return btoa(binary);
+  }
+
+  function downsample(samples, inputRate) {
+    if (inputRate <= TARGET_RATE) return samples;
+    const ratio = inputRate / TARGET_RATE;
+    const outLength = Math.floor(samples.length / ratio);
+    const out = new Float32Array(outLength);
+    for (let index = 0; index < outLength; index += 1) {
+      const start = Math.floor(index * ratio);
+      const end = Math.min(
+        samples.length,
+        Math.max(start + 1, Math.floor((index + 1) * ratio))
+      );
+      let sum = 0;
+      for (let cursor = start; cursor < end; cursor += 1) sum += samples[cursor];
+      out[index] = sum / Math.max(1, end - start);
+    }
+    return out;
+  }
+
+  function encodePcm16(samples) {
+    const buffer = new ArrayBuffer(samples.length * 2);
+    const view = new DataView(buffer);
+    for (let index = 0; index < samples.length; index += 1) {
+      const value = Math.max(-1, Math.min(1, samples[index]));
+      view.setInt16(
+        index * 2,
+        value < 0 ? Math.round(value * 0x8000) : Math.round(value * 0x7fff),
+        true
+      );
+    }
+    return bytesToBase64(new Uint8Array(buffer));
+  }
+
+  function create(options) {
+    const opts = options || {};
+    const pending = new Float32Array(CHUNK_SAMPLES);
+    let pendingLength = 0;
+    let enabled = false;
+    let paused = false;
+    let sensitivity = 1.0;
+    let stream = null;
+    let ctx = null;
+    let source = null;
+    let node = null;
+    let sink = null;
+    let seq = 0;
+
+    function status(state, detail) {
+      if (opts.onStatus) opts.onStatus(state, detail || "");
+    }
+
+    function notifyStop() {
+      if (opts.onStop) opts.onStop();
+    }
+
+    function pushSamples(samples, inputRate) {
+      if (!enabled || paused) return;
+      const down = downsample(samples, inputRate);
+      let offset = 0;
+      while (offset < down.length) {
+        const take = Math.min(CHUNK_SAMPLES - pendingLength, down.length - offset);
+        pending.set(down.subarray(offset, offset + take), pendingLength);
+        pendingLength += take;
+        offset += take;
+        if (pendingLength >= CHUNK_SAMPLES) {
+          const chunk = pending.slice(0, CHUNK_SAMPLES);
+          pendingLength = 0;
+          seq += 1;
+          if (opts.onFrame) opts.onFrame(encodePcm16(chunk), seq, sensitivity);
+        }
+      }
+    }
+
+    async function startCapture() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Microfone não disponível neste navegador");
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error("AudioContext indisponível");
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      if (!enabled) {
+        stream.getTracks().forEach((item) => item.stop());
+        stream = null;
+        return;
+      }
+      const track = stream.getAudioTracks()[0];
+      if (track) {
+        track.onended = () => {
+          if (!enabled) return;
+          const wasEnabled = enabled;
+          enabled = false;
+          paused = false;
+          stopNodes();
+          if (wasEnabled) notifyStop();
+          status("error", "Microfone desconectado");
+        };
+      }
+      ctx = new AC();
+      source = ctx.createMediaStreamSource(stream);
+      sink = ctx.createGain();
+      sink.gain.value = 0; // microfone não volta para os alto-falantes
+      sink.connect(ctx.destination);
+      pendingLength = 0;
+      let usingWorklet = false;
+      if (ctx.audioWorklet && window.AudioWorkletNode) {
+        try {
+          const blob = new Blob([WORKLET_SOURCE], { type: "application/javascript" });
+          const url = URL.createObjectURL(blob);
+          await ctx.audioWorklet.addModule(url);
+          URL.revokeObjectURL(url);
+          node = new AudioWorkletNode(ctx, "miko-music-tap");
+          node.port.onmessage = (event) => pushSamples(event.data, ctx.sampleRate);
+          source.connect(node);
+          node.connect(sink);
+          usingWorklet = true;
+        } catch (err) {
+          console.warn("AudioWorklet indisponível; usando ScriptProcessor", err);
+        }
+      }
+      if (!usingWorklet) {
+        node = ctx.createScriptProcessor(4096, 1, 1);
+        node.onaudioprocess = (event) => {
+          const input = event.inputBuffer.getChannelData(0);
+          pushSamples(new Float32Array(input), ctx.sampleRate);
+        };
+        source.connect(node);
+        node.connect(sink);
+      }
+      if (ctx.state === "suspended") await ctx.resume();
+    }
+
+    function stopNodes() {
+      try {
+        if (source) source.disconnect();
+      } catch (_) {
+        /* já desconectado */
+      }
+      try {
+        if (node) {
+          if (node.port) node.port.onmessage = null;
+          if (node.onaudioprocess) node.onaudioprocess = null;
+          node.disconnect();
+        }
+      } catch (_) {
+        /* já desconectado */
+      }
+      try {
+        if (sink) sink.disconnect();
+      } catch (_) {
+        /* já desconectado */
+      }
+      try {
+        if (stream) stream.getTracks().forEach((item) => item.stop());
+      } catch (_) {
+        /* faixa já encerrada */
+      }
+      try {
+        if (ctx && ctx.state !== "closed") ctx.close();
+      } catch (_) {
+        /* contexto já fechado */
+      }
+      source = null;
+      node = null;
+      sink = null;
+      stream = null;
+      ctx = null;
+      pendingLength = 0;
+    }
+
+    function disableInternal(notify) {
+      const wasEnabled = enabled;
+      enabled = false;
+      paused = false;
+      stopNodes();
+      if (notify && wasEnabled) notifyStop();
+      if (wasEnabled) status("off");
+    }
+
+    async function enable() {
+      if (enabled) return true;
+      enabled = true;
+      try {
+        await startCapture();
+        if (!enabled) {
+          stopNodes();
+          return false;
+        }
+        status("listening");
+        return true;
+      } catch (err) {
+        if (!enabled) {
+          stopNodes();
+          return false;
+        }
+        enabled = false;
+        stopNodes();
+        status("error", err.message || "Não consegui acessar o microfone");
+        throw err;
+      }
+    }
+
+    function disable() {
+      disableInternal(true);
+    }
+
+    function setPaused(value) {
+      const next = Boolean(value);
+      if (!enabled || paused === next) return;
+      paused = next;
+      pendingLength = 0;
+      if (paused) {
+        notifyStop();
+        status("paused");
+      } else {
+        status("listening");
+      }
+    }
+
+    function onVisibility() {
+      if (!enabled) return;
+      if (document.hidden) {
+        paused = true;
+        stopNodes();
+        notifyStop();
+        status("hidden");
+      } else if (paused) {
+        paused = false;
+        startCapture()
+          .then(() => status("listening"))
+          .catch((err) => status("error", err.message || "Microfone indisponível"));
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return {
+      enable,
+      disable,
+      setPaused,
+      setSensitivity(value) {
+        sensitivity = Math.max(0.3, Math.min(3, Number(value) || 1));
+      },
+      isEnabled: () => enabled,
+      isPaused: () => paused,
+      destroy() {
+        document.removeEventListener("visibilitychange", onVisibility);
+        disableInternal(false);
+      },
+    };
+  }
+
+  window.MikoMusic = { create };
+})();

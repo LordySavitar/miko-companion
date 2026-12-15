@@ -178,6 +178,9 @@
     moreMenu: $("#moreMenu"),
     btnAvatarToggle: $("#btnAvatarToggle"),
     settingsNav: $("#settingsNav"),
+    musicEnabled: $("#musicEnabled"),
+    musicSensitivity: $("#musicSensitivity"),
+    musicStatus: $("#musicStatus"),
     avatarSelect: $("#avatarSelect"),
     avatarRefresh: $("#avatarRefresh"),
     avatarApply: $("#avatarApply"),
@@ -217,6 +220,18 @@
   let config = null;
   let avatar = null;
   let avatarCatalog = null;
+  let musicMode = null;
+  let musicOn = localStorage.getItem("miko.musicEnabled") === "1";
+  let musicPaused = false;
+  let musicRuntimeStatus = "off";
+  let musicStatusDetail = "";
+  let musicState = {
+    active: false,
+    bpm: 0,
+    energy: 0,
+    confidence: 0,
+    mood: "neutral",
+  };
   let installEntry = null;
   let installTimer = null;
   let installBusy = false;
@@ -691,6 +706,17 @@
         break;
       case "vision_quality":
         showVisionQuality(message);
+        break;
+      case "music_state":
+        musicState = {
+          active: Boolean(message.active),
+          bpm: Number(message.bpm) || 0,
+          energy: Number(message.energy) || 0,
+          confidence: Number(message.confidence) || 0,
+          mood: message.mood || "neutral",
+        };
+        if (avatar && avatar.setMusic) avatar.setMusic(musicState);
+        updateMusicUi();
         break;
       case "style":
         refreshConfig().catch(() => {});
@@ -2164,6 +2190,7 @@
           expressions,
         });
         window.mikoAvatar = avatar;
+        if (avatar && avatar.setMusic) avatar.setMusic(musicState);
         setState("pronta");
         updateAvatarStatus();
         return;
@@ -2174,6 +2201,7 @@
     }
     avatar = window.createDollAvatar(fresh);
     window.mikoAvatar = avatar;
+    if (avatar && avatar.setMusic) avatar.setMusic(musicState);
     window.__mikoLive2D = { status: "doll" };
     updateAvatarStatus();
   }
@@ -3418,6 +3446,149 @@
     }
   }
 
+  const MUSIC_SENSITIVITY = { baixa: 0.75, media: 1.0, alta: 1.35 };
+
+  function musicSensitivityValue() {
+    const level =
+      (el.musicSensitivity && el.musicSensitivity.value) ||
+      localStorage.getItem("miko.musicSensitivity") ||
+      "media";
+    return MUSIC_SENSITIVITY[level] || 1.0;
+  }
+
+  function updateMusicUi() {
+    if (!el.musicStatus) return;
+    let text = "Desligado";
+    if (musicOn) {
+      if (musicRuntimeStatus === "error") {
+        text = "Erro: " + (musicStatusDetail || "não consegui acessar o microfone");
+      } else if (musicRuntimeStatus === "hidden") {
+        text = "Pausado (aba oculta)";
+      } else if (musicRuntimeStatus === "paused" || musicPaused) {
+        text = "Pausado enquanto a Miko fala/escuta";
+      } else if (musicState.active) {
+        const moodLabel = musicState.mood === "relaxed" ? "relaxada" : "alegre";
+        text =
+          "Música detectada · " +
+          Math.round(musicState.bpm || 0) +
+          " BPM · " +
+          moodLabel;
+      } else if (musicRuntimeStatus === "listening") {
+        text = "Ouvindo…";
+      } else {
+        text = "Ativando microfone…";
+      }
+    }
+    el.musicStatus.textContent = text;
+  }
+
+  function setAvatarMusicInactive() {
+    musicState = {
+      active: false,
+      bpm: 0,
+      energy: 0,
+      confidence: 0,
+      mood: "neutral",
+    };
+    if (avatar && avatar.setMusic) avatar.setMusic(musicState);
+    updateMusicUi();
+  }
+
+  function initMusicMode() {
+    if (musicMode || !window.MikoMusic) return;
+    musicMode = window.MikoMusic.create({
+      onFrame(pcm, seq, sensitivity) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        send({ type: "music_audio", pcm, seq, sensitivity });
+      },
+      onStop() {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          send({ type: "music_stop" });
+        }
+        setAvatarMusicInactive();
+      },
+      onStatus(status, detail) {
+        musicRuntimeStatus = status;
+        musicStatusDetail = detail || "";
+        updateMusicUi();
+      },
+    });
+  }
+
+  async function startMusicCapture() {
+    initMusicMode();
+    if (!musicMode) throw new Error("Módulo de música indisponível");
+    if (!window.isSecureContext) {
+      throw new Error("o microfone exige HTTPS neste aparelho");
+    }
+    musicOn = true;
+    musicPaused = false;
+    musicRuntimeStatus = "starting";
+    musicStatusDetail = "";
+    localStorage.setItem("miko.musicEnabled", "1");
+    musicMode.setSensitivity(musicSensitivityValue());
+    updateMusicUi();
+    try {
+      await musicMode.enable();
+      updateMusicUi();
+    } catch (err) {
+      musicOn = false;
+      musicRuntimeStatus = "error";
+      localStorage.setItem("miko.musicEnabled", "0");
+      throw err;
+    }
+  }
+
+  function stopMusicCapture() {
+    musicOn = false;
+    musicPaused = false;
+    musicRuntimeStatus = "off";
+    musicStatusDetail = "";
+    localStorage.setItem("miko.musicEnabled", "0");
+    if (el.musicEnabled) el.musicEnabled.checked = false;
+    if (musicMode) musicMode.disable();
+    setAvatarMusicInactive();
+    updateMusicUi();
+  }
+
+  async function onMusicToggle() {
+    const want = Boolean(el.musicEnabled && el.musicEnabled.checked);
+    if (!want) {
+      stopMusicCapture();
+      addNotice("Modo música desativado.");
+      return;
+    }
+    try {
+      await startMusicCapture();
+      addNotice("Modo música ativado. Toque uma música por perto.");
+    } catch (err) {
+      if (el.musicEnabled) el.musicEnabled.checked = false;
+      setAvatarMusicInactive();
+      addNotice("Não consegui ativar o modo música: " + err.message, "error");
+    }
+  }
+
+  function onMusicSensitivityChange() {
+    const value =
+      (el.musicSensitivity && el.musicSensitivity.value) || "media";
+    localStorage.setItem("miko.musicSensitivity", value);
+    if (musicMode) musicMode.setSensitivity(musicSensitivityValue());
+  }
+
+  function syncMusicPause() {
+    if (!musicMode || !musicMode.isEnabled()) return;
+    const paused = Boolean(
+      state.speaking ||
+        state.busy ||
+        realtime ||
+        (mediaRecorder && mediaRecorder.state !== "inactive")
+    );
+    if (paused === musicPaused) return;
+    musicPaused = paused;
+    musicMode.setPaused(paused);
+    updateMusicUi();
+  }
+
   let pushState = null;
 
   function pushSupported() {
@@ -3733,6 +3904,12 @@
     renderRoutines(routinesCache);
     renderSkills();
     if (config.style) el.styleSummary.textContent = config.style.summary || "—";
+    if (el.musicEnabled) el.musicEnabled.checked = Boolean(musicOn);
+    if (el.musicSensitivity) {
+      el.musicSensitivity.value =
+        localStorage.getItem("miko.musicSensitivity") || "media";
+    }
+    updateMusicUi();
     const proactive = config.proactive || {};
     if (el.proactiveEnabled) el.proactiveEnabled.checked = Boolean(proactive.enabled);
     if (el.proactiveLevel) el.proactiveLevel.value = proactive.level || "leve";
@@ -4235,6 +4412,10 @@
       });
     }
     if (el.notesList) el.notesList.addEventListener("click", handleNoteAction);
+    if (el.musicEnabled) el.musicEnabled.addEventListener("change", onMusicToggle);
+    if (el.musicSensitivity) {
+      el.musicSensitivity.addEventListener("change", onMusicSensitivityChange);
+    }
     if (el.btnProactiveSave) el.btnProactiveSave.addEventListener("click", saveProactive);
     if (el.btnPushEnable) el.btnPushEnable.addEventListener("click", enablePush);
     if (el.btnPushDisable) el.btnPushDisable.addEventListener("click", disablePush);
@@ -4473,6 +4654,13 @@
     connect();
     await loadAvatars();
     await initAvatar();
+    initMusicMode();
+    if (musicOn) {
+      startMusicCapture().catch((err) => {
+        addNotice("Modo música não iniciou: " + err.message, "notice");
+      });
+    }
+    setInterval(syncMusicPause, 320);
     refreshLocalStatus();
     refreshVisionStatus();
     if (!config.user || !config.user.name) {

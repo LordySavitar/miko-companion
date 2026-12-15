@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import logging
 import mimetypes
@@ -47,6 +48,7 @@ from .learning import Learning
 from .llm import LLM, LLMError, estimate_usage
 from .mdns import MdnsAdvertiser
 from .memory import NOTE_KINDS, Memory
+from .music import MAX_CHUNK_BYTES, MusicDetector
 from .network import COOKIE_NAME, NetworkManager
 from .proactive import ProactiveService
 from .prompt import build_messages
@@ -2053,6 +2055,7 @@ class Connection:
         self.pending_skill: dict[str, Any] | None = None
         self.pending_inputs: PendingInputs | None = None
         self._summary_task: asyncio.Task | None = None
+        self.music_detector: MusicDetector | None = None
 
     async def send(self, payload: dict) -> None:
         if self.closed:
@@ -2650,6 +2653,49 @@ class Connection:
         memory.add_turn(self.session, "assistant", reply)
         await self.send({"type": "engine", "name": "local"})
         await self.send({"type": "usage", "data": usage_log.snapshot()})
+
+    async def handle_music(self, payload: dict[str, Any]) -> None:
+        kind = str(payload.get("type") or "")
+        if kind == "music_stop":
+            if self.music_detector is not None:
+                self.music_detector.reset()
+            await self.send(
+                {
+                    "type": "music_state",
+                    "active": False,
+                    "bpm": 0.0,
+                    "energy": 0.0,
+                    "confidence": 0.0,
+                    "mood": "neutral",
+                    "beat": False,
+                    "beat_phase": 0.0,
+                    "seq": payload.get("seq"),
+                }
+            )
+            return
+        raw = payload.get("pcm")
+        if not isinstance(raw, str) or len(raw) > 12000:
+            return
+        try:
+            data = base64.b64decode(raw, validate=True)
+        except (ValueError, binascii.Error):
+            return
+        if not data or len(data) % 2 or len(data) > MAX_CHUNK_BYTES:
+            return
+        try:
+            sensitivity = float(payload.get("sensitivity") or 1.0)
+        except (TypeError, ValueError):
+            sensitivity = 1.0
+        detector = self.music_detector
+        if detector is None:
+            detector = MusicDetector()
+            self.music_detector = detector
+        state = detector.feed(data, sensitivity=sensitivity)
+        seq = payload.get("seq")
+        state["type"] = "music_state"
+        if isinstance(seq, (int, float)):
+            state["seq"] = int(seq)
+        await self.send(state)
 
     async def _send_vision_events(self, result: VisionResult) -> None:
         if result.quality:
@@ -4035,6 +4081,9 @@ async def websocket_endpoint(ws: WebSocket, session: str = Query("default")) -> 
             kind = message.get("type")
             if kind == "tool_confirm":
                 await conn.confirm_tool(message)
+                continue
+            if kind in ("music_audio", "music_stop"):
+                await conn.handle_music(message)
                 continue
             if kind == "skill_run":
                 await conn.run_skill(

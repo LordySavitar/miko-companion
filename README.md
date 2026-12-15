@@ -1020,6 +1020,30 @@ fila. O estado `thinking` é só pose/presença — não troca a cara durante o 
 ou falha), a expressão da última frase aparece por alguns segundos como fallback. O avatar embutido
 recebe a mesma separação (`setPresence` para pose, `setEmotion` para rosto).
 
+### Modo música ambiente (local, sem tokens)
+
+Em **Configurações → Música** existe um switch opt-in **“Modo música ambiente”** (desligado por
+padrão, salvo no `localStorage` do aparelho). Com ele ligado, o navegador captura o microfone
+enquanto a página está visível, reduz para PCM 16 kHz mono em blocos de 250 ms e envia pelo
+WebSocket local para o servidor da Miko. **Nada é gravado nem enviado para a nuvem**, e nenhuma
+chamada de LLM/tokens é feita — a análise é 100% DSP local com NumPy (`app/music.py`).
+
+- Features: energia/RMS, centroide/brilho, planicidade espectral e fluxo espectral (onsets);
+  autocorrelação da envelope de onsets estima BPM (≈60–180) e confiança; histerese de ~2 s para
+  entrar e ~3,5 s de sinal ruim para sair, evitando falso positivo com fala, ruído ou clique.
+- Humor local: músicas rápidas/energéticas viram `happy`; lentas/suaves, `relaxed`.
+- Protocolo WS: cliente envia `music_audio` (`pcm`, `seq`, `sensitivity`) ou `music_stop`; servidor
+  responde `music_state` (`active`, `bpm`, `energy`, `confidence`, `mood`, `beat`, `beat_phase`).
+  O detector vive só na memória da conexão; ao desconectar, é descartado.
+- O avatar (Live2D e canvas embutido) ganha `setMusic`: balanço suave com pivô na base, leve
+  sobe/desce no beat e troca de expressão gradual com prioridade para a voz/TTS enquanto a Miko
+  fala. Sem expressão mapeada no modelo, só o balanço acontece.
+- A captura pausa automaticamente enquanto a Miko fala/está ocupada, durante gravação de voz ou
+  modo tempo-real, e para ao ocultar a aba/soltar o microfone; sensibilidade baixa/média/alta.
+- No celular, o microfone exige HTTPS/pareamento e só funciona com a PWA em primeiro plano; não
+  há captura de áudio do sistema nem identificação de nome da música nesta fase (áudio de sistema
+  fica como opcional para depois, combinando com o Desktop pet em PiP).
+
 > **Licenças dos modelos:** o código deste projeto é MIT, mas cada modelo Live2D tem sua licença.
 > **Haru** é material oficial da Live2D (Free Material License), incluído apenas para demonstração
 > local. **Amika/MekaHime** é licença de uso pessoal (18+, sem redistribuição) — se você aceitar os
@@ -1041,6 +1065,7 @@ navegador ──WS /ws──► FastAPI (1 processo)
    │                    ├─ proactive.py proatividade opt-in (silêncio, limite, assuntos em aberto)
    │                    ├─ push.py      Web Push/VAPID, assinaturas, histórico e outbox
    │                    ├─ emotion.py  emoção leve pt-BR por frase (expressão sincronizada ao áudio)
+   │                    ├─ music.py    detecção local de música ambiente (DSP/NumPy, BPM e humor)
    │                    ├─ skills/     habilidades declarativas: modelo, store, runner e validação
    │                    ├─ audit.py    auditoria de ferramentas (SQLite)
    │                    ├─ backups.py  backups de arquivos sobrescritos
@@ -1105,7 +1130,7 @@ app/
   audio.py     limpeza de texto e divisão em frases
 ui/
   index.html, app.js, avatar.js, camera.js, handsfree.js, library.js,
-  home.js, network.js, style.js, style.css, live2d.js,
+  home.js, network.js, style.js, style.css, live2d.js, music.js,
   manifest.webmanifest, sw.js, icons/
 config/
   settings.example.json, local-models.json, avatars.json, persona.md
@@ -1176,11 +1201,10 @@ tests/
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
 - [x] Notificações em segundo plano via Web Push/VAPID, outbox e histórico na UI
 - [x] Resumo rolante da conversa + orçamento de contexto para contextos longos
+- [x] Modo música ambiente local (DSP/NumPy, sem tokens) com balanço/expressão no avatar
 
 ### Próximas etapas (ordem sugerida)
 
-- [ ] **Presença expressiva local — Modo música ambiente**: detecção local de música (DSP/`numpy`,
-      sem tokens/nuvem), balanço no ritmo e expressão suave no avatar; opt-in no microfone.
 - [ ] **Presença expressiva local — Desktop pet em PiP**: janela flutuante always-on-top via
       Document Picture-in-Picture (Chrome/Edge), reaproveitando avatar, expressões e modo música;
       wrapper nativo (Tauri/Electron) só depois, se fizer sentido.

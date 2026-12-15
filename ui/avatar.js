@@ -20,6 +20,11 @@
     let level = 0, targetLevel = 0;
     let presence = "idle";
     let emotion = "neutral";
+    let musicActive = false;
+    let musicWeight = 0;
+    let musicBpm = 0;
+    let musicEnergy = 0;
+    let musicMood = "neutral";
     let blink = 0, blinkTimer = 2 + Math.random() * 3;
     let look = { x: 0, y: 0 };
 
@@ -76,10 +81,24 @@
       const cx = w / 2;
       const cy = h * 0.54;
       const R = 118 * s;
-      const bob = Math.sin(t * 1.4) * 3 * s + (presence === "talking" ? Math.sin(t * 9) * 1.2 * s : 0);
+      const musicBpmSafe = musicBpm > 0 ? musicBpm : 96;
+      const beat = (t * musicBpmSafe) / 60;
+      const beatWave = Math.sin(beat * Math.PI * 2);
+      const musicBob =
+        musicWeight *
+        Math.pow(Math.max(0, Math.sin(beat * Math.PI * 2)), 2) *
+        (1.8 + 5.2 * musicEnergy) *
+        s;
+      const bob =
+        Math.sin(t * 1.4) * 3 * s +
+        (presence === "talking" ? Math.sin(t * 9) * 1.2 * s : 0) +
+        musicBob;
+      const swayAngle = musicWeight * (0.028 + 0.022 * musicEnergy) * beatWave;
+      const swayX = musicWeight * 3.5 * s * beatWave;
 
       ctx.save();
-      ctx.translate(cx, cy + bob);
+      ctx.translate(cx + swayX, cy + bob);
+      ctx.rotate(swayAngle);
 
       // aura
       const auraA = 0.12 + level * 0.35 + (presence === "thinking" ? 0.15 : 0);
@@ -135,7 +154,10 @@
       ctx.fill();
 
       // bochechas
-      ctx.globalAlpha = 0.35 + (emotion === "happy" ? 0.2 : 0);
+      ctx.globalAlpha =
+        0.35 +
+        (emotion === "happy" ? 0.2 : 0) +
+        (musicMood === "happy" ? musicWeight * 0.2 : musicWeight * 0.06);
       ctx.fillStyle = "#fb7185";
       for (const side of [-1, 1]) {
         ctx.beginPath();
@@ -146,7 +168,9 @@
 
       // olhos
       const blinkOpen = Math.max(0.08, 1 - blink);
-      const eyeScale = presence === "listening" ? 1.08 : 1;
+      const eyeScale =
+        (presence === "listening" ? 1.08 : 1) +
+        (musicMood === "happy" ? musicWeight * 0.03 : 0);
       const eyeY = R * 0.08;
       const eyeX = R * 0.36;
       const eyeW = R * 0.27;
@@ -202,7 +226,14 @@
       ctx.lineWidth = 3.2 * s;
       ctx.lineCap = "round";
       for (const side of [-1, 1]) {
-        const lift = emotion === "sad" ? -R * 0.02 : emotion === "surprised" ? R * 0.05 : 0;
+        const lift =
+          emotion === "sad"
+            ? -R * 0.02
+            : emotion === "surprised"
+              ? R * 0.05
+              : musicMood === "happy"
+                ? R * 0.012 * musicWeight
+                : 0;
         ctx.beginPath();
         ctx.moveTo(side * eyeX - R * 0.16, -R * 0.24 + lift);
         ctx.quadraticCurveTo(side * eyeX, -R * 0.3 + lift, side * eyeX + R * 0.16, -R * 0.25 + lift);
@@ -231,7 +262,11 @@
         ctx.fill();
       } else {
         ctx.beginPath();
-        const smile = emotion === "happy" ? 0.1 : emotion === "sad" ? -0.04 : 0.04;
+        const baseSmile =
+          emotion === "happy" ? 0.1 : emotion === "sad" ? -0.04 : 0.04;
+        const musicSmile =
+          musicMood === "happy" ? 0.075 * musicWeight : 0.035 * musicWeight;
+        const smile = baseSmile + musicSmile;
         ctx.moveTo(-R * 0.12, R * 0.52);
         ctx.quadraticCurveTo(0, R * (0.52 + smile), R * 0.12, R * 0.52);
         ctx.stroke();
@@ -278,6 +313,14 @@
       t += dt;
       targetLevel = Math.max(0, Math.min(1, targetLevel));
       level += (targetLevel - level) * Math.min(1, dt * 14);
+      const musicTarget = musicActive
+        ? presence === "talking"
+          ? 0
+          : presence === "thinking"
+            ? 0.35
+            : 1
+        : 0;
+      musicWeight += (musicTarget - musicWeight) * Math.min(1, dt * 3.2);
 
       blinkTimer -= dt;
       if (blinkTimer <= 0) {
@@ -332,6 +375,24 @@
       setEmotion(next) {
         emotion = next || "neutral";
         if (emotion === "surprised") { blink = 0; blinkTimer = 4; }
+      },
+      setMusic(state) {
+        const next = state || {};
+        musicActive = Boolean(next.active);
+        musicBpm = Number(next.bpm) || 0;
+        musicEnergy = Math.max(0, Math.min(1, Number(next.energy) || 0));
+        if (musicActive) {
+          musicMood = next.mood === "relaxed" ? "relaxed" : "happy";
+        }
+      },
+      musicInfo() {
+        return {
+          active: musicActive,
+          weight: musicWeight,
+          bpm: musicBpm,
+          energy: musicEnergy,
+          mood: musicMood,
+        };
       },
       // Compatibilidade com chamadas antigas.
       setMood(m) {

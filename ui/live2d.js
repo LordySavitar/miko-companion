@@ -148,7 +148,11 @@
       });
 
       const model = await PIXI.live2d.Live2DModel.from(modelUrl, { autoInteract: false });
-      app.stage.addChild(model);
+      // O container permite balançar o modelo no ritmo da música com pivô na base.
+      const musicRoot = new PIXI.Container();
+      musicRoot.addChild(model);
+      app.stage.addChild(musicRoot);
+      let pivotPoint = { x: 0, y: 0 };
 
       const focus = opts.focus === "full" ? "full" : "face";
       const content = contentBox(model);
@@ -177,6 +181,9 @@
             h - drawH - Math.max(2, h * 0.01) -
             content.y * scale + framing.offsetY * h;
         }
+        pivotPoint = { x: w * 0.5, y: h * 1.02 };
+        musicRoot.pivot.set(pivotPoint.x, pivotPoint.y);
+        musicRoot.position.set(pivotPoint.x, pivotPoint.y);
         fitted = { w, h };
       }
       fit();
@@ -206,10 +213,18 @@
       // nenhuma animação abra a boca quando não há áudio tocando.
       let presence = "idle";
       let emotion = "neutral";
+      let voiceEmotion = "neutral";
       let mouthLevel = 0;
       let testUntil = 0;
       let expressionTimer = null;
       let lastExpression = null;
+      let musicActive = false;
+      let musicWeight = 0;
+      let musicBpm = 0;
+      let musicEnergy = 0;
+      let musicMood = "neutral";
+      let musicConfidence = 0;
+      let lastMusicTs = performance.now();
       const mouthPriority =
         (window.PIXI && PIXI.UPDATE_PRIORITY && PIXI.UPDATE_PRIORITY.LOW) ?? 0;
 
@@ -265,6 +280,17 @@
         }
       }
 
+      function musicInfo() {
+        return {
+          active: musicActive,
+          weight: musicWeight,
+          bpm: musicBpm,
+          energy: musicEnergy,
+          mood: musicMood,
+          confidence: musicConfidence,
+        };
+      }
+
       function snapshot() {
         return {
           mouthParam,
@@ -276,8 +302,56 @@
           presence,
           mood: presence,
           framing: { ...framing },
+          music: musicInfo(),
         };
       }
+
+      function desiredEmotion() {
+        if (presence === "talking" || voiceEmotion !== "neutral") return voiceEmotion;
+        if (musicWeight >= 0.5 && presence !== "thinking") return musicMood;
+        return "neutral";
+      }
+
+      function syncEmotion() {
+        const target = desiredEmotion();
+        if (target !== emotion) applyEmotion(target);
+      }
+
+      // Balanço suave no ritmo detectado + expressão de música quando ociosa.
+      const applyMusic = () => {
+        const now = performance.now();
+        const dt = Math.min(0.25, Math.max(0, (now - lastMusicTs) / 1000));
+        lastMusicTs = now;
+        const target = musicActive
+          ? presence === "talking"
+            ? 0
+            : presence === "thinking"
+              ? 0.35
+              : 1
+          : 0;
+        musicWeight += (target - musicWeight) * Math.min(1, dt * 3.2);
+        if (musicWeight < 0.002) musicWeight = 0;
+        const bpm = musicBpm > 0 ? musicBpm : 96;
+        const phase = (now / 1000) * (bpm / 60) * Math.PI * 2;
+        const beatWave = Math.sin(phase);
+        const amplitude = Math.min(1, 0.35 + musicEnergy * 0.9);
+        const sway =
+          musicWeight * (0.025 + 0.022 * musicEnergy) * amplitude * beatWave;
+        const bob =
+          musicWeight *
+          Math.pow(Math.max(0, Math.sin(phase)), 2) *
+          (0.002 + 0.007 * musicEnergy) *
+          app.screen.height;
+        musicRoot.pivot.set(pivotPoint.x, pivotPoint.y);
+        musicRoot.position.set(
+          pivotPoint.x + musicWeight * 0.0035 * app.screen.width * beatWave,
+          pivotPoint.y + bob
+        );
+        musicRoot.rotation = sway;
+        const targetEmotion = desiredEmotion();
+        if (targetEmotion !== emotion) applyEmotion(targetEmotion);
+      };
+      app.ticker.add(applyMusic, null, mouthPriority);
 
       function updateInfo() {
         if (window.__mikoLive2D) window.__mikoLive2D.info = snapshot();
@@ -341,21 +415,43 @@
         },
         setPresence(next) {
           presence = next || "idle";
+          syncEmotion();
           updateInfo();
         },
         setEmotion(next) {
-          applyEmotion(next);
+          voiceEmotion = next || "neutral";
+          syncEmotion();
+        },
+        setMusic(state) {
+          const next = state || {};
+          const wasActive = musicActive;
+          musicActive = Boolean(next.active);
+          musicBpm = Number(next.bpm) || 0;
+          musicEnergy = Math.max(0, Math.min(1, Number(next.energy) || 0));
+          musicConfidence = Math.max(0, Math.min(1, Number(next.confidence) || 0));
+          if (musicActive) {
+            musicMood = next.mood === "relaxed" ? "relaxed" : "happy";
+          }
+          if (!wasActive && musicActive) lastMusicTs = performance.now();
+          syncEmotion();
+          updateInfo();
+        },
+        musicInfo() {
+          return musicInfo();
         },
         // Compatibilidade com chamadas antigas.
         setMood(next) {
           const value = next || "idle";
           if (["happy", "sad", "angry", "surprised", "relaxed"].includes(value)) {
+            voiceEmotion = value;
             applyEmotion(value);
           } else if (value === "idle") {
             presence = "idle";
+            voiceEmotion = "neutral";
             applyEmotion("neutral");
           } else {
             presence = value === "talking" ? "talking" : value;
+            syncEmotion();
             updateInfo();
           }
         },
@@ -409,6 +505,7 @@
           expressionTimer = null;
           app.ticker.remove(onTick);
           app.ticker.remove(applyMouth);
+          app.ticker.remove(applyMusic);
           app.destroy(true, { children: true });
         },
       };
