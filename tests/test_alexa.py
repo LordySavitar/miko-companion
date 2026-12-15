@@ -185,14 +185,30 @@ def fake_env(monkeypatch, tmp_path):
 
 
 def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
+    created = {"proxies": [], "logins": []}
+
     class ScriptLogin:
-        def __init__(self, *, url, email, password, outputpath, otp_secret="", **kwargs):
+        def __init__(
+            self,
+            *,
+            url,
+            email,
+            password,
+            outputpath,
+            otp_secret="",
+            debug=False,
+            **kwargs,
+        ):
             self.url = url
             self.email = email
             self.password = password
             self.outputpath = outputpath
+            self.debug = debug
             self.status = {}
+            self.authorization_code = None
+            self.access_token = None
             self.closed = False
+            created["logins"].append(self)
 
         async def load_cookie(self):
             return {}
@@ -200,13 +216,45 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
         async def login(self, data=None, **kwargs):
             self.status = {"login_successful": True}
 
+        async def test_loggedin(self):
+            return bool(self.authorization_code or self.access_token)
+
+        async def finalize_login(self):
+            self.status = {"login_successful": True}
+
         async def save_cookiefile(self):
-            target = Path(self.outputpath(".storage/alexa_media." + self.email + ".cookies"))
+            target = Path(
+                self.outputpath(".storage/alexa_media." + self.email + ".cookies")
+            )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("cookie", encoding="utf-8")
 
         async def close(self):
             self.closed = True
+
+    class ScriptProxy:
+        def __init__(self, login, base_url):
+            self.login = login
+            self.base_url = base_url
+            self.started = False
+            self.stopped = False
+            self.session = SimpleNamespace(timeout=None)
+            created["proxies"].append(self)
+
+        async def start_proxy(self, host=None, ssl_context=None, **kwargs):
+            self.started = True
+            self.login.authorization_code = "codigo"
+            self.login.access_token = "token"
+            self.finished.set()
+
+        async def stop_proxy(self, delay=0):
+            self.stopped = True
+
+        def access_url(self):
+            return "http://127.0.0.1:9999/login"
+
+        async def test_amazon_url(self, resp, data, query):
+            return "Successfully logged in"
 
     class ScriptAPI:
         @staticmethod
@@ -221,7 +269,9 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
                 }
             ]
 
-    fake_module = SimpleNamespace(AlexaLogin=ScriptLogin, AlexaAPI=ScriptAPI)
+    fake_module = SimpleNamespace(
+        AlexaLogin=ScriptLogin, AlexaAPI=ScriptAPI, AlexaProxy=ScriptProxy
+    )
     monkeypatch.setitem(sys.modules, "alexapy", fake_module)
     script_path = Path(__file__).resolve().parent.parent / "scripts" / "alexa_login.py"
     spec = importlib.util.spec_from_file_location("alexa_login_script", script_path)
@@ -239,7 +289,7 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
 
     monkeypatch.setattr(module, "DATA_DIR", tmp_path)
     monkeypatch.setattr(module, "Settings", SimpleNamespace(load=lambda: FakeSettings()))
-    monkeypatch.setattr(module.getpass, "getpass", lambda prompt="": "senha-secreta")
+    monkeypatch.setattr(module, "webbrowser", SimpleNamespace(open=lambda url: True))
     code = asyncio.run(
         module.connect(
             SimpleNamespace(
@@ -248,6 +298,9 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
                 otp_secret="",
                 device="",
                 enable=True,
+                direct=False,
+                timeout=5.0,
+                debug=False,
             )
         )
     )
@@ -260,8 +313,59 @@ def test_alexa_login_script_with_fake_alexapy(tmp_path, monkeypatch):
         "default_device": "G000",
     }
     assert "senha-secreta" not in json.dumps(saved)
+    assert created["proxies"] and created["proxies"][0].started
+    assert created["proxies"][0].stopped
+    assert created["logins"][0].password == ""
     cookie = tmp_path / "alexa" / ".storage" / "alexa_media.user@example.com.cookies"
     assert cookie.exists()
+
+
+def test_alexa_login_script_direct_unknown_status(tmp_path, monkeypatch, capsys):
+    class DirectLogin:
+        def __init__(self, **kwargs):
+            self.status = {}
+            self.url = kwargs.get("url", "amazon.com.br")
+            self.closed = False
+
+        async def load_cookie(self):
+            return {}
+
+        async def login(self, data=None, **kwargs):
+            self.status = {}
+
+        async def close(self):
+            self.closed = True
+
+    fake_module = SimpleNamespace(
+        AlexaLogin=DirectLogin,
+        AlexaAPI=SimpleNamespace(get_devices=None),
+        AlexaProxy=SimpleNamespace,
+    )
+    monkeypatch.setitem(sys.modules, "alexapy", fake_module)
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "alexa_login.py"
+    spec = importlib.util.spec_from_file_location("alexa_login_direct", script_path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(module.getpass, "getpass", lambda prompt="": "senha")
+    code = asyncio.run(
+        module.connect(
+            SimpleNamespace(
+                email="user@example.com",
+                url="amazon.com.br",
+                otp_secret="",
+                device="",
+                enable=False,
+                direct=True,
+                timeout=5.0,
+                debug=False,
+            )
+        )
+    )
+    out = capsys.readouterr().out
+    assert code == 2
+    assert "login pelo navegador" in out
 
 
 def test_snapshot_disabled_and_local_option(monkeypatch, tmp_path):

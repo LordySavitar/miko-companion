@@ -787,10 +787,15 @@ pip install -r requirements-alexa.txt        # ou .\scripts\setup.ps1 -Alexa
 python scripts\alexa_login.py --email seu@email.com
 ```
 
-O script pede a senha (e 2FA/captcha se a Amazon solicitar) no terminal, **não salva a senha** e
-grava somente o cookie de sessão em `data\alexa` (fora do git). Ele lista os Echoes da conta e
-permite escolher o dispositivo padrão. Depois abra **🏠 Casa → Echo / Alexa**, escolha o
-provedor, ative o switch e salve. Para já ativar na conexão, use `--enable` no script.
+O script sobe um **proxy local só em `127.0.0.1`** e abre a página de login da Amazon no seu
+navegador. Você digita senha, código 2FA/OTP, captcha ou aprove no celular direto na página — o
+script não precisa reconhecer cada etapa no terminal e **não salva a senha**. Se a Amazon pedir
+passkey e o proxy não funcionar, escolha na página “usar senha” ou “receber código”. Ao concluir,
+o AlexaPy grava somente o cookie de sessão em `data\alexa` (fora do git), lista os Echoes da
+conta e permite escolher o dispositivo padrão. Depois abra **🏠 Casa → Echo / Alexa**, escolha o
+provedor, ative o switch e salve. Para já ativar na conexão, use `--enable`; para depurar use
+`--debug` (ou `--timeout 600` se precisar de mais tempo). O modo antigo de terminal continua
+disponível com `--direct`, mas pode falhar quando a Amazon muda a página de login.
 
 - **O que dá para fazer:** mandar o Echo **falar** uma mensagem/anúncio; **executar rotinas** da
   Alexa pelo nome; ajustar **volume** (0–100) e **parar** o áudio. No painel 🏠 há botões e
