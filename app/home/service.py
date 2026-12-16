@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import DATA_DIR, Settings
-from . import intents
-from .adapters import TV_ACTIONS, AdapterError, FireTVAdapter, HttpAdapter
+from . import discovery, intents
+from .adapters import TV_ACTIONS, AdapterError, FireTVAdapter, HttpAdapter, MqttAdapter
 from .registry import CRITICAL_ACTIONS, Device, Registry
 
 log = logging.getLogger("miko.home")
@@ -41,6 +41,7 @@ class HomeService:
         registry: Registry | None = None,
         adapter: HttpAdapter | None = None,
         firetv_adapter: FireTVAdapter | None = None,
+        mqtt_adapter: MqttAdapter | None = None,
     ) -> None:
         self.settings = settings.home
         self.registry = registry or Registry(DATA_DIR / "home.db")
@@ -51,6 +52,11 @@ class HomeService:
         )
         self.firetv = firetv_adapter or FireTVAdapter(
             timeout=max(8.0, float(self.settings.timeout)),
+            allowlist=self.settings.allowlist,
+            allow_private=self.settings.allow_private,
+        )
+        self.mqtt = mqtt_adapter or MqttAdapter(
+            timeout=max(3.0, float(self.settings.timeout)),
             allowlist=self.settings.allowlist,
             allow_private=self.settings.allow_private,
         )
@@ -72,6 +78,7 @@ class HomeService:
             "pending": self._pending is not None,
             "fake_device_url": self.settings.fake_device_url,
             "require_confirmation": self.settings.require_confirmation,
+            "mqtt": self.mqtt.status_info(),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -86,6 +93,10 @@ class HomeService:
             item = device.public()
             if device.adapter == "firetv":
                 item["apps"] = self.firetv.apps_for(device)
+            elif device.adapter == "mqtt":
+                cached = self.mqtt.latest_state(device.id)
+                if cached:
+                    item["state"] = {**item.get("state", {}), **cached}
             devices.append(item)
         return {
             "enabled": self.settings.enabled,
@@ -96,11 +107,14 @@ class HomeService:
             "pending": pending,
             "fake_device_url": self.settings.fake_device_url,
             "require_confirmation": self.settings.require_confirmation,
+            "mqtt": self.mqtt.status_info(),
         }
 
     def _adapter_for(self, device: Device) -> Any:
         if device.adapter == "firetv":
             return self.firetv
+        if device.adapter == "mqtt":
+            return self.mqtt
         return self.adapter
 
     def audit(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -278,8 +292,11 @@ class HomeService:
             try:
                 await self._adapter_for(device).execute(device, action, value)
                 state = await self._refresh(device)
-                if not state:
-                    state = self._optimistic_state(device, action, value)
+                if not state or not (set(state) - {"online"}):
+                    optimistic = self._optimistic_state(device, action, value)
+                    if state.get("online") is not None:
+                        optimistic.setdefault("online", state["online"])
+                    state = optimistic
                     self.registry.update_state(device.id, state)
                 self.registry.record_audit(
                     device.id,
@@ -510,14 +527,27 @@ class HomeService:
             return self.registry.remove_device(device_id)
 
     async def discover(self) -> dict[str, Any]:
-        return {
-            "supported": False,
-            "devices": [],
-            "message": (
-                "A descoberta automática (mDNS/SSDP/Kasa) chega na próxima fase. "
-                "Por enquanto, cadastre o IP do aparelho ou use o simulador."
-            ),
-        }
+        if not self.settings.enabled:
+            return {
+                "supported": False,
+                "devices": [],
+                "brokers": [],
+                "warnings": [],
+                "message": "A casa inteligente está desativada nas configurações.",
+            }
+        timeout = max(0.3, float(getattr(self.settings, "discovery_timeout", 2.0)))
+        result = await asyncio.to_thread(
+            discovery.discover,
+            timeout,
+            allowlist=self.settings.allowlist,
+            allow_private=self.settings.allow_private,
+        )
+        discovery.mark_known(result, self.registry.list_devices())
+        result["mqtt_available"] = self.mqtt.available()
+        return result
+
+    def close(self) -> None:
+        self.mqtt.close()
 
     def _done_phrase(self, device: Device, action: str, value: Any) -> str:
         if action == "on":

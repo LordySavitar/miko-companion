@@ -1264,6 +1264,26 @@ dialog.library.dragging { outline: 2px dashed var(--accent); outline-offset: -8p
   min-height: 0;
 }
 .home-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.home-discovered {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel-2);
+}
+.home-discovered h3 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.home-discovered-list { display: flex; flex-direction: column; gap: 6px; }
+.home-discovered-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.home-discovered-item .meta { color: var(--muted); font-size: 11px; }
+.home-discovered-item button { padding: 6px 10px; font-size: 12px; }
 .home-pending {
   display: flex;
   align-items: center;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import json
 import logging
 import mimetypes
@@ -571,6 +572,8 @@ async def lifespan(_app: FastAPI):
         if advertiser is not None:
             advertiser.stop()
             network.mdns_active = False
+        with contextlib.suppress(Exception):
+            home.close()
 
 
 app = FastAPI(title="Miko", lifespan=lifespan)

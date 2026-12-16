@@ -2,5 +2,12 @@
 
 from .firetv import TV_ACTIONS, FireTVAdapter
 from .http import AdapterError, HttpAdapter
+from .mqtt import MqttAdapter
 
-__all__ = ["AdapterError", "FireTVAdapter", "HttpAdapter", "TV_ACTIONS"]  # noqa: RUF022
+__all__ = [  # noqa: RUF022
+    "AdapterError",
+    "FireTVAdapter",
+    "HttpAdapter",
+    "MqttAdapter",
+    "TV_ACTIONS",
+]

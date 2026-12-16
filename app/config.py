@@ -100,6 +100,7 @@ DEFAULTS: dict[str, Any] = {
         "confirmation_ttl": 60,
         "timeout": 3.0,
         "fake_device_url": "http://127.0.0.1:8791",
+        "discovery_timeout": 2.0,
     },
     "alexa": {
         "enabled": False,
@@ -320,6 +321,7 @@ class HomeConfig:
     confirmation_ttl: int = 60
     timeout: float = 3.0
     fake_device_url: str = "http://127.0.0.1:8791"
+    discovery_timeout: float = 2.0
 
 
 @dataclass

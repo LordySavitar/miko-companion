@@ -9,6 +9,8 @@
     addSimulator: $("#homeAddSimulator"),
     discover: $("#homeDiscover"),
     refresh: $("#homeRefresh"),
+    mqttStatus: $("#homeMqttStatus"),
+    discovered: $("#homeDiscovered"),
     pending: $("#homePending"),
     pendingText: $("#homePendingText"),
     confirmYes: $("#homeConfirmYes"),
@@ -108,6 +110,7 @@
     renderScenes();
     renderAudit();
     renderPending();
+    renderMqttStatus();
     renderAlexa();
     if (el.remoteDialog && el.remoteDialog.open) renderRemoteStatus();
   }
@@ -415,6 +418,29 @@
     }
   }
 
+  function renderMqttStatus() {
+    if (!el.mqttStatus || !snapshot) return;
+    const mqtt = snapshot.mqtt || {};
+    let text = mqtt.available
+      ? "MQTT: paho-mqtt disponível"
+      : "MQTT: instale requirements-mqtt.txt para usar o adaptador mqtt";
+    const brokers = Array.isArray(mqtt.brokers) ? mqtt.brokers : [];
+    if (brokers.length) {
+      text +=
+        " · " +
+        brokers
+          .map((item) => {
+            const where = item.host + ":" + item.port;
+            const state = item.connected ? "conectado" : "desconectado";
+            return where + " (" + state + ")";
+          })
+          .join(", ");
+    } else if (mqtt.available) {
+      text += " · nenhum broker conectado ainda";
+    }
+    el.mqttStatus.textContent = text;
+  }
+
   function stateText(device) {
     const state = device.state || {};
     const feminine = ["light", "plug", "lock"].includes(device.kind);
@@ -667,12 +693,125 @@
     }
   }
 
+  function renderDiscovered(data) {
+    if (!el.discovered) return;
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    const brokers = Array.isArray(data.brokers) ? data.brokers : [];
+    el.discovered.innerHTML = "";
+    el.discovered.hidden = !(devices.length || brokers.length);
+    if (!devices.length && !brokers.length) return;
+
+    const title = node("h3", "", "Encontrados na rede local");
+    el.discovered.appendChild(title);
+    const list = node("div", "home-discovered-list");
+    el.discovered.appendChild(list);
+
+    for (const broker of brokers) {
+      const row = node("div", "home-discovered-item");
+      const label = node(
+        "span",
+        "",
+        "MQTT · " + (broker.name || "broker") + " · " + (broker.address || "")
+      );
+      row.appendChild(label);
+      if (broker.source) row.appendChild(node("span", "meta", "fonte: " + broker.source));
+      const use = node("button", "", "Usar broker");
+      use.type = "button";
+      use.addEventListener("click", () => {
+        if (el.adapter) el.adapter.value = "mqtt";
+        if (el.address) el.address.value = broker.address || "";
+        if (el.config) {
+          el.config.placeholder =
+            '{"state_topic":"miko/demo/state","command_topic":"miko/demo/set"}';
+        }
+        const add = el.dialog && el.dialog.querySelector(".home-add");
+        if (add) add.open = true;
+        notify("Broker preenchido. Escolha o aparelho e configure os tópicos MQTT.");
+      });
+      row.appendChild(use);
+      list.appendChild(row);
+    }
+
+    for (const candidate of devices) {
+      const row = node("div", "home-discovered-item");
+      const name = candidate.name || "Dispositivo UPnP";
+      const detail = [KIND[candidate.kind] || candidate.kind || "genérico", candidate.address || ""]
+        .filter(Boolean)
+        .join(" · ");
+      row.appendChild(node("span", "", name + " · " + detail));
+      row.appendChild(
+        node("span", "meta", "fonte: " + (candidate.source || "ssdp") + (candidate.supported ? "" : " · não reconhecido"))
+      );
+      if (candidate.already_known) {
+        row.appendChild(node("span", "meta", "já cadastrado"));
+      } else if (candidate.supported) {
+        const add = node("button", "primary", "Adicionar");
+        add.type = "button";
+        add.addEventListener("click", () => addDiscovered(candidate, add));
+        row.appendChild(add);
+      }
+      list.appendChild(row);
+    }
+  }
+
+  async function addDiscovered(candidate, button) {
+    if (button) button.disabled = true;
+    try {
+      const data = await api("/api/home/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: candidate.name || "Dispositivo",
+          room: "",
+          kind: candidate.kind || "plug",
+          adapter: candidate.adapter || "http",
+          address: candidate.address || "",
+          capabilities: candidate.capabilities || null,
+          config: candidate.config || {},
+          aliases: [],
+        }),
+      });
+      if (data.state) update(data.state);
+      if (button) button.textContent = "Adicionado";
+      notify("Aparelho adicionado: " + (candidate.name || candidate.address) + ".");
+      if (el.discovered) {
+        const rows = [...el.discovered.querySelectorAll(".home-discovered-item")];
+        for (const row of rows) {
+          if (row.textContent.includes(candidate.address || "")) {
+            const btn = row.querySelector("button");
+            if (btn) {
+              btn.disabled = true;
+              btn.textContent = "Adicionado";
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (button) button.disabled = false;
+      notify("Não consegui adicionar: " + err.message, "error");
+    }
+  }
+
   async function discover() {
     try {
+      if (el.discover) el.discover.disabled = true;
       const data = await api("/api/home/discover", { method: "POST" });
-      notify(data.message || "Descoberta indisponível nesta versão.", "notice");
+      if (snapshot) {
+        snapshot.mqtt = {
+          ...(snapshot.mqtt || {}),
+          available: Boolean(data.mqtt_available),
+        };
+        renderMqttStatus();
+      }
+      renderDiscovered(data);
+      notify(data.message || "Nenhum dispositivo encontrado.", "notice");
+      if (Array.isArray(data.warnings) && data.warnings.length) {
+        notify(data.warnings.join(" "), "error");
+      }
     } catch (err) {
       notify("Não consegui procurar: " + err.message, "error");
+    } finally {
+      if (el.discover) el.discover.disabled = false;
     }
   }
 

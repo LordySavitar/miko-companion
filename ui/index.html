@@ -886,17 +886,21 @@
   </form>
   <div class="home-body">
     <p class="hint">
-      Controle luzes, tomadas, fechaduras e o Fire TV direto na rede local. Nada sai da sua
-      casa; ações críticas pedem confirmação. Para testar sem aparelho, rode
+      Controle luzes, tomadas, fechaduras, o Fire TV e aparelhos MQTT direto na rede local.
+      Nada sai da sua casa; ações críticas pedem confirmação. Para testar sem aparelho, rode
       <code>python scripts/fake_device.py</code> e toque em “Adicionar simulador”. Para o
       Fire TV, ative a Depuração ADB na TV e rode
-      <code>python scripts/firetv_pair.py --host 192.168.x.x</code> uma vez.
+      <code>python scripts/firetv_pair.py --host 192.168.x.x</code> uma vez. Para MQTT local,
+      instale <code>requirements-mqtt.txt</code> e rode
+      <code>python scripts/fake_mqtt_broker.py</code>.
     </p>
     <div class="home-toolbar">
       <button type="button" class="primary" id="homeAddSimulator">Adicionar simulador</button>
       <button type="button" id="homeDiscover">Procurar dispositivos</button>
       <button type="button" id="homeRefresh">Atualizar</button>
     </div>
+    <p class="hint" id="homeMqttStatus">MQTT: —</p>
+    <div id="homeDiscovered" class="home-discovered" hidden></div>
     <div id="homePending" class="home-pending" hidden>
       <span id="homePendingText"></span>
       <button type="button" class="primary" id="homeConfirmYes">Sim</button>
@@ -992,15 +996,21 @@
             <option value="shelly">Shelly</option>
             <option value="tasmota">Tasmota</option>
             <option value="http">HTTP genérico</option>
+            <option value="mqtt">MQTT (broker local)</option>
             <option value="firetv">Fire TV (ADB local)</option>
           </select>
         </label>
-        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50 ou IP do Fire TV"></label>
+        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50, mqtt://192.168.0.10:1883 ou IP do Fire TV"></label>
         <label>Apelidos <input id="homeAliases" placeholder="luz da sala, abajur"></label>
-        <label class="home-config-label">Configuração JSON (HTTP genérico / apps do Fire TV)
+        <label class="home-config-label">Configuração JSON (HTTP genérico / apps do Fire TV / tópicos MQTT)
           <textarea id="homeConfig" rows="3" spellcheck="false"
-            placeholder='{"apps":{"YouTube":"com.amazon.firebat"}}'></textarea>
+            placeholder='{"state_topic":"miko/demo/state","command_topic":"miko/demo/set"}'></textarea>
         </label>
+        <p class="hint">
+          MQTT: use <code>state_topic</code>, <code>command_topic</code>, <code>state_map</code>,
+          <code>payload_on/off</code>, <code>brightness_payload</code> e <code>password_env</code>
+          (segredos no <code>.env</code>). Ex.: endereço <code>mqtt://127.0.0.1:1883</code>.
+        </p>
         <button type="submit" class="primary">Adicionar</button>
       </form>
     </details>

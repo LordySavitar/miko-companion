@@ -821,11 +821,12 @@ envia quando há conexão ociosa, respeita o intervalo mínimo (6 h), o limite d
 assuntos em aberto são alternados para não repetir sempre o mesmo. `GET /api/config` traz o
 status e `POST /api/proactive` salva as opções.
 
-### Casa inteligente local (Wi-Fi)
+### Casa inteligente local (Wi-Fi, MQTT e descoberta)
 
 O painel 🏠 controla aparelhos **na sua rede local**, sem nuvem e sem conta de fabricante.
-Esta primeira entrega cobre **HTTP local**: Shelly, Tasmota, HTTP genérico e um simulador.
-Kasa/Tapo, MQTT e Bluetooth LE entram nas próximas fases.
+Cobre **HTTP local** (Shelly, Tasmota, HTTP genérico), **MQTT local** e um simulador.
+A descoberta procura aparelhos UPnP (SSDP) e brokers MQTT (`_mqtt._tcp.local.` via mDNS).
+Kasa/Tapo, Bluetooth LE e sensores/automações entram nas próximas fases.
 
 **Como testar sem hardware**
 
@@ -856,10 +857,53 @@ boa noite                        apague tudo
 Rotas: `GET /api/home`, `GET/POST /api/home/devices`, `DELETE /api/home/devices/{id}`,
 `POST /api/home/devices/{id}/action`, `POST /api/home/confirm`, `GET/POST /api/home/scenes`,
 `POST /api/home/scenes/{id}/run`, `GET /api/home/audit`, `POST /api/home/discover`,
-`POST /api/home/simulator`.
+`POST /api/home/simulator`. `GET /api/home` também informa o status do MQTT em `mqtt`.
 
-A descoberta automática de aparelhos de casa (SSDP/Kasa) ainda é um stub nesta versão:
-cadastre o IP manualmente. O mDNS é usado apenas para o endereço `miko.local` do próprio servidor.
+**MQTT local (opcional, `paho-mqtt`)**
+
+```powershell
+pip install -r requirements-mqtt.txt
+python scripts\fake_mqtt_broker.py            # broker + aparelho de teste em 127.0.0.1:1883
+python scripts\fake_mqtt_broker.py --mdns     # também anuncia _mqtt._tcp.local.
+```
+
+No painel, adicione um aparelho com adaptador **MQTT (broker local)**, por exemplo:
+endereço `mqtt://127.0.0.1:1883`, tipo tomada/luz e configuração:
+
+```json
+{
+  "state_topic": "miko/demo/state",
+  "command_topic": "miko/demo/set",
+  "brightness_topic": "miko/demo/brightness"
+}
+```
+
+O simulador atende `ON`/`OFF`/`TOGGLE` em `miko/demo/set`, inteiro 0–100 em
+`miko/demo/brightness` e publica `miko/demo/state` retido com
+`{"state":"ON","brightness":80,"online":true}`. Configurações MQTT suportadas:
+
+- broker: `broker` ou `address` (`mqtt://IP:porta` ou `mqtts://...`), `port`, `tls`,
+  `username`, `password_env` (recomendado: nome da variável no `.env`), `keepalive`;
+- tópicos: `state_topic`, `command_topic` e `<ação>_topic` (ex.: `brightness_topic`);
+- payloads: `payload_on`, `payload_off`, `payload_toggle`, `brightness_payload` e
+  `<ação>_payload`; strings aceitam `{value}`/`{action}`, e objetos são serializados em JSON;
+- estado: `state_on`/`state_off`, `state_map` (mapa campo → caminho JSON), `brightness_field`,
+  `temperature_field`, `locked_field`, `open_field`, `qos`, `state_wait`.
+
+O adaptador só publica as ações conhecidas nos tópicos fixos do aparelho (a LLM não escolhe
+tópico/payload), restringe o broker a `localhost`/IP privado/allowlist e não aceita usuário/senha
+na URL. O último estado recebido dos state topics fica em cache para o painel e para o status.
+
+**Descoberta na rede local**
+
+**🏠 Casa → Procurar dispositivos** (`POST /api/home/discover`) roda SSDP/UPnP (porta 1900) e
+mDNS para brokers `_mqtt._tcp.local.` (usando `zeroconf` se instalado; caso contrário avisa e
+continua só com SSDP). Aparelhos UPnP reconhecidos como Shelly/Tasmota aparecem com botão
+**Adicionar**; os demais são listados como não reconhecidos (configure manualmente). Brokers
+encontrados aparecem com **Usar broker**, que preenche adaptador MQTT e endereço no formulário.
+A descoberta só lista candidatos — nada é cadastrado sem seu clique — e a busca da descrição
+UPnP só acessa URLs locais/privadas/allowlist. O tempo é ajustável em `home.discovery_timeout`
+(padrão 2 s); o resultado traz `devices`, `brokers`, `warnings`, `mqtt_available` e `message`.
 
 ### Fire TV Stick Lite (controle local via ADB)
 
@@ -1363,6 +1407,8 @@ app/
   home/        casa inteligente local
     registry.py  SQLite: aparelhos, apelidos, cenas e auditoria
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
+    adapters/mqtt.py  MQTT local opcional (paho-mqtt), state topics e comandos fixos
+    discovery.py  descoberta SSDP/UPnP e mDNS de brokers MQTT
     intents.py   comandos em português (determinísticos)
     service.py   permissões, confirmação, execução e auditoria
     adapters/firetv.py  Fire TV local via ADB (mídia, apps allowlist, status)
@@ -1379,7 +1425,7 @@ ui/
 config/
   settings.example.json, local-models.json, avatars.json, persona.md
 scripts/
-  setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
+  setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, fake_mqtt_broker.py, alexa_login.py,
   firetv_pair.py, network-setup.ps1, network-off.ps1, serve-ca.ps1,
   bench_vision.py, bench_tts_heavy.py, bench_tts_qwen.py, audition_kokoro_voices.py,
   build_miko_icons.py,
@@ -1396,8 +1442,11 @@ tests/
   reflexo e baixa luz ainda erram. A lista de objetos é aproximada e ainda não tem caixas.
   O quality gate recusa frames escuros/desfocados e pede outra foto; no celular, a câmera
   traseira é o padrão (frontal para selfie, com botão de troca).
-- Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico) e simulador. Kasa/Tapo, MQTT,
-  descoberta automática e Bluetooth LE ficam para as próximas fases.
+- Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico), **MQTT local** (cliente
+  `paho-mqtt` opcional), simulador e descoberta SSDP/UPnP + mDNS de brokers MQTT. A descoberta
+  não cadastra sozinha e só reconhece Shelly/Tasmota automaticamente; os tópicos MQTT de cada
+  aparelho ainda são configurados manualmente. Kasa/Tapo, Bluetooth LE e sensores/automações
+  ficam para as próximas fases.
 - Echo/Alexa usa o conector **opt-in na nuvem via AlexaPy** (não oficial, precisa de internet e
   conta Amazon; pode quebrar se a Amazon mudar a API). O provedor **Matter local** está apenas
   reservado no seletor/roadmap por enquanto.
@@ -1454,6 +1503,7 @@ tests/
 - [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
+- [x] Casa inteligente - MQTT local (paho-mqtt opcional) e descoberta SSDP/UPnP + mDNS de brokers
 - [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
 - [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status, pareamento e controle remoto mobile)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
@@ -1466,8 +1516,6 @@ tests/
 
 ### Próximas etapas (ordem sugerida)
 
-- [ ] **Casa inteligente — descoberta + MQTT**: primeiro passo de maior alcance, testável com
-      simuladores/broker local.
 - [ ] **Casa inteligente — Kasa/Tapo**: credenciais locais e confirmação de risco existentes.
 - [ ] **Casa inteligente — Bluetooth LE**: `bleak` com allowlist por UUID.
 - [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push
