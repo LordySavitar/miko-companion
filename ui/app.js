@@ -982,8 +982,8 @@
           ? kokoroVoices
           : [
               {
-                id: cfg.kokoro_voice || "pf_dora",
-                label: cfg.kokoro_voice || "pf_dora",
+                id: cfg.kokoro_voice || "miko_final_c",
+                label: cfg.kokoro_voice || "miko_final_c",
                 gender: "",
               },
             ];
@@ -992,10 +992,14 @@
             "Kokoro · " +
             (item.label || item.id) +
             (item.gender ? " (" + item.gender + ")" : "");
+          const hint =
+            item.id === "miko_final_c"
+              ? "Voz oficial da Miko — blend local, ~565 MB de RAM"
+              : "Local, expressivo; ~565 MB de RAM";
           addVoiceButton(
             target,
             label,
-            "Local, expressivo; ~565 MB de RAM",
+            hint,
             cfg.backend === "kokoro" && Boolean(item.active),
             (button) => {
               previewVoice("kokoro", button, item.id);
@@ -2293,7 +2297,7 @@
         activeVoiceName(cfg, "kokoro_voices") ||
         cfg.kokoro_voice ||
         cfg.voice ||
-        "pf_dora"
+        "miko_final_c"
       );
     }
     if (cfg.backend === "sapi") return cfg.sapi_voice || cfg.voice || "SAPI";

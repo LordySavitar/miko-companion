@@ -217,7 +217,7 @@ OPENROUTER_API_KEY=sk-or-v1-...
   - **Automático**: Edge → Piper → Kokoro → SAPI;
   - **Edge**: só nuvem (precisa de internet; o texto vai para a Microsoft);
   - **Piper**: só local (CPU, sem internet);
-  - **Kokoro**: local, ONNX, mais expressivo que o Piper (3 vozes pt-BR);
+  - **Kokoro**: local, ONNX, mais expressivo que o Piper (voz oficial Miko — Final C + 3 vozes pt-BR);
   - **Windows SAPI**: só a voz do Windows;
   - **Nenhum**: só texto.
   O **Modo local** força Piper/Kokoro/SAPI mesmo que o motor esteja em Edge/Automático.
@@ -233,10 +233,13 @@ OPENROUTER_API_KEY=sk-or-v1-...
   O seletor lista **todos os `.onnx` instalados** em `data/models/piper/` (cada voz pode ser
   ouvida e escolhida; a escolha fica em `tts.piper_model`).
 - **Kokoro** (offline, opcional): Kokoro-82M em ONNX/CPU, sem PyTorch. O `voices-v1.0.bin`
-  já traz 3 vozes pt-BR: `pf_dora` (Dora, feminina, padrão), `pm_alex` (Alex, masculina) e
-  `pm_santa` (Santa, masculina). O seletor mostra chips com prévia para cada uma e salva em
-  `tts.kokoro_voice`. Mais entonação que o Piper, com ~350 MB de modelo e ~565 MB de RAM
-  quando carregado. Frases longas (10–20+ tokens) rendem melhor que interjeições isoladas.
+  traz 3 vozes pt-BR (`pf_dora` Dora feminina, `pm_alex` Alex masculina e `pm_santa` Santa
+  masculina) e o blend oficial **Miko — Final C** (padrão): mistura local dos vetores
+  `pf_dora 48% + af_nicole 31% + af_kore 12% + if_sara 9%`, speed 0.99×, escolhida na
+  audição para um tom jovem, rouco/sensual e expressivo em português. O seletor mostra chips
+  com prévia para cada voz e salva em `tts.kokoro_voice`. Mais entonação que o Piper, com
+  ~350 MB de modelo e ~565 MB de RAM quando carregado. Frases longas (10–20+ tokens) rendem
+  melhor que interjeições isoladas.
 - **SAPI** (reserva no Windows): voz do próprio sistema (`Microsoft Maria Desktop`, pt-BR),
   usada se o Piper não estiver disponível ou falhar. Não baixa modelo.
 - **none**: só texto.
@@ -256,8 +259,10 @@ botão **▶ Ouvir**, no desktop e no celular.
 ### Kokoro pt-BR (local, opcional)
 
 O **Kokoro-82M** roda em ONNX/CPU, sem PyTorch, com 3 vozes pt-BR (`pf_dora` feminina,
-`pm_alex` e `pm_santa` masculinas). Ele fica no meio entre o Piper (mais rápido, mais neutro)
-e o edge (mais natural, mas lento/variável).
+`pm_alex` e `pm_santa` masculinas) e a voz oficial **Miko — Final C**, um blend dos vetores
+de estilo de `voices-v1.0.bin` (`pf_dora 48% + af_nicole 31% + af_kore 12% + if_sara 9%`,
+speed 0.99×). Ele fica no meio entre o Piper (mais rápido, mais neutro) e o edge (mais
+natural, mas lento/variável).
 
 Para instalar/rodar:
 
@@ -268,8 +273,12 @@ python scripts\bench_kokoro.py   # opcional: benchmark e WAVs de amostra
 ```
 
 - **Configurações → Voz → Motor de voz → Kokoro**: ativa a voz local.
-- **▶ Kokoro · Dora/Alex/Santa**: cada chip ouve e ativa a voz sem sair da tela; escolher uma
-  voz já troca o motor para Kokoro e persiste em `settings.json`.
+- **▶ Kokoro · Miko — Final C / Dora / Alex / Santa**: cada chip ouve e ativa a voz sem sair
+  da tela; escolher uma voz já troca o motor para Kokoro e persiste em `settings.json`.
+- O blend **Miko — Final C** não adiciona arquivos nem treino: o `KokoroEngine` resolve a
+  média ponderada dos vetores de estilo na síntese e mantém a receita no código
+  (`KOKORO_BLENDS`, em `app/tts_kokoro.py`). A audição que escolheu a voz ficou em
+  `scripts/audition_kokoro_voices.py` (rodadas 1–4).
 - Rotas: `GET /api/tts/preview?profile=kokoro&voice=pm_alex`,
   `POST /api/tts/kokoro-voice` e `POST /api/tts/piper-voice` (a voz Piper escolhida fica em
   `tts.piper_model`; a prévia aceita `voice=pt_BR-helena-medium`).
@@ -278,8 +287,9 @@ python scripts\bench_kokoro.py   # opcional: benchmark e WAVs de amostra
 - Carregamento sob demanda: o modelo só entra na RAM quando Kokoro é usado.
 - Ao trocar para outro motor, o Kokoro é descarregado da RAM.
 
-No PC atual: carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido que o tempo real),
-RAM de pico ~565 MB. Os WAVs de comparação ficam em `data/models/kokoro/samples/`.
+No PC atual (voz base `pf_dora`): carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido
+que o tempo real), RAM de pico ~565 MB. O blend Miko — Final C usa o mesmo modelo e custo de
+CPU; os WAVs de comparação ficam em `data/models/kokoro/samples/`.
 Licenças: Kokoro-82M/vozes Apache-2.0; `kokoro-onnx` MIT.
 
 #### TTS pesado experimental (F5-TTS e Qwen3-TTS 0.6B)
@@ -1363,7 +1373,7 @@ config/
 scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
   firetv_pair.py, network-setup.ps1, network-off.ps1, serve-ca.ps1,
-  bench_vision.py, bench_tts_heavy.py, bench_tts_qwen.py,
+  bench_vision.py, bench_tts_heavy.py, bench_tts_qwen.py, audition_kokoro_voices.py,
   start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
@@ -1426,7 +1436,7 @@ tests/
 - [x] Memória de relacionamento (notas, resumos) e proatividade opt-in
 - [x] Expressões do avatar sincronizadas com o áudio da fala
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
-- [x] Voz local expressiva (Kokoro/pf_dora) opcional
+- [x] Voz local expressiva (Kokoro) + voz oficial da Miko — Final C (blend de vetores)
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
 - [x] Visão local de qualidade com Qwen 3.5 4B (Ollama, `think:false`) + Moondream leve

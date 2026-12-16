@@ -25,7 +25,8 @@ import wave
 from pathlib import Path
 
 from .config import DATA_DIR, ROOT, Settings
-from .tts_kokoro import KokoroEngine
+from .tts_kokoro import DEFAULT_VOICE as DEFAULT_KOKORO_VOICE
+from .tts_kokoro import KOKORO_BLENDS, KokoroEngine, voice_speed_factor
 
 log = logging.getLogger("miko.tts")
 
@@ -85,8 +86,17 @@ BACKENDS: dict[str, str] = {
     "none": "Nenhum (só texto)",
 }
 
-# Vozes pt-BR presentes em voices-v1.0.bin do Kokoro-82M.
-KOKORO_VOICES: tuple[dict[str, str], ...] = (
+# Vozes do Kokoro-82M: blends oficiais da Miko + vozes pt-BR presentes em
+# voices-v1.0.bin. A Miko — Final C é o blend padrão.
+_KOKORO_BLEND_VOICES: tuple[dict[str, str], ...] = tuple(
+    {
+        "id": voice_id,
+        "label": str(meta["label"]),
+        "gender": str(meta["gender"]),
+    }
+    for voice_id, meta in KOKORO_BLENDS.items()
+)
+KOKORO_VOICES: tuple[dict[str, str], ...] = _KOKORO_BLEND_VOICES + (
     {"id": "pf_dora", "label": "Dora", "gender": "feminina"},
     {"id": "pm_alex", "label": "Alex", "gender": "masculina"},
     {"id": "pm_santa", "label": "Santa", "gender": "masculina"},
@@ -336,7 +346,7 @@ class TTS:
         return self._kokoro.reason_unavailable() or "disponível"
 
     def kokoro_voice_items(self) -> list[dict[str, object]]:
-        current = self.cfg.kokoro_voice or "pf_dora"
+        current = self.cfg.kokoro_voice or DEFAULT_KOKORO_VOICE
         return [
             {
                 "id": item["id"],
@@ -649,9 +659,17 @@ class TTS:
                 voice = (
                     kokoro_override
                     or self.cfg.kokoro_voice
-                    or "pf_dora"
+                    or DEFAULT_KOKORO_VOICE
                 )
-                speed = max(0.8, min(1.2, speed * (1 + rate_delta / 100.0)))
+                speed = max(
+                    0.8,
+                    min(
+                        1.2,
+                        speed
+                        * voice_speed_factor(voice)
+                        * (1 + rate_delta / 100.0),
+                    ),
+                )
             elif engine == "sapi":
                 voice = self.sapi_voice() or ""
                 sapi_pitch = self.cfg.sapi_pitch or "0%"

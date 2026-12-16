@@ -12,6 +12,7 @@ from app import main
 from app import tts as tts_service
 from app.config import Settings
 from app.tts import TTS, length_scale_for, sapi_rate_for, shift_rate
+from app.tts_kokoro import KOKORO_BLENDS, KokoroEngine, voice_speed_factor
 
 
 def _settings(**tts_overrides):
@@ -248,20 +249,20 @@ def test_kokoro_engine_order_and_cache(env, monkeypatch):
 
     assert result is not None and result[1] == "audio/wav"
     assert cached is not None
-    assert calls == [("oi", 1.1)]
+    assert calls == [("oi", 1.09)]
     assert tts.last_engine == "kokoro"
 
 
 def test_describe_kokoro(env, monkeypatch):
     tts = TTS(_settings(backend="kokoro"))
     monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
-    monkeypatch.setattr(tts, "kokoro_label", lambda: "Kokoro · pf_dora")
+    monkeypatch.setattr(tts, "kokoro_label", lambda: "Kokoro · Miko — Final C")
 
     info = tts.describe()
 
-    assert info["voice"] == "pf_dora"
+    assert info["voice"] == "miko_final_c"
     assert info["kokoro_ready"] is True
-    assert info["kokoro_label"] == "Kokoro · pf_dora"
+    assert info["kokoro_label"] == "Kokoro · Miko — Final C"
     assert next(item for item in info["backends"] if item["id"] == "kokoro")[
         "available"
     ] is True
@@ -568,15 +569,20 @@ def test_piper_lists_voices_and_selects(env):
 def test_kokoro_lists_ptbr_voices_and_selects(env, monkeypatch):
     tts = TTS(_settings(backend="kokoro"))
     monkeypatch.setattr(tts, "kokoro_ready", lambda: True)
+    assert Settings().tts.kokoro_voice == "miko_final_c"
+    assert tts._kokoro.voice == "miko_final_c"
     info = tts.describe()
     assert [item["id"] for item in info["kokoro_voices"]] == [
+        "miko_final_c",
         "pf_dora",
         "pm_alex",
         "pm_santa",
     ]
-    assert next(
-        item for item in info["kokoro_voices"] if item["id"] == "pf_dora"
-    )["active"] is True
+    miko = next(
+        item for item in info["kokoro_voices"] if item["id"] == "miko_final_c"
+    )
+    assert miko["active"] is True
+    assert "Miko" in miko["label"]
 
     chosen = tts.set_kokoro_voice("pm_alex")
     assert chosen == "pm_alex"
@@ -588,6 +594,52 @@ def test_kokoro_lists_ptbr_voices_and_selects(env, monkeypatch):
     )["active"] is True
     with pytest.raises(ValueError):
         tts.set_kokoro_voice("voz-invalida")
+
+
+def test_kokoro_miko_blend_resolves_weighted_style():
+    import numpy as np
+
+    engine = KokoroEngine()
+    assert engine.voice == "miko_final_c"
+    assert "Miko" in engine.label()
+    assert voice_speed_factor("miko_final_c") == pytest.approx(0.99)
+    assert voice_speed_factor("pf_dora") == 1.0
+
+    class FakeKokoro:
+        def __init__(self):
+            self.voices = {
+                "pf_dora": np.full((4, 1, 2), 1.0, dtype=np.float32),
+                "af_nicole": np.full((4, 1, 2), 2.0, dtype=np.float32),
+                "af_kore": np.full((4, 1, 2), 3.0, dtype=np.float32),
+                "if_sara": np.full((4, 1, 2), 4.0, dtype=np.float32),
+            }
+
+        def create(self, text, voice, speed=1.0, lang="en-us"):
+            self.calls = (text, voice, speed, lang)
+            return np.array([0.0, 0.1], dtype=np.float32), 24000
+
+    fake = FakeKokoro()
+    engine._engine = fake
+    samples, mime = engine.synthesize("Oi", speed=0.99)
+    assert mime == "audio/wav"
+    assert samples.startswith(b"RIFF")
+    text, style, speed, lang = fake.calls
+    assert text == "Oi"
+    assert speed == pytest.approx(0.99)
+    assert lang == "pt-br"
+    weights = KOKORO_BLENDS["miko_final_c"]["weights"]
+    expected = (
+        weights["pf_dora"] * 1
+        + weights["af_nicole"] * 2
+        + weights["af_kore"] * 3
+        + weights["if_sara"] * 4
+    )
+    assert isinstance(style, np.ndarray)
+    assert style.shape == (4, 1, 2)
+    assert float(style.mean()) == pytest.approx(expected, abs=1e-5)
+
+    engine.synthesize("Oi", speed=1.0, voice="pf_dora")
+    assert fake.calls[1] == "pf_dora"
 
 
 def test_preview_voice_override_does_not_change_active_voice(env, monkeypatch):
@@ -607,7 +659,7 @@ def test_preview_voice_override_does_not_change_active_voice(env, monkeypatch):
     result = asyncio.run(kokoro.preview("kokoro", voice="pm_alex"))
     assert result is not None and result[1] == "audio/wav"
     assert kokoro_calls == ["pm_alex"]
-    assert kokoro.cfg.kokoro_voice == "pf_dora"
+    assert kokoro.cfg.kokoro_voice == "miko_final_c"
 
     piper = TTS(_settings(backend="piper"))
     piper_calls = []

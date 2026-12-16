@@ -1,5 +1,5 @@
 {
-  "_readme": "Configuração não secreta. Segredos vão no .env (OPENROUTER_API_KEY etc). provider: openrouter | ollama | openai. tts.backend: auto | edge | piper | kokoro | sapi | none. vision.model: modelo que aceita imagens (vazio = mesmo do chat). vision.local_model: moondream (leve) ou qwen3.5:4b (qualidade, GPU).",
+  "_readme": "Configuração não secreta. Segredos vão no .env (OPENROUTER_API_KEY etc). provider: openrouter | ollama | openai. tts.backend: auto | edge | piper | kokoro | sapi | none. tts.kokoro_voice: miko_final_c (voz oficial da Miko) | pf_dora | pm_alex | pm_santa. vision.model: modelo que aceita imagens (vazio = mesmo do chat). vision.local_model: moondream (leve) ou qwen3.5:4b (qualidade, GPU).",
   "host": "127.0.0.1",
   "port": 8780,
   "llm": {
@@ -19,7 +19,7 @@
     "volume": "+0%",
     "piper_bin": "",
     "piper_model": "",
-    "kokoro_voice": "pf_dora",
+    "kokoro_voice": "miko_final_c",
     "kokoro_speed": 1.0,
     "max_sentences": 12,
     "sapi_voice": "",
