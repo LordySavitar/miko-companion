@@ -302,10 +302,107 @@ ROUND3_VOICES: list[dict] = [
     },
 ]
 
+ROUND4_VOICES: list[dict] = [
+    {
+        "id": "00_ref_10_ravena_sopro_plus",
+        "label": "Ref. Ravena + sopro/calor Plus (rodada 3)",
+        "description": "Favorita da rodada 3",
+        "weights": {"pf_dora": 0.50, "af_nicole": 0.35, "af_kore": 0.15},
+        "speed": 0.98,
+    },
+    {
+        "id": "01_ref_11_ravena_sensual_plus",
+        "label": "Ref. Ravena sensual Plus (rodada 3)",
+        "description": "Favorita da rodada 3",
+        "weights": {"pf_dora": 0.45, "af_nicole": 0.28, "if_sara": 0.17, "af_kore": 0.10},
+        "speed": 1.00,
+    },
+    {
+        "id": "02_ref_21_akali_sensual_plus",
+        "label": "Ref. Akali sensual Plus (rodada 3)",
+        "description": "Favorita da rodada 3",
+        "weights": {
+            "pf_dora": 0.52,
+            "af_aoede": 0.15,
+            "af_sky": 0.10,
+            "af_nicole": 0.13,
+            "if_sara": 0.10,
+        },
+        "speed": 1.03,
+    },
+    {
+        "id": "03_ref_32_miko_hibrida_punk",
+        "label": "Ref. Miko híbrida punk (rodada 3)",
+        "description": "Favorita da rodada 3",
+        "weights": {
+            "pf_dora": 0.54,
+            "af_nicole": 0.20,
+            "af_aoede": 0.12,
+            "if_sara": 0.06,
+            "af_sky": 0.08,
+        },
+        "speed": 1.06,
+    },
+    {
+        "id": "10_final_media_4",
+        "label": "Final A — Média das 4 favoritas",
+        "description": "Equilíbrio total entre as quatro direções escolhidas",
+        "weights": {
+            "pf_dora": 0.50,
+            "af_nicole": 0.24,
+            "af_kore": 0.06,
+            "if_sara": 0.08,
+            "af_aoede": 0.07,
+            "af_sky": 0.05,
+        },
+        "speed": 1.02,
+    },
+    {
+        "id": "11_final_ponte_sensual",
+        "label": "Final B — Ponte sensual (Ravena + Akali)",
+        "description": "Mistura direta de Ravena sensual Plus com Akali sensual Plus",
+        "weights": {
+            "pf_dora": 0.485,
+            "af_nicole": 0.205,
+            "if_sara": 0.135,
+            "af_kore": 0.05,
+            "af_aoede": 0.075,
+            "af_sky": 0.05,
+        },
+        "speed": 1.02,
+    },
+    {
+        "id": "12_final_calor_ravensensual",
+        "label": "Final C — Ravena sensual/calor",
+        "description": "Mais sopro, timbre mais grave e íntimo; direção Ravena",
+        "weights": {
+            "pf_dora": 0.48,
+            "af_nicole": 0.31,
+            "af_kore": 0.12,
+            "if_sara": 0.09,
+        },
+        "speed": 0.99,
+    },
+    {
+        "id": "13_final_punk_atitude",
+        "label": "Final D — Akali punk/sensual",
+        "description": "Mais brilho, atitude e ritmo; direção Akali",
+        "weights": {
+            "pf_dora": 0.53,
+            "af_nicole": 0.165,
+            "af_aoede": 0.135,
+            "af_sky": 0.09,
+            "if_sara": 0.08,
+        },
+        "speed": 1.05,
+    },
+]
+
 ROUNDS: dict[str, list[dict]] = {
     "1": ROUND1_VOICES,
     "2": ROUND2_VOICES,
     "3": ROUND3_VOICES,
+    "4": ROUND4_VOICES,
 }
 
 LINES: list[dict] = [
@@ -379,6 +476,11 @@ def write_html(
             "Rodada 3 — refinamento das quatro favoritas da rodada 2 (Ravena + sopro/calor, "
             "Ravena sensual, Akali + sopro e Akali sensual), com versões Plus e três "
             "híbridas Miko que misturam as duas direções."
+        ),
+        "4": (
+            "Rodada 4 — finalistas: média das quatro favoritas da rodada 3 e blends "
+            "diretos entre as direções Ravena sensual/calor e Akali punk/sensual. "
+            "Escolha a voz oficial da Miko."
         ),
     }
     intro = intros.get(round_id, f"Rodada {round_id} — audição de vozes Kokoro.")
