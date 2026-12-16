@@ -282,12 +282,13 @@ No PC atual: carregamento ~0,93 s, **RTF médio 0,26** (≈4× mais rápido que 
 RAM de pico ~565 MB. Os WAVs de comparação ficam em `data/models/kokoro/samples/`.
 Licenças: Kokoro-82M/vozes Apache-2.0; `kokoro-onnx` MIT.
 
-#### TTS pesado experimental (F5-TTS PT-BR)
+#### TTS pesado experimental (F5-TTS e Qwen3-TTS 0.6B)
 
-O `scripts\bench_tts_heavy.py` testa o **F5-TTS PT-BR** (`firstpixel/F5-TTS-pt-br`, pesos
-CC-BY-NC-4.0, uso não comercial) em um venv isolado com PyTorch CUDA — sem entrar no
-`requirements.txt` nem no runtime padrão da Miko. Na GTX 1660 Ti (6 GB), com `nfe=16` e
-`float32`:
+Os dois testes rodam em venvs isolados com PyTorch CUDA — sem entrar no `requirements.txt` nem
+no runtime padrão da Miko.
+
+**F5-TTS PT-BR** (`scripts\bench_tts_heavy.py`, `firstpixel/F5-TTS-pt-br`, pesos CC-BY-NC-4.0,
+uso não comercial). Na GTX 1660 Ti (6 GB), com `nfe=16` e `float32`:
 
 - carregamento ~3,5 s e ~1,4 GB de VRAM só do modelo (~2,6 GB no total com o resto da GPU);
 - 5 frases pt-BR: 5,4–7,8 s por frase, **RTF médio ~1,49** (mais lento que o tempo real);
@@ -296,13 +297,32 @@ CC-BY-NC-4.0, uso não comercial) em um venv isolado com PyTorch CUDA — sem en
 - ~1,35 GB de checkpoint + vocoder (`charactr/vocos-mel-24khz`) baixado pelo `f5-tts` na
   primeira execução.
 
+**Qwen3-TTS 0.6B Base** (`scripts\bench_tts_qwen.py`, `Qwen/Qwen3-TTS-12Hz-0.6B-Base`,
+Apache-2.0, ~2,5 GB com tokenizer, clonagem de voz a partir de uma amostra pt-BR do Kokoro):
+
+- `float16` **falha** na Turing com `CUDA error: device-side assert triggered` (issue #43 do
+  Qwen3-TTS; o mantenedor recomenda `float32` em GPUs sem `bfloat16`);
+- `bfloat16` roda usando ~3,1 GB no total, mas fica mais lento (RTF ~3,2);
+- `float32` é o caminho estável: carga ~2,7 s, prompt de voz ~0,9 s, **~5,4–5,6 GB no total da
+  GPU** (pico de ~4,8 GB alocados pelo PyTorch) e 9,5–20,9 s por frase, **RTF médio ~2,77**
+  (mais lento que o F5-TTS e ~10× mais lento que o Kokoro);
+- 5 WAVs pt-BR em `data/models/tts/qwen3-tts/out/` (`qwen_01.wav`–`qwen_05.wav`);
+- o Whisper pequeno reconheceu as frases em português, com pequenos desvios de pronúncia
+  (`Miko` → “Amico”, `Fire TV` → “fir TV”); vale ouvir os WAVs antes de considerar um backend;
+- o pacote avisa que SoX não foi encontrado; os WAVs funcionaram sem ele, mas outros formatos
+  de áudio podem exigir a instalação.
+
+O Qwen3-TTS 1.7B (mais qualidade) pede ~4–6 GB só do modelo em `bf16` e mais ainda em `fp32`,
+então não cabe com folga em 6 GB.
+
 O **Kokoro continua sendo o TTS local recomendado** (RTF ~0,26 em CPU, ~565 MB de RAM,
-Apache-2.0, sem PyTorch). O F5 não foi integrado ao runtime porque, em 6 GB, fica mais lento que
-o tempo real, disputaria VRAM com o Qwen 3.5 4B e os pesos não permitem redistribuição comercial.
+Apache-2.0, sem PyTorch). Nenhum dos TTS pesados foi integrado ao runtime porque, em 6 GB, ficam
+mais lentos que o tempo real e disputam VRAM com o Qwen 3.5 4B (e o F5 tem pesos não comerciais).
 Rodando o F5 junto com o Qwen 3.5 4B já carregado no Ollama, a VRAM estourou e uma frase curta
-levou ~40 s; um backend F5 futuro precisaria descarregar o Ollama antes. O script e os WAVs em
-`data/models/tts/f5-ptbr/out/` (fora do git) ficam para avaliar em outra GPU ou ouvir a qualidade
-antes de decidir por um backend opcional.
+levou ~40 s; o Qwen3-TTS 0.6B já usa ~5,6 GB sozinho. Um backend pesado futuro precisaria
+descarregar o Ollama antes (ou rodar em outra GPU); por enquanto os scripts e os WAVs em
+`data/models/tts/f5-ptbr/out/` e `data/models/tts/qwen3-tts/out/` (fora do git) ficam para
+avaliação.
 
 #### Voz offline (Piper e SAPI)
 
@@ -1343,7 +1363,7 @@ config/
 scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
   firetv_pair.py, network-setup.ps1, network-off.ps1, serve-ca.ps1,
-  bench_vision.py, bench_tts_heavy.py,
+  bench_vision.py, bench_tts_heavy.py, bench_tts_qwen.py,
   start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
@@ -1385,6 +1405,9 @@ tests/
   Windows. O 1.9.x troca letras acentuadas por `?` no phonemizer embutido. Se o caminho do
   projeto tiver caracteres não-ASCII (ex.: `Projeto Padrão`), a Miko copia o espeak-ng para um
   diretório ASCII automaticamente. O SAPI fica como reserva.
+- TTS pesado (F5-TTS e Qwen3-TTS 0.6B) foi testado só como benchmark em venv isolado: na
+  GTX 1660 Ti o Qwen3-TTS usa ~5,6 GB em `fp32` com RTF ~2,8 (e `fp16` falha na Turing) e o
+  F5 usa ~1,4 GB com RTF ~1,5. O runtime continua com Kokoro/Piper/edge/SAPI.
 - A edição de planilhas no painel cobre até 200 linhas × 30 colunas; acima disso o arquivo abre
   só para leitura. Fórmulas são salvas como valores e macros `.xlsm` não são editáveis.
 - O OCR roda em CPU e é limitado a `files.max_ocr_pages` páginas por PDF (padrão 8).
@@ -1407,7 +1430,7 @@ tests/
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
 - [x] Visão local de qualidade com Qwen 3.5 4B (Ollama, `think:false`) + Moondream leve
-- [x] Benchmarks em 6 GB: visão (Qwen 3.5 4B vencedor) e TTS pesado (F5-TTS experimental; Kokoro mantido)
+- [x] Benchmarks em 6 GB: visão (Qwen 3.5 4B vencedor) e TTS pesado (F5-TTS e Qwen3-TTS 0.6B experimentais; Kokoro mantido)
 - [x] Câmera: OCR de texto (RapidOCR) e lista de objetos local
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
@@ -1435,7 +1458,7 @@ tests/
       benchmark pt-BR).
 - [ ] Discord/Telegram
 - [ ] Voz clonada local (Piper treinado ou XTTS)
-- [ ] TTS pesado opcional em GPUs maiores (F5-TTS/XTTS), se a latência e a licença forem aceitáveis
+- [ ] TTS pesado opcional em GPUs maiores (F5-TTS/Qwen3-TTS/XTTS), se a latência e a licença forem aceitáveis
 - [ ] **Etapa 8 (futuro) — Assistente de PC estilo JARVIS**: evolução em camadas com opt-in,
       confirmação, auditoria, backup e sem shell livre — diagnóstico/controle seguro do PC (apps
       permitidos, volume/mídia), automação de arquivos/projetos autorizados com diff/preview,
@@ -1463,4 +1486,5 @@ Antes de abrir um PR:
 MIT para o código. Assets de terceiros mantêm suas licenças. Os modelos de visão Moondream e
 Qwen 3.5 4B são Apache-2.0; os pesos do F5-TTS PT-BR usados só no benchmark
 (`firstpixel/F5-TTS-pt-br`) são CC-BY-NC-4.0 (não comerciais) e não são redistribuídos no
-repositório.
+repositório. O Qwen3-TTS 0.6B (Apache-2.0) também é usado só nos benchmarks e não é
+redistribuído no repositório.
