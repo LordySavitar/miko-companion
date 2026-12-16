@@ -38,6 +38,9 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
   com a memória e com as ferramentas de arquivo. Para conversas ricas offline, use Ollama.
 - **Casa inteligente local (MVP)**: controla luzes, tomadas e fechaduras Wi-Fi por voz ou pelo
   painel 🏠, com confirmação para ações críticas, auditoria e um simulador para testar sem aparelho.
+- **Echo local**: o Echo na mesma rede controla luzes e tomadas da Miko por voz através de uma
+  ponte Hue emulada (SSDP + HTTP), sem conta Amazon nem tokens da Miko; anúncios, rotinas e volume
+  no Echo continuam opcionais via AlexaPy na nuvem.
 - **Acesso pelo celular/tablet**: HTTPS local com mkcert, pareamento por código/QR e PWA. Texto,
   voz, câmera e casa funcionam na mesma Wi-Fi; cada aparelho pareado pode ser revogado no PC.
 
@@ -1011,47 +1014,64 @@ pip install -r requirements-firetv.txt        # ou .\scripts\setup.ps1 -FireTV
   comandos funcionam). Manter a Depuração ADB ligada dá acesso amplo ao dispositivo — use só na
   rede local confiável.
 
-### Echo / Alexa (opcional — nuvem opt-in, caminho rápido)
+### Echo / Alexa (ponte local Hue ou nuvem opt-in)
 
-O **Echo Dot** não expõe uma API local oficial de controle. O caminho rápido implementado é um
-conector **opt-in** usando o [AlexaPy](https://github.com/alandtse/alexa) (API não oficial da
-Alexa via conta Amazon, licença Apache-2.0), com a opção **local via Matter** reservada no
-roadmap como alternativa futura (selecionável em Casa → Echo/Alexa, mas ainda indisponível).
+O **Echo** não expõe uma API local para a Miko fazê-lo falar ou executar rotinas. Por isso a
+integração tem dois provedores independentes, escolhidos em **🏠 Casa → Echo / Alexa**:
 
-**Instalação e conexão (uma vez):**
+1. **Ponte local (Hue emulado) — sem nuvem, padrão recomendado para controlar a casa.** O Echo
+   descobre pontes Philips Hue na rede local por **SSDP** e as controla por **HTTP**; a Miko
+   responde como uma ponte compatível (`Miko Casa`, API Hue v1) e traduz `on`/`off`/`bri`
+   (brilho 0–254) para as ações fixas da Casa Inteligente. Nada disso usa conta Amazon, token ou
+   biblioteca extra — é tudo stdlib do Python.
+2. **Alexa na nuvem (AlexaPy, opt-in):** conector não oficial via conta Amazon, licença
+   Apache-2.0, para mandar o Echo **falar**, **executar rotinas**, ajustar **volume** e **parar**.
+   É o único caminho para essas ações porque o Echo não as aceita localmente.
 
-```powershell
-pip install -r requirements-alexa.txt        # ou .\scripts\setup.ps1 -Alexa
-python scripts\alexa_login.py --email seu@email.com
-```
+**Ponte local — como usar:**
 
-O script sobe um **proxy local só em `127.0.0.1`** e abre a página de login da Amazon no seu
-navegador. Você digita senha, código 2FA/OTP, captcha ou aprove no celular direto na página — o
-script não precisa reconhecer cada etapa no terminal e **não salva a senha**. Se a Amazon pedir
-passkey e o proxy não funcionar, escolha na página “usar senha” ou “receber código”. Ao concluir,
-o AlexaPy grava somente o cookie de sessão em `data\alexa` (fora do git), lista os Echoes da
-conta e permite escolher o dispositivo padrão. Depois abra **🏠 Casa → Echo / Alexa**, escolha o
-provedor, ative o switch e salve. Para já ativar na conexão, use `--enable`; para depurar use
-`--debug` (ou `--timeout 600` se precisar de mais tempo). O modo antigo de terminal continua
-disponível com `--direct`, mas pode falhar quando a Amazon muda a página de login.
+1. Em **🏠 Casa → Echo / Alexa**, escolha **Ponte local (Hue emulado) — sem nuvem**, ative o
+   switch, mantenha a porta **80** (Echo mais novos só concluem a descoberta na porta 80; a porta
+   é configurável em `alexa.local_port`), marque os aparelhos que o Echo pode controlar e clique
+   em **Salvar**. A ponte sobe junto com o servidor e só aceita ligar/desligar/brilho nos
+   aparelhos expostos.
+2. No firewall do PC, permita **TCP 80** (API Hue) e **UDP 1900** (SSDP) na rede privada. Use IP
+   fixo/reserva DHCP no PC: o Echo guarda o endereço da ponte. Se houver mais de uma placa de
+   rede, fixe o IP em `alexa.local_ip` (vazio = detecta sozinho).
+3. No app Alexa: **Dispositivos → Adicionar dispositivo → Luz → Philips Hue → descobrir**. A
+   ponte aparece como **Miko Casa**; os aparelhos expostos viram luzes (com brilho quando o
+   aparelho suporta). Dê nomes/ambientes e peça por voz: “Alexa, ligar luz da sala”,
+   “Alexa, apagar a tomada do café”, “Alexa, brilho da luz da sala em 50%”.
 
-- **O que dá para fazer:** mandar o Echo **falar** uma mensagem/anúncio; **executar rotinas** da
-  Alexa pelo nome; ajustar **volume** (0–100) e **parar** o áudio. No painel 🏠 há botões e
-  histórico de ações; no chat funcionam comandos determinísticos sem LLM, como
-  `fale no echo que a pizza chegou`, `execute a rotina cinema no echo`, `volume do echo em 40` e
-  `pare o echo`. O agente também ganhou ferramentas `alexa_speak`, `alexa_routine` (com
-  confirmação), `alexa_volume`, `alexa_stop` e `alexa_devices` (permissão `home`).
-- **Segurança e limites:** é nuvem (precisa de internet e conta Amazon), usa API não oficial que
-  pode mudar, e o Echo fala com a voz da Alexa (não com a voz clonada da Miko). A integração fica
-  desligada por padrão, a senha não é armazenada no projeto e cada ação é auditada em
-  `data\alexa\audit.jsonl`. Rotinas podem ter efeitos colaterais; no agente/UI pedem confirmação.
-- **Opção local (Matter):** o provedor `local` aparece no seletor e retorna uma mensagem clara de
-  que está reservado para o futuro. O caminho ideal de longo prazo é expor os aparelhos da Miko
-  como ponte Matter para o Echo controlar localmente — sem nuvem —, mas exige SDK Matter e fica
-  para uma fase posterior.
-- Rotas: `GET /api/alexa`, `POST /api/alexa/config`, `POST /api/alexa/devices`,
-  `POST /api/alexa/speak`, `POST /api/alexa/routine`, `POST /api/alexa/volume`,
-  `POST /api/alexa/stop`.
+- **O que expõe e segurança:** só entram aparelhos **não críticos** com liga/desliga que estejam
+  marcados em `alexa.local_expose` (luzes, tomadas, aquecedores; fechadura, portão, sensores e
+  TV nunca são expostos). O servidor local só responde a IPs de loopback/privados/link-local,
+  ignora cores/efeitos e só executa `on`, `off` e `brightness` via `HomeService` (com a mesma
+  auditoria da casa, mais o registro `bridge` em `data\alexa\audit.jsonl`). O ID da ponte fica em
+  `data\alexa\hue_bridge.json` (fora do git). A LLM não participa e não há URL/tópico/comando
+  livre. O status mostra ponte ativa, endereço, aparelhos expostos e erro de SSDP/porta.
+- **Limites e transparência:** a Miko **não escuta** o Echo e não controla o Echo localmente; a
+  ponte local faz o fluxo inverso (Echo → Miko → aparelhos). O reconhecimento de voz da Alexa
+  continua usando a conta Amazon/Echo, e anúncios/rotinas/volume/parar só existem no provedor
+  `alexapy`. O Echo fala com a voz da Alexa, não com a voz clonada da Miko. A ponte Hue foi
+  escolhida em vez de Matter porque o Echo descobre pontes Hue nativamente e a implementação
+  fica leve em Python puro; uma ponte Matter exigiria SDK C++/Node (o `python-matter-server` virou
+  controlador em modo manutenção, não é ponte, e não tem wheel Windows), BLE/commissioning e
+  stack TLS própria — pode entrar depois como sidecar opcional, sem substituir esta opção.
+- **Nuvem opt-in (AlexaPy):** instale com `pip install -r requirements-alexa.txt` (ou
+  `.\scripts\setup.ps1 -Alexa`) e conecte com `python scripts\alexa_login.py --email seu@email.com`.
+  O script sobe um proxy local só em `127.0.0.1` e abre o login da Amazon no navegador; você digita
+  senha, 2FA/OTP ou captcha na página e **a senha não é salva** — só o cookie de sessão fica em
+  `data\alexa` (fora do git). Escolha o provedor **Alexa na nuvem (AlexaPy)**, ative e salve
+  (`--enable` já ativa; `--debug`/`--timeout 600` ajudam a depurar). No chat funcionam comandos
+  determinísticos sem LLM, como `fale no echo que a pizza chegou`, `execute a rotina cinema no
+  echo`, `volume do echo em 40` e `pare o echo`; o agente tem `alexa_speak`, `alexa_routine`
+  (com confirmação), `alexa_volume`, `alexa_stop` e `alexa_devices` (permissão `home`). Cada ação
+  é auditada em `data\alexa\audit.jsonl`. Rotinas podem ter efeitos colaterais; no agente/UI
+  pedem confirmação. O provedor fica desligado por padrão.
+- **Rotas:** `GET /api/alexa`, `POST /api/alexa/config` (aceita `local_port`, `local_ip` e
+  `local_expose`), `POST /api/alexa/devices`, `POST /api/alexa/speak`, `POST /api/alexa/routine`,
+  `POST /api/alexa/volume`, `POST /api/alexa/stop`.
 
 ### Rede local e celular (HTTPS + pareamento)
 
@@ -1482,7 +1502,8 @@ app/
     intents.py   comandos em português (determinísticos)
     service.py   permissões, confirmação, execução e auditoria
     adapters/firetv.py  Fire TV local via ADB (mídia, apps allowlist, status)
-  alexa.py     Echo/Alexa opcional (AlexaPy na nuvem; provedor Matter local reservado)
+  alexa.py     Echo/Alexa (AlexaPy na nuvem opt-in e ponte local Hue)
+  local_hue.py ponte Hue emulada local (SSDP + API HTTP) para o Echo controlar a casa
   prompt.py    montagem do prompt
   tts.py       síntese de voz + cache
   usage.py     contador de tokens e custo
@@ -1519,9 +1540,13 @@ tests/
   GATT BLE de cada aparelho ainda são configurados manualmente e a Kasa/Tapo depende dos modelos
   suportados pelo `python-kasa`. O BLE lê o status sob demanda (sem monitoramento contínuo) e
   depende do adaptador Bluetooth do PC. Sensores e automações ficam para as próximas fases.
-- Echo/Alexa usa o conector **opt-in na nuvem via AlexaPy** (não oficial, precisa de internet e
-  conta Amazon; pode quebrar se a Amazon mudar a API). O provedor **Matter local** está apenas
-  reservado no seletor/roadmap por enquanto.
+- Echo/Alexa tem dois caminhos: a **ponte local Hue emulada** (SSDP + HTTP na rede local, sem
+  dependências extras, expõe só luzes/tomadas marcadas e só `on`/`off`/`brightness`; Echo mais
+  novos exigem porta 80 e o firewall precisa liberar TCP 80/UDP 1900) e o conector **opt-in na
+  nuvem via AlexaPy** (não oficial, precisa de internet e conta Amazon; pode quebrar se a Amazon
+  mudar a API). A ponte local não faz o Echo falar/executar rotinas; isso é só na nuvem. Não há
+  ponte Matter nativa nesta fase (exigiria SDK C++/Node pesado); a emulação Hue é o caminho local
+  leve suportado pelo Echo.
 - Fire TV Stick Lite usa **ADB local** (exige Depuração ADB aceita na TV e `adb-shell`); volume/ligação
   da TV dependem de CEC/IR e o status do app atual é melhor esforço em alguns apps.
 - Acesso pelo celular exige **HTTPS com certificado local** para voz/câmera ao vivo. Em HTTP,
@@ -1578,7 +1603,8 @@ tests/
 - [x] Casa inteligente - MQTT local (paho-mqtt opcional) e descoberta SSDP/UPnP + mDNS de brokers
 - [x] Casa inteligente - Kasa/Tapo local (python-kasa opcional) com credenciais por ambiente
 - [x] Casa inteligente - Bluetooth LE (bleak opcional) com allowlist de UUIDs e GATT genérico
-- [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
+- [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem)
+- [x] Echo local - ponte Hue emulada local (SSDP + HTTP, sem conta/tokens) para o Echo controlar luzes/tomadas expostas
 - [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status, pareamento e controle remoto mobile)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
 - [x] Rede: `miko.local` via mDNS e certificado automático por IP
@@ -1592,8 +1618,8 @@ tests/
 
 - [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push
       (incluindo “modo cinema” com luzes + Fire TV).
-- [ ] **Casa inteligente — Echo local via Matter (alternativa ao conector em nuvem)**: ponte
-      Matter para a Alexa controlar localmente os aparelhos da Miko, sem conta/tokens.
+- [ ] **Casa inteligente — ponte Matter opcional via sidecar (matter.js)** como alternativa
+      pesada à ponte Hue local, para quem quiser expor a casa via Matter sem conta/tokens.
 - [ ] **Memória/recuperação**: embeddings leves calibrados (tamanho real do cache, reindexação e
       benchmark pt-BR).
 - [ ] Kit PNGTuber da Miko em camadas (olhos/boca/expressões) e variações de avatar

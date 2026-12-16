@@ -918,13 +918,13 @@
       <p class="hint" id="alexaStatus">Carregando…</p>
       <label class="switch-row">
         <input type="checkbox" id="alexaEnabled">
-        <span>Ativar integração Echo/Alexa (usa conta Amazon na nuvem)</span>
+        <span>Ativar integração Echo/Alexa</span>
       </label>
       <div class="home-alexa-grid">
         <label>Provedor
           <select id="alexaProvider">
             <option value="alexapy">Alexa na nuvem (AlexaPy) — rápido</option>
-            <option value="local">Matter local (futuro)</option>
+            <option value="local">Ponte local (Hue emulado) — sem nuvem</option>
           </select>
         </label>
         <label>Dispositivo padrão
@@ -932,8 +932,22 @@
             <option value="">Todos os Echoes (anúncio)</option>
           </select>
         </label>
+        <label>Porta da ponte local
+          <input id="alexaLocalPort" type="number" min="1" max="65535" value="80" aria-label="Porta da ponte local">
+        </label>
       </div>
       <p class="hint" id="alexaProviderHint">—</p>
+      <div id="alexaLocalPanel" hidden>
+        <p class="hint" id="alexaBridgeStatus">Ponte local: —</p>
+        <div id="alexaExpose" class="home-expose"></div>
+        <p class="hint">
+          No app Alexa, adicione uma luz <strong>Philips Hue</strong> para descobrir a ponte
+          na rede local. O Echo controla por voz só os aparelhos marcados acima (ligar,
+          desligar e brilho); falar, rotinas, volume e parar no Echo continuam exigindo
+          o provedor na nuvem. Em Echo mais novo a porta precisa ser 80 (TCP 80 e UDP 1900
+          liberados no firewall para a rede privada).
+        </p>
+      </div>
       <div class="settings-actions">
         <button type="button" id="alexaSave">Salvar</button>
         <button type="button" id="alexaRefreshDevices">Atualizar Echoes</button>
@@ -953,11 +967,12 @@
       </div>
       <ul id="alexaAudit" class="home-audit"></ul>
       <p class="hint">
-        Caminho rápido: <code>pip install -r requirements-alexa.txt</code> e depois
-        <code>python scripts/alexa_login.py --email seu@email.com</code> (abre o login da Amazon
-        no navegador via proxy local em 127.0.0.1). A senha não é salva; somente o cookie de
-        sessão fica local em <code>data/alexa</code>. A opção local via Matter fica reservada
-        para o futuro do roadmap.
+        <strong>Nuvem (opt-in):</strong> <code>pip install -r requirements-alexa.txt</code> e
+        depois <code>python scripts/alexa_login.py --email seu@email.com</code> (abre o login
+        da Amazon no navegador via proxy local em 127.0.0.1). A senha não é salva; somente o
+        cookie de sessão fica local em <code>data/alexa</code>.
+        <strong>Ponte local:</strong> sem instalar nada e sem conta/tokens — a Miko responde
+        como ponte Hue na rede local e só executa ações nos aparelhos expostos.
       </p>
     </section>
     <div class="home-columns">

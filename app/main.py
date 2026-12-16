@@ -90,7 +90,7 @@ style = Style(settings)
 vision = Vision(settings)
 tts = TTS(settings)
 home = HomeService(settings)
-alexa_service = AlexaService(settings)
+alexa_service = AlexaService(settings, home=home)
 network = NetworkManager(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
 audit = ToolAudit()
@@ -489,6 +489,9 @@ class AlexaConfigIn(BaseModel):
     email: str | None = None
     amazon_url: str | None = None
     default_device: str | None = None
+    local_port: int | None = None
+    local_ip: str | None = None
+    local_expose: list[str] | None = None
 
 
 class AlexaSpeakIn(BaseModel):
@@ -565,6 +568,16 @@ async def lifespan(_app: FastAPI):
         routine_task = asyncio.create_task(_routine_loop())
     proactive_task = asyncio.create_task(_proactive_loop())
     try:
+        with contextlib.suppress(Exception):
+            await alexa_service.sync_local_bridge()
+        bridge = alexa_service.snapshot().get("local_bridge") or {}
+        if bridge.get("running"):
+            log.info("ponte Echo local (Hue): %s", bridge.get("url"))
+        elif bridge.get("error"):
+            log.warning("ponte Echo local não iniciou: %s", bridge.get("error"))
+    except Exception:
+        log.exception("ponte Echo local falhou")
+    try:
         yield
     finally:
         if routine_task is not None:
@@ -576,6 +589,8 @@ async def lifespan(_app: FastAPI):
         if advertiser is not None:
             advertiser.stop()
             network.mdns_active = False
+        with contextlib.suppress(Exception):
+            await alexa_service.close()
         with contextlib.suppress(Exception):
             home.close()
 
@@ -2040,9 +2055,13 @@ async def set_alexa_config(payload: AlexaConfigIn) -> dict[str, object]:
             email=payload.email,
             amazon_url=payload.amazon_url,
             default_device=payload.default_device,
+            local_port=payload.local_port,
+            local_ip=payload.local_ip,
+            local_expose=payload.local_expose,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await alexa_service.sync_local_bridge()
     return {"ok": True, "state": alexa_service.snapshot()}
 
 

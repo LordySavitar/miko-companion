@@ -432,7 +432,8 @@ def test_snapshot_disabled_and_local_option(monkeypatch, tmp_path):
     assert snapshot["ready"] is False
     assert {item["id"] for item in snapshot["providers"]} == {"alexapy", "local"}
     local = next(item for item in snapshot["providers"] if item["id"] == "local")
-    assert local["available"] is False
+    assert local["available"] is True
+    assert "Hue" in local["label"]
     assert "scripts/alexa_login.py" in snapshot["message"]
 
     monkeypatch.setattr(main.settings.alexa, "enabled", True)
@@ -440,8 +441,9 @@ def test_snapshot_disabled_and_local_option(monkeypatch, tmp_path):
     local_snapshot = service.snapshot()
     assert local_snapshot["provider"] == "local"
     assert local_snapshot["ready"] is False
-    assert "Matter" in local_snapshot["message"]
-    with pytest.raises(AlexaError, match="Matter"):
+    assert local_snapshot["local_ready"] is False
+    assert "Ponte local" in local_snapshot["message"]
+    with pytest.raises(AlexaError, match="ponte Hue"):
         asyncio.run(service.speak("oi"))
 
 
@@ -586,6 +588,9 @@ def test_api_and_tools(fake_env, monkeypatch):
         "email": None,
         "amazon_url": None,
         "default_device": "G000",
+        "local_port": None,
+        "local_ip": None,
+        "local_expose": None,
     }
 
     settings = main.settings

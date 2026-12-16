@@ -49,6 +49,10 @@
     alexaStop: $("#alexaStop"),
     alexaAudit: $("#alexaAudit"),
     alexaBadge: $("#alexaBadge"),
+    alexaLocalPanel: $("#alexaLocalPanel"),
+    alexaLocalPort: $("#alexaLocalPort"),
+    alexaBridgeStatus: $("#alexaBridgeStatus"),
+    alexaExpose: $("#alexaExpose"),
     remoteDialog: $("#firetvRemoteDialog"),
     remoteTitle: $("#firetvRemoteTitle"),
     remoteStatus: $("#firetvRemoteStatus"),
@@ -103,6 +107,9 @@
   function updateAlexa(data) {
     if (!data) return;
     alexaSnapshot = data;
+    if (el.alexaProvider && data.provider) {
+      el.alexaProvider.value = data.provider;
+    }
     renderAlexa();
   }
 
@@ -228,6 +235,102 @@
     }
   }
 
+  function renderAlexaMode(provider, data) {
+    if (el.alexaBadge) {
+      el.alexaBadge.textContent =
+        provider === "local" ? "ponte local" : "nuvem opt-in";
+    }
+    if (el.alexaProviderHint) {
+      const info = (data.providers || []).find((item) => item.id === provider);
+      const note = info && info.note ? info.note : "—";
+      el.alexaProviderHint.textContent =
+        provider === "local"
+          ? note
+          : note +
+            " Conecte com: python scripts/alexa_login.py --email seu@email.com";
+    }
+    if (el.alexaLocalPanel) {
+      el.alexaLocalPanel.hidden = provider !== "local";
+    }
+  }
+
+  function renderAlexaLocal(data, provider) {
+    renderAlexaMode(provider, data);
+    const bridge = data.local_bridge || {};
+    if (el.alexaLocalPort && document.activeElement !== el.alexaLocalPort) {
+      el.alexaLocalPort.value = String(data.local_port || bridge.port || 80);
+    }
+    if (el.alexaBridgeStatus) {
+      let status = "";
+      if (bridge.running) {
+        const count = (bridge.exposed || []).length;
+        status =
+          "Ponte local ativa em " +
+          (bridge.url || "") +
+          " · " +
+          count +
+          (count === 1 ? " aparelho exposto" : " aparelhos expostos");
+        if (bridge.ssdp_active === false && bridge.ssdp_error) {
+          status += " · SSDP indisponível: " + bridge.ssdp_error;
+        }
+      } else if (bridge.error) {
+        status = "Ponte local com erro: " + bridge.error;
+      } else if (!data.enabled) {
+        status = "Ponte local desligada. Ative e salve para iniciar.";
+      } else {
+        status = "Ponte local desligada. Salve para iniciar.";
+      }
+      el.alexaBridgeStatus.textContent = status;
+    }
+    if (!el.alexaExpose) return;
+    const candidates = Array.isArray(bridge.candidates) ? bridge.candidates : [];
+    const saved = Array.isArray(data.local_expose) ? data.local_expose : [];
+    const signature = JSON.stringify({
+      c: candidates.map((item) => [
+        item.id,
+        item.name,
+        item.room || "",
+        Boolean(item.dimmable),
+      ]),
+      e: saved,
+    });
+    if (el.alexaExpose.dataset.sig === signature) return;
+    el.alexaExpose.dataset.sig = signature;
+    el.alexaExpose.innerHTML = "";
+    if (!candidates.length) {
+      el.alexaExpose.appendChild(
+        node(
+          "p",
+          "hint",
+          "Nenhum aparelho compatível cadastrado (luzes ou tomadas com liga/desliga)."
+        )
+      );
+      return;
+    }
+    for (const item of candidates) {
+      const label = node("label", "switch-row");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = item.id;
+      input.checked = saved.includes(item.id);
+      const text = document.createElement("span");
+      text.textContent =
+        (item.name || item.id) +
+        (item.room ? " · " + item.room : "") +
+        (item.dimmable ? " · brilho" : " · liga/desliga");
+      label.appendChild(input);
+      label.appendChild(text);
+      el.alexaExpose.appendChild(label);
+    }
+  }
+
+  function selectedAlexaExpose() {
+    if (!el.alexaExpose) return [];
+    return Array.from(
+      el.alexaExpose.querySelectorAll('input[type="checkbox"]:checked')
+    ).map((input) => input.value);
+  }
+
   function renderAlexa() {
     if (!el.alexaStatus) return;
     const data = alexaSnapshot || {
@@ -239,25 +342,12 @@
       message: "Carregando…",
       audit: [],
     };
-    const provider = data.provider || "alexapy";
+    const provider =
+      (el.alexaProvider && el.alexaProvider.value) || data.provider || "alexapy";
     let text = data.message || "—";
     if (data.last_error) text += " Último erro: " + data.last_error;
     el.alexaStatus.textContent = text;
     if (el.alexaEnabled) el.alexaEnabled.checked = Boolean(data.enabled);
-    if (el.alexaProvider) el.alexaProvider.value = provider;
-    if (el.alexaBadge) {
-      el.alexaBadge.textContent =
-        provider === "local" ? "local (futuro)" : "nuvem opt-in";
-    }
-    if (el.alexaProviderHint) {
-      const info = (data.providers || []).find((item) => item.id === provider);
-      const note = info && info.note ? info.note : "—";
-      el.alexaProviderHint.textContent =
-        provider === "local"
-          ? note
-          : note +
-            " Conecte com: python scripts/alexa_login.py --email seu@email.com";
-    }
     if (el.alexaDevice) {
       const current = data.default_device || "";
       el.alexaDevice.innerHTML = "";
@@ -282,8 +372,11 @@
         el.alexaDevice.appendChild(extra);
       }
       el.alexaDevice.value = current;
+      el.alexaDevice.disabled = provider === "local";
     }
-    const ready = Boolean(data.ready);
+    renderAlexaLocal(data, provider);
+    const localMode = provider === "local";
+    const ready = Boolean(data.ready) && !localMode;
     for (const button of [
       el.alexaRefreshDevices,
       el.alexaSpeak,
@@ -293,7 +386,11 @@
     ]) {
       if (!button) continue;
       button.disabled = !ready;
-      button.title = ready ? "" : "Conecte e ative o Echo/Alexa primeiro";
+      button.title = ready
+        ? ""
+        : localMode
+          ? "Disponível só no provedor Alexa na nuvem"
+          : "Conecte e ative o Echo/Alexa primeiro";
     }
     if (el.alexaAudit) {
       el.alexaAudit.innerHTML = "";
@@ -313,6 +410,9 @@
   }
 
   async function saveAlexa() {
+    const rawPort = el.alexaLocalPort ? Number(el.alexaLocalPort.value) : NaN;
+    const localPort =
+      Number.isFinite(rawPort) && rawPort > 0 ? Math.round(rawPort) : null;
     try {
       const data = await api("/api/alexa/config", {
         method: "POST",
@@ -321,6 +421,8 @@
           enabled: Boolean(el.alexaEnabled && el.alexaEnabled.checked),
           provider: (el.alexaProvider && el.alexaProvider.value) || "alexapy",
           default_device: (el.alexaDevice && el.alexaDevice.value) || "",
+          local_port: localPort,
+          local_expose: selectedAlexaExpose(),
         }),
       });
       if (data.state) updateAlexa(data.state);
@@ -981,6 +1083,11 @@
   if (el.deviceForm) el.deviceForm.addEventListener("submit", addDevice);
   if (el.sceneForm) el.sceneForm.addEventListener("submit", createScene);
   if (el.alexaSave) el.alexaSave.addEventListener("click", saveAlexa);
+  if (el.alexaProvider) {
+    el.alexaProvider.addEventListener("change", () => {
+      if (alexaSnapshot) renderAlexa();
+    });
+  }
   if (el.alexaRefreshDevices) {
     el.alexaRefreshDevices.addEventListener("click", refreshAlexaDevices);
   }

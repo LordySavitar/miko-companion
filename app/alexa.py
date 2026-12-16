@@ -1,13 +1,16 @@
 """Integração opcional com Echo/Alexa.
 
-Caminho rápido (atual): conector não oficial via AlexaPy, opt-in, usando a conta
-Amazon na nuvem (cookie salvo localmente em data/alexa — nunca no git).
-O provedor local via Matter fica reservado como opção futura do roadmap.
+Dois provedores:
+- ``alexapy``: conector não oficial via conta Amazon na nuvem (cookie em data/alexa).
+- ``local``: ponte Hue emulada (SSDP + HTTP em app/local_hue.py) para o Echo na
+  mesma rede controlar localmente os aparelhos expostos, sem conta nem tokens.
+  O Echo não expõe API local para falar/rotinas; isso continua só na nuvem.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import inspect
 import json
@@ -19,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DATA_DIR, SETTINGS_FILE, Settings
+from .local_hue import LocalHueBridge, device_is_dimmable, eligible_home_device
 
 log = logging.getLogger("miko.alexa")
 
@@ -166,8 +170,14 @@ class AlexaService:
         *,
         sync_settings: bool = True,
         settings_path: Path | None = None,
+        home: Any = None,
+        bridge_factory: Any = None,
     ) -> None:
         self.settings = settings
+        self.home = home
+        self._bridge_factory = bridge_factory or LocalHueBridge
+        self._bridge: Any = None
+        self._bridge_signature: Any = None
         self.data_dir = Path(data_dir) if data_dir is not None else DATA_DIR / "alexa"
         self._sync_settings = bool(sync_settings)
         self._settings_path = (
@@ -226,6 +236,22 @@ class AlexaService:
                 cfg.timeout = float(block["timeout"])
         except (TypeError, ValueError):
             pass
+        try:
+            if block.get("local_port") is not None:
+                port = int(block["local_port"])
+                if 1 <= port <= 65535:
+                    cfg.local_port = port
+        except (TypeError, ValueError):
+            pass
+        if isinstance(block.get("local_ip"), str):
+            cfg.local_ip = block["local_ip"].strip()
+        if isinstance(block.get("local_expose"), list):
+            cleaned: list[str] = []
+            for item in block["local_expose"]:
+                value = str(item or "").strip()
+                if value and value not in cleaned:
+                    cleaned.append(value)
+            cfg.local_expose = cleaned
         if not self._cookie_present(cfg.email):
             self._devices = []
 
@@ -323,12 +349,14 @@ class AlexaService:
             },
             {
                 "id": "local",
-                "label": "Matter local (futuro)",
+                "label": "Ponte local (Hue emulado) — sem nuvem",
                 "cloud": False,
-                "available": False,
+                "available": True,
                 "note": (
-                    "Caminho 100% local via Matter reservado no roadmap; "
-                    "ainda não implementado."
+                    "Ponte Hue emulada (SSDP + HTTP) na rede local: o Echo controla "
+                    "por voz os aparelhos expostos, sem conta Amazon nem tokens da Miko. "
+                    "Falar, rotinas, volume e parar no Echo continuam exigindo o "
+                    "provedor na nuvem."
                 ),
             },
         ]
@@ -346,6 +374,57 @@ class AlexaService:
             "ready": bool(self.snapshot().get("ready")),
         }
 
+    def _local_candidates(self) -> list[dict[str, Any]]:
+        if self.home is None:
+            return []
+        try:
+            devices = list(self.home.registry.list_devices())
+        except Exception:  # noqa: BLE001 - snapshot não pode falhar por leitura da casa
+            return []
+        candidates: list[dict[str, Any]] = []
+        for device in devices:
+            if not eligible_home_device(device):
+                continue
+            candidates.append(
+                {
+                    "id": device.id,
+                    "name": device.name,
+                    "room": getattr(device, "room", ""),
+                    "kind": getattr(device, "kind", ""),
+                    "dimmable": device_is_dimmable(device),
+                }
+            )
+        return candidates
+
+    def _local_bridge_snapshot(self) -> dict[str, Any]:
+        cfg = self.settings.alexa
+        candidates = self._local_candidates()
+        by_id = {item["id"]: item for item in candidates}
+        expose = list(cfg.local_expose or [])
+        status: dict[str, Any] = {
+            "running": False,
+            "host": cfg.local_ip or "0.0.0.0",
+            "port": int(cfg.local_port),
+            "advertise_ip": cfg.local_ip or "",
+            "url": "",
+            "bridge_id": "",
+            "bridge_name": "Miko Casa",
+            "ssdp_active": False,
+            "ssdp_error": "",
+            "error": "",
+            "exposed": [
+                {"light_id": str(index), **by_id[device_id]}
+                for index, device_id in enumerate(expose, start=1)
+                if device_id in by_id
+            ],
+        }
+        if self._bridge is not None:
+            with contextlib.suppress(Exception):
+                status.update(self._bridge.status())
+        status["candidates"] = candidates
+        status["configured_expose"] = expose
+        return status
+
     def snapshot(self) -> dict[str, Any]:
         self._sync_config_from_disk()
         cfg = self.settings.alexa
@@ -360,11 +439,35 @@ class AlexaService:
             and linked
             and cfg.email
         )
+        bridge = self._local_bridge_snapshot()
         if provider == "local":
-            message = (
-                "Opção local (Matter) reservada para uma fase futura do roadmap. "
-                "Por enquanto use o provedor Alexa na nuvem (AlexaPy)."
-            )
+            if not enabled:
+                message = (
+                    "Integração Echo/Alexa desligada. Ative abaixo; no provedor local a "
+                    "Miko vira uma ponte Hue na rede local para o Echo controlar os "
+                    "aparelhos expostos."
+                )
+            elif self.home is None:
+                message = "Ponte local indisponível: o serviço da casa não está conectado."
+            elif bridge.get("running") and bridge.get("exposed"):
+                message = (
+                    f"Ponte local ativa em {bridge.get('url')}. No app Alexa, adicione uma "
+                    f"luz Philips Hue para descobrir “{bridge.get('bridge_name')}”; o Echo "
+                    f"controla {len(bridge['exposed'])} aparelho(s) exposto(s) por voz na "
+                    "rede local."
+                )
+            elif bridge.get("running"):
+                message = (
+                    "Ponte local ativa, mas nenhum aparelho exposto. Marque abaixo os "
+                    "aparelhos que o Echo pode controlar e salve."
+                )
+            elif bridge.get("error"):
+                message = f"Não consegui iniciar a ponte local: {bridge['error']}"
+            else:
+                message = (
+                    "Ponte local desligada. Salve para iniciar a ponte Hue local "
+                    "(o Echo na mesma rede controla os aparelhos expostos)."
+                )
         elif not installed:
             message = "AlexaPy não instalado. Rode: pip install -r requirements-alexa.txt"
         elif not cfg.email or not linked:
@@ -391,11 +494,119 @@ class AlexaService:
             "installed": installed,
             "linked": linked,
             "ready": ready,
+            "local_ready": bool(
+                enabled
+                and provider == "local"
+                and bridge.get("running")
+                and bridge.get("exposed")
+            ),
+            "local_port": int(cfg.local_port),
+            "local_ip": cfg.local_ip,
+            "local_expose": list(cfg.local_expose or []),
+            "local_bridge": bridge,
             "devices": [device.public() for device in self._devices],
             "last_error": self._last_error,
             "audit": self._read_audit(12),
             "message": message,
         }
+
+    # ----------------------------------------------------------- ponte local
+
+    async def _local_action(
+        self, device_id: str, action: str, value: Any = None
+    ) -> Any:
+        from .home.service import HomeResult
+
+        home = self.home
+        if home is None:
+            return HomeResult("Serviço da casa indisponível.", kind="error")
+        if not getattr(home.settings, "enabled", True):
+            self._record_audit(
+                "bridge",
+                f"{device_id}: {action}",
+                ok=False,
+                error="casa inteligente desativada",
+            )
+            return HomeResult(
+                "A casa inteligente está desativada nas configurações.", kind="error"
+            )
+        device = home.registry.get_device(device_id)
+        name = device.name if device is not None else device_id
+        detail = f"{name}: {action} {value if value is not None else ''}".strip()
+        result = await home.action(device_id, action, value, confirmed=True)
+        ok = str(getattr(result, "kind", "") or "").lower() not in (
+            "error",
+            "clarify",
+            "confirm",
+            "cancelled",
+        )
+        self._record_audit(
+            "bridge",
+            detail,
+            ok=ok,
+            error="" if ok else str(getattr(result, "reply", "") or "falhou")[:200],
+        )
+        return result
+
+    async def sync_local_bridge(self) -> None:
+        """Liga/desliga/reinicia a ponte Hue conforme a configuração atual."""
+        self._sync_config_from_disk()
+        cfg = self.settings.alexa
+        should_run = bool(
+            cfg.enabled and cfg.provider == "local" and self.home is not None
+        )
+        if not should_run:
+            await self.stop_local_bridge()
+            return
+        signature = (
+            int(cfg.local_port),
+            str(cfg.local_ip or "").strip(),
+            tuple(cfg.local_expose or []),
+            id(self.home),
+        )
+        if (
+            self._bridge is not None
+            and self._bridge_signature == signature
+            and getattr(self._bridge, "running", False)
+        ):
+            return
+        await self.stop_local_bridge()
+        ip = str(cfg.local_ip or "").strip()
+        bridge = self._bridge_factory(
+            home=self.home,
+            data_dir=self.data_dir,
+            host=ip or "0.0.0.0",
+            port=int(cfg.local_port),
+            advertise_ip=ip,
+            expose_ids=list(cfg.local_expose or []),
+            bridge_name="Miko Casa",
+            action_callback=self._local_action,
+        )
+        self._bridge = bridge
+        self._bridge_signature = signature
+        try:
+            await bridge.start()
+        except Exception as exc:
+            log.exception("alexa: ponte local falhou ao iniciar")
+            with contextlib.suppress(Exception):
+                bridge.error = str(exc) or type(exc).__name__
+            with contextlib.suppress(Exception):
+                await bridge.stop()
+
+    async def stop_local_bridge(self) -> None:
+        bridge = self._bridge
+        self._bridge = None
+        self._bridge_signature = None
+        if bridge is None:
+            return
+        with contextlib.suppress(Exception):
+            await bridge.stop()
+
+    async def close(self) -> None:
+        await self.stop_local_bridge()
+        if self._login is not None:
+            await self._close_login(self._login)
+            self._login = None
 
     # --------------------------------------------------------------- conexão
 
@@ -419,8 +630,9 @@ class AlexaService:
         provider = cfg.provider if cfg.provider in ("alexapy", "local") else "alexapy"
         if provider == "local":
             raise AlexaError(
-                "O provedor local (Matter) ainda não foi implementado. "
-                "Use o provedor Alexa na nuvem (AlexaPy) por enquanto."
+                "O provedor local é uma ponte Hue para o Echo controlar os aparelhos "
+                "da Miko na rede local; falar, rotinas, volume e parar no Echo exigem "
+                "o provedor Alexa na nuvem (AlexaPy)."
             )
         if provider != "alexapy":
             raise AlexaError("Provedor Alexa desconhecido.")
@@ -688,9 +900,14 @@ class AlexaService:
             return None
         command, arg = parsed
         if not self.settings.alexa.enabled:
+            mode = (
+                "ponte local, sem nuvem"
+                if self.settings.alexa.provider == "local"
+                else "usa nuvem/Amazon"
+            )
             return AlexaResult(
-                "A integração Echo/Alexa está desligada. "
-                "Ative em Casa → Echo/Alexa (usa nuvem/Amazon).",
+                f"A integração Echo/Alexa está desligada. "
+                f"Ative em Casa → Echo/Alexa ({mode}).",
                 kind="error",
             )
         try:

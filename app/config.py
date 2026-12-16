@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -110,6 +111,9 @@ DEFAULTS: dict[str, Any] = {
         "amazon_url": "amazon.com.br",
         "default_device": "",
         "timeout": 20.0,
+        "local_port": 80,
+        "local_ip": "",
+        "local_expose": [],
     },
     "network": {
         "enabled": False,
@@ -334,6 +338,9 @@ class AlexaConfig:
     amazon_url: str = "amazon.com.br"
     default_device: str = ""
     timeout: float = 20.0
+    local_port: int = 80
+    local_ip: str = ""
+    local_expose: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -808,6 +815,9 @@ class Settings:
         email: str | None = None,
         amazon_url: str | None = None,
         default_device: str | None = None,
+        local_port: int | None = None,
+        local_ip: str | None = None,
+        local_expose: list[str] | None = None,
     ) -> None:
         """Persiste a integração Echo/Alexa sem guardar senha nem tokens no JSON."""
         if enabled is not None:
@@ -830,6 +840,34 @@ class Settings:
             self.alexa.amazon_url = cleaned or "amazon.com.br"
         if default_device is not None:
             self.alexa.default_device = default_device.strip()[:120]
+        if local_port is not None:
+            try:
+                port = int(local_port)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Porta da ponte local inv?lida (use 1 a 65535).") from exc
+            if not 1 <= port <= 65535:
+                raise ValueError("Porta da ponte local inv?lida (use 1 a 65535).")
+            self.alexa.local_port = port
+        if local_ip is not None:
+            cleaned_ip = local_ip.strip()
+            if cleaned_ip:
+                try:
+                    address = ipaddress.ip_address(cleaned_ip)
+                except ValueError as exc:
+                    raise ValueError("IP local da ponte inv?lido.") from exc
+                if not (address.is_private or address.is_loopback or address.is_link_local):
+                    raise ValueError("Use um IP privado/local para a ponte Hue.")
+                cleaned_ip = str(address)
+            self.alexa.local_ip = cleaned_ip
+        if local_expose is not None:
+            cleaned_expose: list[str] = []
+            for item in local_expose:
+                value = str(item or "").strip()
+                if value and value not in cleaned_expose:
+                    cleaned_expose.append(value)
+            if len(cleaned_expose) > 64:
+                raise ValueError("Exponha no m?ximo 64 aparelhos na ponte local.")
+            self.alexa.local_expose = cleaned_expose
         block = {
             "enabled": self.alexa.enabled,
             "provider": self.alexa.provider,
@@ -837,6 +875,9 @@ class Settings:
             "amazon_url": self.alexa.amazon_url,
             "default_device": self.alexa.default_device,
             "timeout": self.alexa.timeout,
+            "local_port": self.alexa.local_port,
+            "local_ip": self.alexa.local_ip,
+            "local_expose": list(self.alexa.local_expose),
         }
         raw: dict[str, Any] = {}
         if SETTINGS_FILE.exists():

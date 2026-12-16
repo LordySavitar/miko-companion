@@ -104,7 +104,10 @@
     "email": "",
     "amazon_url": "amazon.com.br",
     "default_device": "",
-    "timeout": 20.0
+    "timeout": 20.0,
+    "local_port": 80,
+    "local_ip": "",
+    "local_expose": []
   },
   "network": {
     "enabled": false,
