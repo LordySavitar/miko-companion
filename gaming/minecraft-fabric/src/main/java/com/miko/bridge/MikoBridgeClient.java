@@ -22,7 +22,7 @@ import org.slf4j.LoggerFactory;
 
 public final class MikoBridgeClient {
     private static final Logger LOGGER = LoggerFactory.getLogger("miko-bridge");
-    public static final String VERSION = "0.1.1";
+    public static final String VERSION = "0.2.0";
     private static final Gson GSON = new Gson();
 
     private final MikoConfig config;
@@ -187,6 +187,11 @@ public final class MikoBridgeClient {
         addAction(actions, "use_item", "low", "Usar um item da hotbar (params.item).");
         addAction(actions, "place_block", "high", "Colocar bloco da hotbar (params.block, x/y/z opcionais).");
         addAction(actions, "break_block", "high", "Quebrar bloco à frente ou em x/y/z.");
+        addAction(actions, "tend_crops", "low", "Cuidar da plantação (colher, replantar, plantar).");
+        addAction(actions, "feed_animals", "low", "Alimentar animais próximos da base.");
+        addAction(actions, "manage_chests", "low", "Guardar/retirar itens dos baús vinculados.");
+        addAction(actions, "start_automation", "low", "Ligar a Miko cuidadora automática.");
+        addAction(actions, "stop_automation", "low", "Desligar a automação da Miko.");
         body.add("actions", actions);
         JsonObject response = post("/v1/register", body);
         if (!response.has("ok") || !response.get("ok").getAsBoolean()) {

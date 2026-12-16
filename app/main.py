@@ -793,7 +793,11 @@ async def lifespan(_app: FastAPI):
         if loop.is_running():
             asyncio.run_coroutine_threadsafe(_broadcast_gaming(), loop)
 
+    async def _gaming_tts(text: str) -> tuple[bytes, str] | None:
+        return await tts.synth(text, offline=settings.offline.force_local)
+
     gaming.on_change = _notify_gaming_change
+    gaming.set_tts(_gaming_tts, loop)
     gaming_turn_task: asyncio.Task | None = asyncio.create_task(_gaming_turn_loop())
     try:
         gaming.sync_bridge()
@@ -809,6 +813,7 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         gaming.on_change = None
+        gaming.set_tts(None, None)
         if gaming_turn_task is not None and not gaming_turn_task.done():
             gaming_turn_task.cancel()
         if routine_task is not None:

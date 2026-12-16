@@ -1136,15 +1136,24 @@ a permissão opt-in **`game`** (checkbox em Configurações) e as ferramentas `g
 **Minecraft Java 1.21.1 (mod Fabric `Miko Bridge`):** o mod fica em
 `gaming/minecraft-fabric/` e precisa de **Fabric API** e **Carpet Mod** (para o comando
 `/player`/fake player; nenhum dos dois vem embutido). Compile com
-`.\gradlew.bat build` naquela pasta, copie `build\libs\miko-bridge-0.1.1.jar` para
-`mods`, cole o token do painel em `config/miko-bridge.json` e entre no mundo: o mod
-spawna o fake player **Miko** ao lado do jogador (nunca controla o personagem do
-jogador). Ações: `say`, `follow_player`, `come_here`, `stop`, `guard_area`,
-`collect_nearby_items`, `attack_hostile`, `use_item`, `place_block` e `break_block`
-(risco alto, com confirmação). O mod detecta citações a `Miko`/`@miko` no chat e manda
-`sender`/`message`/`mention`; falhas do comando `/player` geram evento `command_error`
-/aviso no log. O movimento é simples (linha reta, pula em colisão, sem pathfinding
-avançado). Detalhes, build e limitações em
+`.\gradlew.bat build` naquela pasta, copie `build\libs\miko-bridge-0.2.0.jar` para
+`mods`, cole o token do painel em `config/miko-bridge.json` (ou pela tela **K**) e entre
+no mundo: o mod spawna o fake player **Miko** ao lado do jogador (nunca controla o
+personagem do jogador). Ações: `say`, `follow_player`, `come_here`, `stop`,
+`guard_area`, `collect_nearby_items`, `attack_hostile`, `use_item`, `place_block`,
+`break_block` (risco alto, com confirmação) e automação `tend_crops`, `feed_animals`,
+`manage_chests`, `start_automation`, `stop_automation`. O mod detecta citações a
+`Miko`/`@miko` no chat e manda `sender`/`message`/`mention`; falhas do comando `/player`
+geram evento `command_error`/aviso no log.
+
+**Tela de opções dentro do Minecraft (tecla K; F8 = parar tudo):** abas para conexão,
+skins locais (`config/miko-skins/*.png`, aplicadas só ao fake player e visíveis em
+clientes com o mod), voz (TTS da Miko em WAV via `POST /v1/tts` da ponte local, volume,
+testar/parar) e automação (Miko cuidadora: culturas, animais, baús vinculados, dormir
+quando o jogador deitar, auto-cuidado e defesa; base/raio; baús de depósito/retirada
+vinculados olhando para o baú). O HUD mostra tarefa/vida/fome e quando ela está falando.
+A automação usa A\* simples e só mexe em baús vinculados; começa desligada. Texto
+detalhado, configurações e limitações em
 [`gaming/minecraft-fabric/README.md`](gaming/minecraft-fabric/README.md).
 
 Próximas fases do Modo Gaming (ainda não implementadas): bot Lua P2 no Snes9x-rr
@@ -1702,6 +1711,7 @@ tests/
 - [x] Desktop pet em PiP (Chrome/Edge) reaproveitando avatar, expressões e modo música
 - [x] Modo Gaming — núcleo local (ponte 127.0.0.1 com token, modos, allowlist, confirmação, auditoria, jogo fake, ferramentas do agente e painel)
 - [x] Modo Gaming — Minecraft Java 1.21.1 Fabric com fake player (Carpet) e ações allowlist
+- [x] Modo Gaming — Minecraft 0.2: opções in-game (K), skins locais, TTS da Miko no jogo, HUD e automação (culturas, animais, baús vinculados, sono, auto-cuidado/defesa) com A*
 
 ### Próximas etapas (ordem sugerida)
 

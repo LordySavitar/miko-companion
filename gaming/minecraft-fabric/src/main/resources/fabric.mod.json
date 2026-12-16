@@ -12,8 +12,14 @@
   "entrypoints": {
     "main": [
       "com.miko.bridge.MikoBridgeMod"
+    ],
+    "client": [
+      "com.miko.bridge.client.MikoBridgeClientMod"
     ]
   },
+  "mixins": [
+    "miko-bridge.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=0.16.14",
     "minecraft": "~1.21.1",

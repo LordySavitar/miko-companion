@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import inspect
 import json
 import logging
 import re
@@ -114,6 +116,9 @@ class GamingService:
         self._game_turns: deque[dict[str, Any]] = deque(maxlen=6)
         self._turn_recent: dict[str, tuple[str, float]] = {}
         self.on_change: Callable[[], None] | None = None
+        self._tts_callback: Callable[[str], Any] | None = None
+        self._tts_loop: asyncio.AbstractEventLoop | None = None
+        self._tts_times: list[float] = []
         self._lock = threading.RLock()
         self._bridge: Any = None
         self._bridge_error = ""
@@ -140,6 +145,53 @@ class GamingService:
             callback()
         except Exception:
             log.debug("gaming: callback de mudança falhou", exc_info=True)
+
+    def set_tts(
+        self, callback: Callable[[str], Any] | None, loop: Any = None
+    ) -> None:
+        with self._lock:
+            self._tts_callback = callback
+            self._tts_loop = loop
+
+    def synthesize_speech(self, text: str) -> tuple[bytes, str]:
+        """Gera WAV com o TTS configurado da Miko para o mod tocar no jogo."""
+        clean = clean_text(text, 240, single_line=False)
+        if not clean:
+            raise GamingError("Texto vazio para o TTS.")
+        if not self.enabled:
+            raise GamingError("Modo Gaming desligado nas configurações.")
+        with self._lock:
+            callback = self._tts_callback
+            loop = self._tts_loop
+            now = time.time()
+            self._tts_times = [t for t in self._tts_times if now - t < 60.0]
+            if len(self._tts_times) >= 60:
+                raise GamingError("Limite de falas por minuto atingido.")
+            if callback is None or loop is None or not loop.is_running():
+                raise GamingError("TTS da Miko indisponível no momento.")
+            self._tts_times.append(now)
+
+        async def _call() -> Any:
+            value = callback(clean)
+            if inspect.isawaitable(value):
+                return await value
+            return value
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(_call(), loop)
+            result = future.result(timeout=35.0)
+        except Exception as exc:
+            raise GamingError(f"TTS falhou: {exc}") from exc
+        if not isinstance(result, tuple) or len(result) < 2:
+            raise GamingError("O TTS não retornou áudio.")
+        data, mime = result[0], str(result[1] or "audio/wav").lower()
+        if not data:
+            raise GamingError("O TTS não gerou áudio.")
+        if "wav" not in mime and not bytes(data[:4]).startswith(b"RIFF"):
+            raise GamingError(
+                "A voz atual não gera WAV; use Kokoro/Piper/SAPI para voz no jogo."
+            )
+        return bytes(data), "audio/wav"
 
     def _load_token(self) -> str:
         path = self.data_dir / "bridge.json"
@@ -1266,6 +1318,23 @@ class GamingService:
                 lines.append(
                     json.dumps(state, ensure_ascii=False)[: max(200, max_chars - 200)]
                 )
+            automation = state.get("automation") if isinstance(state, dict) else None
+            if isinstance(automation, dict):
+                status = "ligada" if automation.get("enabled") else "desligada"
+                if automation.get("paused"):
+                    status += " (pausada)"
+                task_name = automation.get("task") or "idle"
+                chests = automation.get("chests")
+                stats = automation.get("stats") if isinstance(automation.get("stats"), dict) else {}
+                bits = [f"automação {status}", f"tarefa {task_name}"]
+                if chests is not None:
+                    bits.append(f"{chests} baú(s) vinculado(s)")
+                if stats:
+                    stats_text = ", ".join(
+                        f"{key} {value}" for key, value in list(stats.items())[:8]
+                    )
+                    bits.append("feitos: " + stats_text)
+                lines.append("Automação: " + " · ".join(bits))
             if session.actions:
                 actions = ", ".join(
                     f"{item['id']}({item.get('risk', 'low')})"
@@ -1375,6 +1444,44 @@ class GamingService:
                 return GamingResult(
                     self.state_summary(), kind="gaming", state=self.snapshot()
                 )
+
+            automation_commands = (
+                (
+                    (
+                        r"^(?:cuida|cuide|olha|olhe)\s+(?:da|das|a|as|na|nas)?\s*"
+                        r"(?:planta[cç][aã]o|planta[cç][oõ]es|plantas|horta)$"
+                    ),
+                    "tend_crops",
+                ),
+                (
+                    r"^(?:alimenta|alimente)\s+(?:os\s+)?animais$",
+                    "feed_animals",
+                ),
+                (
+                    r"^(?:organiza|organize|gerencia|gerencie)\s+(?:os\s+)?ba[uú]s$",
+                    "manage_chests",
+                ),
+                (
+                    (
+                        r"^(?:modo\s+cuidador[a]?|liga(?:r)?\s+(?:a\s+)?automa[cç][aã]o|"
+                        r"ativa(?:r)?\s+(?:a\s+)?automa[cç][aã]o)$"
+                    ),
+                    "start_automation",
+                ),
+                (
+                    (
+                        r"^(?:desliga(?:r)?\s+(?:a\s+)?automa[cç][aã]o|"
+                        r"pausa(?:r)?\s+(?:a\s+)?automa[cç][aã]o)$"
+                    ),
+                    "stop_automation",
+                ),
+            )
+            for pattern, action_id in automation_commands:
+                if re.match(pattern, low):
+                    outcome = self.request_action(
+                        action_id, {}, session_id=target_id or None, source="chat"
+                    )
+                    return self._reply_outcome(outcome, self.snapshot())
 
             action = ""
             params: dict[str, Any] = {}

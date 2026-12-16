@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -544,6 +545,108 @@ def test_game_tools_respect_permission_and_mode(tmp_path):
     assert pending.ok is True
     assert pending.data["status"] == "needs_confirmation"
     assert pending.data["pending_id"]
+
+
+def test_tts_endpoint_auth_and_wav(tmp_path):
+    settings = _enabled_settings()
+    service = GamingService(settings, data_dir=tmp_path / "gaming")
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    calls = []
+
+    async def fake_tts(text):
+        calls.append(text)
+        return b"RIFFfake-wav", "audio/wav"
+
+    service.set_tts(fake_tts, loop)
+    client, status = _register_http_client(service)
+    try:
+        unauthenticated = httpx.post(
+            status["url"] + "/v1/tts",
+            json={"text": "Oi"},
+            timeout=5,
+            trust_env=False,
+        )
+        assert unauthenticated.status_code == 401
+        response = client.post("/v1/tts", json={"text": "Oi, eu sou a Miko!"})
+        assert response.status_code == 200
+        assert response.content == b"RIFFfake-wav"
+        assert response.headers["content-type"].startswith("audio/wav")
+        assert calls[-1] == "Oi, eu sou a Miko!"
+        empty = client.post("/v1/tts", json={"text": "  "})
+        assert empty.status_code == 400
+
+        async def mp3_tts(text):
+            return b"ID3fake-mp3", "audio/mpeg"
+
+        service.set_tts(mp3_tts, loop)
+        unsupported = client.post("/v1/tts", json={"text": "Oi"})
+        assert unsupported.status_code == 400
+        assert "WAV" in unsupported.json()["error"]
+        service.set_tts(None, None)
+        unavailable = client.post("/v1/tts", json={"text": "Oi"})
+        assert unavailable.status_code == 400
+    finally:
+        client.close()
+        service.close()
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=3)
+        loop.close()
+
+
+def test_automation_chat_commands_and_summary(tmp_path):
+    settings = _enabled_settings()
+    service = GamingService(settings, data_dir=tmp_path / "gaming")
+    actions = [
+        {"id": "say", "risk": "none"},
+        {"id": "tend_crops", "risk": "low"},
+        {"id": "feed_animals", "risk": "low"},
+        {"id": "manage_chests", "risk": "low"},
+        {"id": "start_automation", "risk": "low"},
+        {"id": "stop_automation", "risk": "low"},
+    ]
+    service.register(
+        {
+            "client_id": "mc-auto",
+            "adapter": "minecraft-fabric",
+            "version": "0.2.0",
+            "game": "Minecraft Java",
+            "actions": actions,
+        }
+    )
+    service.set_mode("mc-auto", "virtual_player")
+    for text, expected in (
+        ("miko, cuida da plantação", "tend_crops"),
+        ("miko, alimenta os animais", "feed_animals"),
+        ("miko, organiza os baús", "manage_chests"),
+        ("miko, modo cuidador", "start_automation"),
+        ("miko, desliga a automação", "stop_automation"),
+    ):
+        result = service.handle(text)
+        assert result is not None and result.kind == "gaming", text
+        commands = service.pull_commands("mc-auto")
+        assert commands[-1]["action"] == expected
+    service.update_state(
+        "mc-auto",
+        {
+            "self": {"name": "Miko", "hp": 20, "food": 18},
+            "automation": {
+                "enabled": True,
+                "paused": False,
+                "task": "crop",
+                "chests": 2,
+                "stats": {"crops": 4, "animals": 2, "deposited": 16},
+            },
+        },
+    )
+    summary = service.state_summary("mc-auto")
+    assert "Automação: automação ligada" in summary
+    assert "tarefa crop" in summary
+    assert "2 baú(s)" in summary
+    block = service.prompt_block()
+    assert "Automação:" in block
+    assert "tend_crops" in block
 
 
 def test_gaming_api_routes_wiring(monkeypatch):

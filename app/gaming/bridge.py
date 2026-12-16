@@ -55,10 +55,9 @@ class _GamingHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         log.debug("gaming http: " + fmt, *args)
 
-    def _send(self, status: int, body: Any) -> None:
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
@@ -66,6 +65,10 @@ class _GamingHandler(BaseHTTPRequestHandler):
         self.end_headers()
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(data)
+
+    def _send(self, status: int, body: Any) -> None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, data, "application/json; charset=utf-8")
 
     def _read_json(self) -> Any:
         try:
@@ -135,6 +138,10 @@ class _GamingHandler(BaseHTTPRequestHandler):
                 return
             if not isinstance(body, dict):
                 raise GamingError("O corpo precisa ser um objeto JSON.")
+            if parts == ["v1", "tts"]:
+                data, mime = self.service.synthesize_speech(str(body.get("text") or ""))
+                self._send_bytes(200, data, mime)
+                return
             if parts == ["v1", "state"]:
                 self.service.update_state(str(body.get("client_id") or ""), body.get("state"))
                 self._send(200, {"ok": True})
