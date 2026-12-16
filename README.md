@@ -821,13 +821,14 @@ envia quando há conexão ociosa, respeita o intervalo mínimo (6 h), o limite d
 assuntos em aberto são alternados para não repetir sempre o mesmo. `GET /api/config` traz o
 status e `POST /api/proactive` salva as opções.
 
-### Casa inteligente local (Wi-Fi, MQTT e descoberta)
+### Casa inteligente local (Wi-Fi, MQTT, BLE e descoberta)
 
 O painel 🏠 controla aparelhos **na sua rede local**, sem nuvem e sem conta de fabricante.
 Cobre **HTTP local** (Shelly, Tasmota, HTTP genérico), **MQTT local**, **Kasa/Tapo local**
-(`python-kasa` opcional) e um simulador. A descoberta procura aparelhos UPnP (SSDP),
-Kasa/Tapo e brokers MQTT (`_mqtt._tcp.local.` via mDNS). Bluetooth LE e sensores/automações
-entram nas próximas fases.
+(`python-kasa` opcional), **Bluetooth LE** (`bleak` opcional, com allowlist de UUIDs) e um
+simulador. A descoberta procura aparelhos UPnP (SSDP), Kasa/Tapo, BLE (filtrado pela
+allowlist) e brokers MQTT (`_mqtt._tcp.local.` via mDNS). Sensores e automações entram nas
+próximas fases.
 
 **Como testar sem hardware**
 
@@ -918,17 +919,59 @@ que o adaptador seja usado. Limitações: o protocolo é de terceiros e pode mud
 a descoberta/ações dependem do modelo suportado pelo `python-kasa` (veja a lista oficial de
 dispositivos suportados).
 
+**Bluetooth LE local (opcional, `bleak`, allowlist por UUID)**
+
+```powershell
+pip install -r requirements-ble.txt
+```
+
+O BLE é **opt-in por allowlist**: em **🏠 Casa → Salvar BLE** (ou `home.ble_allowlist` no
+`settings.json`) informe os **UUIDs de serviços GATT** permitidos (UUID curto de 16/32 bits ou
+128 bits; a Miko normaliza). Allowlist vazia = BLE desativado, inclusive para descoberta/status.
+O adaptador `ble` só usa características fixas da configuração do aparelho — a LLM nunca escolhe
+UUID nem bytes livres — e recusa qualquer `service_uuid` fora da allowlist.
+
+Exemplo de configuração JSON de um sensor que lê temperatura (int16 little-endian com escala):
+
+```json
+{
+  "service_uuid": "181a",
+  "state_char_uuid": "2a6e",
+  "value_type": "int16le",
+  "scale": 0.01,
+  "state_key": "temperature"
+}
+```
+
+- **Leitura:** `state_char_uuid` (ou `characteristic_uuid`) é lida ao consultar o status.
+  `value_type`: `bool`, `uint8`, `int8`, `uint16/le`, `int16/le`, `uint32/le`, `int32/le`,
+  `float32/le`, `text` ou `json` (com `state_map`); `state_key` define o campo (`on`,
+  `brightness`, `temperature`, `humidity`, `value`…), com `scale`, `offset` e `unit` opcionais.
+- **Comandos (opcional):** configure `command_char_uuid`, `command_encoding`
+  (`hex`, `text`, `json` ou inteiro/float como `uint8`) e `command_payloads` por ação
+  (`on`, `off`, `toggle`, `brightness`), com `{value}`/`{action}` e `write_response`
+  (padrão `true`). Só ações configuradas são aceitas.
+- **Descoberta:** usa `BleakScanner` filtrando pelos `service_uuids` da allowlist; candidatos BLE
+  aparecem com **Usar BLE**, que preenche endereço e `service_uuid`, mas exigem que você complete
+  as características no JSON antes de adicionar. API: `POST /api/home/ble` com
+  `{"allowlist":["181a"]}` normaliza/salva a allowlist; `GET /api/home` mostra `ble.available` e
+  `ble.allowlist`.
+- **Limitações:** o protocolo GATT varia por modelo; não há pareamento/bonding automático nem
+  leitura contínua em segundo plano — o status é lido sob demanda (e o alcance depende do
+  adaptador Bluetooth do PC). `bleak` é MIT e continua opcional.
+
 **Descoberta na rede local**
 
 **🏠 Casa → Procurar dispositivos** (`POST /api/home/discover`) roda em paralelo SSDP/UPnP
-(porta 1900), Kasa/Tapo (`python-kasa`) e mDNS para brokers `_mqtt._tcp.local.` (usando
-`zeroconf` se instalado; caso contrário avisa e continua com os demais). Aparelhos reconhecidos
-como Shelly/Tasmota/Kasa/Tapo aparecem com botão **Adicionar**; os demais são listados como não
-reconhecidos (configure manualmente). Brokers encontrados aparecem com **Usar broker**, que
-preenche adaptador MQTT e endereço no formulário. A descoberta só lista candidatos — nada é
-cadastrado sem seu clique — e a busca da descrição UPnP só acessa URLs locais/privadas/allowlist.
-O tempo é ajustável em `home.discovery_timeout` (padrão 2 s); o resultado traz `devices`,
-`brokers`, `warnings`, `mqtt_available`, `kasa_available` e `message`.
+(porta 1900), Kasa/Tapo (`python-kasa`), BLE (`bleak`, se houver allowlist) e mDNS para brokers
+`_mqtt._tcp.local.` (usando `zeroconf` se instalado; caso contrário avisa e continua com os
+demais). Aparelhos reconhecidos como Shelly/Tasmota/Kasa/Tapo aparecem com botão **Adicionar**;
+os demais são listados como não reconhecidos (configure manualmente). Brokers encontrados
+aparecem com **Usar broker** e aparelhos BLE com **Usar BLE**, preenchendo o formulário. A
+descoberta só lista candidatos — nada é cadastrado sem seu clique — e a busca da descrição UPnP
+só acessa URLs locais/privadas/allowlist. O tempo é ajustável em `home.discovery_timeout`
+(padrão 2 s); o resultado traz `devices`, `brokers`, `warnings`, `mqtt_available`,
+`kasa_available`, `ble_available`, `ble_allowlist` e `message`.
 
 ### Fire TV Stick Lite (controle local via ADB)
 
@@ -1434,7 +1477,8 @@ app/
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
     adapters/mqtt.py  MQTT local opcional (paho-mqtt), state topics e comandos fixos
     adapters/kasa.py  Kasa/Tapo local opcional (python-kasa), credenciais e brilho
-    discovery.py  descoberta SSDP/UPnP, Kasa/Tapo e mDNS de brokers MQTT
+    adapters/ble.py   Bluetooth LE opcional (bleak), allowlist de UUIDs e GATT genérico
+    discovery.py  descoberta SSDP/UPnP, Kasa/Tapo, BLE e mDNS de brokers MQTT
     intents.py   comandos em português (determinísticos)
     service.py   permissões, confirmação, execução e auditoria
     adapters/firetv.py  Fire TV local via ADB (mídia, apps allowlist, status)
@@ -1469,11 +1513,12 @@ tests/
   O quality gate recusa frames escuros/desfocados e pede outra foto; no celular, a câmera
   traseira é o padrão (frontal para selfie, com botão de troca).
 - Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico), **MQTT local** (cliente
-  `paho-mqtt` opcional), **Kasa/Tapo local** (`python-kasa` opcional), simulador e descoberta
-  SSDP/UPnP + mDNS de brokers MQTT + Kasa/Tapo. A descoberta não cadastra sozinha; os tópicos
-  MQTT de cada aparelho ainda são configurados manualmente e a Kasa/Tapo depende dos modelos
-  suportados pelo `python-kasa`. Bluetooth LE e sensores/automações ficam para as próximas
-  fases.
+  `paho-mqtt` opcional), **Kasa/Tapo local** (`python-kasa` opcional), **Bluetooth LE**
+  (`bleak` opcional com allowlist de UUIDs), simulador e descoberta SSDP/UPnP + mDNS de brokers
+  MQTT + Kasa/Tapo + BLE. A descoberta não cadastra sozinha; os tópicos MQTT e as características
+  GATT BLE de cada aparelho ainda são configurados manualmente e a Kasa/Tapo depende dos modelos
+  suportados pelo `python-kasa`. O BLE lê o status sob demanda (sem monitoramento contínuo) e
+  depende do adaptador Bluetooth do PC. Sensores e automações ficam para as próximas fases.
 - Echo/Alexa usa o conector **opt-in na nuvem via AlexaPy** (não oficial, precisa de internet e
   conta Amazon; pode quebrar se a Amazon mudar a API). O provedor **Matter local** está apenas
   reservado no seletor/roadmap por enquanto.
@@ -1532,6 +1577,7 @@ tests/
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Casa inteligente - MQTT local (paho-mqtt opcional) e descoberta SSDP/UPnP + mDNS de brokers
 - [x] Casa inteligente - Kasa/Tapo local (python-kasa opcional) com credenciais por ambiente
+- [x] Casa inteligente - Bluetooth LE (bleak opcional) com allowlist de UUIDs e GATT genérico
 - [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
 - [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status, pareamento e controle remoto mobile)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
@@ -1544,7 +1590,6 @@ tests/
 
 ### Próximas etapas (ordem sugerida)
 
-- [ ] **Casa inteligente — Bluetooth LE**: `bleak` com allowlist por UUID.
 - [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push
       (incluindo “modo cinema” com luzes + Fire TV).
 - [ ] **Casa inteligente — Echo local via Matter (alternativa ao conector em nuvem)**: ponte
@@ -1583,6 +1628,6 @@ MIT para o código. Assets de terceiros mantêm suas licenças. Os modelos de vi
 Qwen 3.5 4B são Apache-2.0; os pesos do F5-TTS PT-BR usados só no benchmark
 (`firstpixel/F5-TTS-pt-br`) são CC-BY-NC-4.0 (não comerciais) e não são redistribuídos no
 repositório. O Qwen3-TTS 0.6B (Apache-2.0) também é usado só nos benchmarks e não é
-redistribuído no repositório. Dependências opcionais separadas: `paho-mqtt` (EPL-2.0/EDL-1.0)
-e `python-kasa` (GPL-3.0-or-later) não são embutidas no código MIT; instale-as só se usar os
-adaptadores correspondentes e respeite as licenças delas ao redistribuir.
+redistribuído no repositório. Dependências opcionais separadas: `paho-mqtt` (EPL-2.0/EDL-1.0),
+`python-kasa` (GPL-3.0-or-later) e `bleak` (MIT) não são embutidas no código MIT; instale-as só
+se usar os adaptadores correspondentes e respeite as licenças delas ao redistribuir.

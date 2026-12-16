@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .adapters.ble import normalize_allowlist as normalize_ble_allowlist
+from .adapters.ble import normalize_uuid as normalize_ble_uuid
 from .adapters.http import AdapterError, validate_local_url
 from .adapters.kasa import resolve_credentials as resolve_kasa_credentials
 from .registry import normalize
@@ -517,18 +519,104 @@ def discover_kasa(
     return devices, []
 
 
+def discover_ble(
+    timeout: float = 2.0,
+    *,
+    allowlist: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Procura aparelhos BLE anunciando serviços da allowlist (bleak opcional)."""
+    try:
+        cleaned = normalize_ble_allowlist(allowlist or [])
+    except ValueError as exc:
+        return [], [f"allowlist BLE inválida: {exc}"]
+    if not cleaned:
+        return [], []
+    try:
+        from bleak import BleakScanner
+    except ImportError:
+        return [], [
+            (
+                "Bluetooth LE indisponível: instale bleak "
+                "(requirements-ble.txt) para descobrir aparelhos BLE"
+            )
+        ]
+    wait = max(1.0, min(5.0, float(timeout)))
+
+    async def _run() -> Any:
+        return await BleakScanner.discover(
+            timeout=wait,
+            return_adv=True,
+            service_uuids=cleaned,
+        )
+
+    try:
+        found = asyncio.run(_run())
+    except Exception as exc:  # noqa: BLE001 - BLE é melhor esforço
+        return [], [f"BLE falhou: {exc}"]
+    if isinstance(found, dict):
+        items = list(found.items())
+    else:
+        items = [
+            (getattr(device, "address", ""), (device, None))
+            for device in (found or [])
+        ]
+    candidates: list[dict[str, Any]] = []
+    for key, item in items:
+        try:
+            device, adv = item
+        except (TypeError, ValueError):
+            continue
+        address = str(getattr(device, "address", "") or key or "").strip()
+        if not address:
+            continue
+        service_uuids: list[str] = []
+        for raw in getattr(adv, "service_uuids", []) or []:
+            with contextlib.suppress(ValueError):
+                service_uuids.append(normalize_ble_uuid(raw))
+        allowed = [item for item in service_uuids if item in cleaned]
+        if not allowed:
+            continue
+        name = str(
+            getattr(device, "name", "")
+            or getattr(adv, "local_name", "")
+            or f"BLE {address}"
+        ).strip()[:80]
+        candidates.append(
+            {
+                "type": "ble",
+                "source": "ble",
+                "name": name,
+                "description": "BLE · " + ", ".join(item[:8] for item in allowed),
+                "address": address,
+                "host": address,
+                "adapter": "ble",
+                "kind": "sensor",
+                "capabilities": ["status"],
+                "config": {"service_uuid": allowed[0]},
+                "service_uuids": service_uuids,
+                "allowed_uuids": allowed,
+                "rssi": getattr(adv, "rssi", None),
+                "supported": True,
+                "requires_config": True,
+                "already_known": False,
+            }
+        )
+    return candidates, []
+
+
 def discover(
     timeout: float = 2.0,
     *,
     allowlist: list[str] | None = None,
     allow_private: bool = True,
+    ble_allowlist: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Executa a descoberta local completa (SSDP + mDNS + Kasa/Tapo)."""
+    """Executa a descoberta local completa (SSDP + mDNS + Kasa/Tapo + BLE)."""
     warnings: list[str] = []
     devices: list[dict[str, Any]] = []
     brokers: list[dict[str, Any]] = []
     mdns_timeout = min(max(0.5, float(timeout)), 2.0)
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         futures = {
             "ssdp": executor.submit(
                 discover_ssdp,
@@ -548,6 +636,11 @@ def discover(
                 allowlist=allowlist,
                 allow_private=allow_private,
             ),
+            "ble": executor.submit(
+                discover_ble,
+                timeout=timeout,
+                allowlist=ble_allowlist,
+            ),
         }
         for name, future in futures.items():
             try:
@@ -565,6 +658,10 @@ def discover(
                 found_devices, kasa_warnings = result
                 devices.extend(found_devices)
                 warnings.extend(kasa_warnings)
+            elif name == "ble":
+                found_devices, ble_warnings = result
+                devices.extend(found_devices)
+                warnings.extend(ble_warnings)
 
     deduped: dict[str, dict[str, Any]] = {}
     for item in devices:

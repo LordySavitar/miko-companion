@@ -101,6 +101,7 @@ DEFAULTS: dict[str, Any] = {
         "timeout": 3.0,
         "fake_device_url": "http://127.0.0.1:8791",
         "discovery_timeout": 2.0,
+        "ble_allowlist": [],
     },
     "alexa": {
         "enabled": False,
@@ -322,6 +323,7 @@ class HomeConfig:
     timeout: float = 3.0
     fake_device_url: str = "http://127.0.0.1:8791"
     discovery_timeout: float = 2.0
+    ble_allowlist: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -777,6 +779,26 @@ class Settings:
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+
+    def save_home_ble_allowlist(self, allowlist: list[str]) -> list[str]:
+        """Persiste a allowlist BLE (UUIDs de serviços permitidos)."""
+        cleaned = [str(item).strip() for item in allowlist if str(item).strip()]
+        self.home.ble_allowlist = cleaned
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        block = raw.get("home")
+        if not isinstance(block, dict):
+            block = {}
+        block["ble_allowlist"] = cleaned
+        raw["home"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return cleaned
 
     def save_alexa(
         self,

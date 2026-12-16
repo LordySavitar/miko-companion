@@ -479,6 +479,10 @@ class HomeSceneIn(BaseModel):
     aliases: list[str] | None = None
 
 
+class HomeBleIn(BaseModel):
+    allowlist: list[str] = Field(default_factory=list)
+
+
 class AlexaConfigIn(BaseModel):
     enabled: bool | None = None
     provider: str | None = None
@@ -1989,6 +1993,17 @@ async def get_home_audit(limit: int = Query(50, ge=1, le=200)) -> dict[str, obje
 @app.post("/api/home/discover")
 async def discover_home() -> dict[str, object]:
     return await home.discover()
+
+
+@app.post("/api/home/ble")
+async def set_home_ble_allowlist(payload: HomeBleIn) -> dict[str, object]:
+    try:
+        cleaned = home.set_ble_allowlist(payload.allowlist)
+        settings.save_home_ble_allowlist(cleaned)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _broadcast_home()
+    return {"ok": True, "allowlist": cleaned, "state": home.snapshot()}
 
 
 @app.post("/api/home/simulator")

@@ -10,6 +10,9 @@
     discover: $("#homeDiscover"),
     refresh: $("#homeRefresh"),
     mqttStatus: $("#homeMqttStatus"),
+    bleStatus: $("#homeBleStatus"),
+    bleAllowlist: $("#homeBleAllowlist"),
+    bleSave: $("#homeBleSave"),
     discovered: $("#homeDiscovered"),
     pending: $("#homePending"),
     pendingText: $("#homePendingText"),
@@ -111,6 +114,7 @@
     renderAudit();
     renderPending();
     renderMqttStatus();
+    renderBleStatus();
     renderAlexa();
     if (el.remoteDialog && el.remoteDialog.open) renderRemoteStatus();
   }
@@ -447,6 +451,41 @@
     el.mqttStatus.textContent = text;
   }
 
+  function renderBleStatus() {
+    if (!el.bleStatus || !snapshot) return;
+    const ble = snapshot.ble || {};
+    const allowlist = Array.isArray(ble.allowlist) ? ble.allowlist : [];
+    if (el.bleAllowlist && document.activeElement !== el.bleAllowlist) {
+      el.bleAllowlist.value = allowlist.join(", ");
+    }
+    let text = ble.available
+      ? "BLE: bleak disponível"
+      : "BLE: instale requirements-ble.txt para usar Bluetooth LE";
+    text += allowlist.length
+      ? " · allowlist com " + allowlist.length + " UUID(s)"
+      : " · allowlist vazia (BLE desativado)";
+    el.bleStatus.textContent = text;
+  }
+
+  async function saveBleAllowlist() {
+    if (!el.bleAllowlist) return;
+    const allowlist = (el.bleAllowlist.value || "")
+      .split(/[,\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    try {
+      const data = await api("/api/home/ble", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allowlist }),
+      });
+      if (data.state) update(data.state);
+      notify("Allowlist BLE salva (" + (data.allowlist || []).length + " UUID(s)).");
+    } catch (err) {
+      notify("Não consegui salvar a allowlist BLE: " + err.message, "error");
+    }
+  }
+
   function stateText(device) {
     const state = device.state || {};
     const feminine = ["light", "plug", "lock"].includes(device.kind);
@@ -459,6 +498,10 @@
     if ("locked" in state) parts.push(state.locked ? "trancada" : "destrancada");
     if ("open" in state) parts.push(state.open ? "aberto" : "fechado");
     if (typeof state.temperature === "number") parts.push(state.temperature + " °C");
+    if (typeof state.humidity === "number") parts.push("umidade " + state.humidity + "%");
+    if ("value" in state && typeof state.value !== "boolean") {
+      parts.push(String(state.value) + (state.unit ? " " + state.unit : ""));
+    }
     if (state.current_app) parts.push("app " + state.current_app);
     if (state.online === false) parts.push("offline");
     return parts.join(" · ") || "sem estado";
@@ -751,6 +794,36 @@
       row.appendChild(node("span", "meta", metaParts.join(" · ")));
       if (candidate.already_known) {
         row.appendChild(node("span", "meta", "já cadastrado"));
+      } else if (candidate.type === "ble") {
+        const use = node("button", "primary", "Usar BLE");
+        use.type = "button";
+        use.title = "Preencher endereço e service_uuid; complete as características no JSON";
+        use.addEventListener("click", () => {
+          if (el.adapter) el.adapter.value = "ble";
+          if (el.address) el.address.value = candidate.address || "";
+          if (el.config) {
+            const uuids = Array.isArray(candidate.allowed_uuids)
+              ? candidate.allowed_uuids
+              : [];
+            el.config.value = JSON.stringify(
+              {
+                service_uuid: (uuids[0] || (candidate.config || {}).service_uuid || "").slice(0, 8),
+                state_char_uuid: "",
+                value_type: "uint8",
+                state_key: "value",
+                command_char_uuid: "",
+                command_encoding: "hex",
+                command_payloads: { on: "01", off: "00" },
+              },
+              null,
+              2
+            );
+          }
+          const add = el.dialog && el.dialog.querySelector(".home-add");
+          if (add) add.open = true;
+          notify("BLE preenchido. Complete service_uuid/state_char_uuid (e comando, se houver) e adicione.");
+        });
+        row.appendChild(use);
       } else if (candidate.supported) {
         const add = node("button", "primary", "Adicionar");
         add.type = "button";
@@ -901,6 +974,7 @@
   if (el.btnHome) el.btnHome.addEventListener("click", open);
   if (el.addSimulator) el.addSimulator.addEventListener("click", addSimulator);
   if (el.discover) el.discover.addEventListener("click", discover);
+  if (el.bleSave) el.bleSave.addEventListener("click", saveBleAllowlist);
   if (el.refresh) el.refresh.addEventListener("click", refresh);
   if (el.confirmYes) el.confirmYes.addEventListener("click", () => confirmAction(true));
   if (el.confirmNo) el.confirmNo.addEventListener("click", () => confirmAction(false));

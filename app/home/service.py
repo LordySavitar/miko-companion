@@ -13,6 +13,7 @@ from . import discovery, intents
 from .adapters import (
     TV_ACTIONS,
     AdapterError,
+    BleAdapter,
     FireTVAdapter,
     HttpAdapter,
     KasaAdapter,
@@ -50,6 +51,7 @@ class HomeService:
         firetv_adapter: FireTVAdapter | None = None,
         mqtt_adapter: MqttAdapter | None = None,
         kasa_adapter: KasaAdapter | None = None,
+        ble_adapter: BleAdapter | None = None,
     ) -> None:
         self.settings = settings.home
         self.registry = registry or Registry(DATA_DIR / "home.db")
@@ -73,6 +75,10 @@ class HomeService:
             allowlist=self.settings.allowlist,
             allow_private=self.settings.allow_private,
         )
+        self.ble = ble_adapter or BleAdapter(
+            timeout=max(5.0, float(self.settings.timeout) + 2.0),
+            allowlist=self.settings.ble_allowlist,
+        )
         self._pending: Pending | None = None
         self._lock: asyncio.Lock | None = None
         self._lock_loop: asyncio.AbstractEventLoop | None = None
@@ -93,6 +99,7 @@ class HomeService:
             "require_confirmation": self.settings.require_confirmation,
             "mqtt": self.mqtt.status_info(),
             "kasa": {"available": self.kasa.available()},
+            "ble": self.ble.status_info(),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -123,6 +130,7 @@ class HomeService:
             "require_confirmation": self.settings.require_confirmation,
             "mqtt": self.mqtt.status_info(),
             "kasa": {"available": self.kasa.available()},
+            "ble": self.ble.status_info(),
         }
 
     def _adapter_for(self, device: Device) -> Any:
@@ -132,6 +140,8 @@ class HomeService:
             return self.mqtt
         if device.adapter in ("kasa", "tapo"):
             return self.kasa
+        if device.adapter == "ble":
+            return self.ble
         return self.adapter
 
     def audit(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -271,6 +281,11 @@ class HomeService:
             parts.append("aberto" if state["open"] else "fechado")
         if isinstance(state.get("temperature"), (int, float)):
             parts.append(f"{state['temperature']} °C")
+        if isinstance(state.get("humidity"), (int, float)):
+            parts.append(f"umidade {state['humidity']}%")
+        if "value" in state and not isinstance(state["value"], bool):
+            unit = str(state.get("unit") or "").strip()
+            parts.append(f"{state['value']} {unit}".strip())
         if state.get("current_app"):
             parts.append(f"app {state['current_app']}")
         if state.get("online") is False:
@@ -558,11 +573,19 @@ class HomeService:
             timeout,
             allowlist=self.settings.allowlist,
             allow_private=self.settings.allow_private,
+            ble_allowlist=self.settings.ble_allowlist,
         )
         discovery.mark_known(result, self.registry.list_devices())
         result["mqtt_available"] = self.mqtt.available()
         result["kasa_available"] = self.kasa.available()
+        result["ble_available"] = self.ble.available()
+        result["ble_allowlist"] = self.ble.allowlist
         return result
+
+    def set_ble_allowlist(self, values: list[str]) -> list[str]:
+        cleaned = self.ble.set_allowlist(values)
+        self.settings.ble_allowlist = cleaned
+        return cleaned
 
     def close(self) -> None:
         self.mqtt.close()

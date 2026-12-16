@@ -900,6 +900,11 @@
       <button type="button" id="homeRefresh">Atualizar</button>
     </div>
     <p class="hint" id="homeMqttStatus">MQTT: —</p>
+    <div class="home-inline-form">
+      <input id="homeBleAllowlist" aria-label="Allowlist BLE" placeholder="UUIDs de serviço BLE permitidos, separados por vírgula (ex.: 181a, 0000ffe0-...)">
+      <button type="button" id="homeBleSave">Salvar BLE</button>
+    </div>
+    <p class="hint" id="homeBleStatus">BLE: —</p>
     <div id="homeDiscovered" class="home-discovered" hidden></div>
     <div id="homePending" class="home-pending" hidden>
       <span id="homePendingText"></span>
@@ -997,11 +1002,12 @@
             <option value="tasmota">Tasmota</option>
             <option value="http">HTTP genérico</option>
             <option value="kasa">Kasa / Tapo (local)</option>
+            <option value="ble">Bluetooth LE (bleak)</option>
             <option value="mqtt">MQTT (broker local)</option>
             <option value="firetv">Fire TV (ADB local)</option>
           </select>
         </label>
-        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50, IP Kasa/Tapo, mqtt://192.168.0.10:1883 ou IP do Fire TV"></label>
+        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50, IP Kasa/Tapo, endereço BLE, mqtt://192.168.0.10:1883 ou IP do Fire TV"></label>
         <label>Apelidos <input id="homeAliases" placeholder="luz da sala, abajur"></label>
         <label class="home-config-label">Configuração JSON (HTTP genérico / apps do Fire TV / tópicos MQTT)
           <textarea id="homeConfig" rows="3" spellcheck="false"
@@ -1013,6 +1019,10 @@
           (segredos no <code>.env</code>). Ex.: endereço <code>mqtt://127.0.0.1:1883</code>.
           Kasa/Tapo: instale <code>requirements-kasa.txt</code>; aparelhos que pedem conta usam
           <code>MIKO_KASA_USERNAME</code>/<code>MIKO_KASA_PASSWORD</code> no <code>.env</code>.
+          BLE: instale <code>requirements-ble.txt</code>, adicione o UUID do serviço na allowlist
+          acima e configure <code>service_uuid</code>, <code>state_char_uuid</code>,
+          <code>value_type</code>/<code>state_key</code> e, para comandos,
+          <code>command_char_uuid</code>/<code>command_payloads</code>.
         </p>
         <button type="submit" class="primary">Adicionar</button>
       </form>

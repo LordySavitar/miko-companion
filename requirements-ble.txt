@@ -1,0 +1,4 @@
+# Casa inteligente — Bluetooth LE local (bleak, MIT).
+# Dependência opcional e separada; instale com: pip install -r requirements-ble.txt
+bleak>=0.22
+-r requirements.txt
