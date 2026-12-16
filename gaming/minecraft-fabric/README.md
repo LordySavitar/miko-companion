@@ -21,7 +21,7 @@ cd gaming\minecraft-fabric
 .\gradlew.bat build
 ```
 
-O jar sai em `build\libs\miko-bridge-0.1.0.jar`. Copie-o (junto com o Fabric API e o
+O jar sai em `build\libs\miko-bridge-0.1.1.jar`. Copie-o (junto com o Fabric API e o
 Carpet) para a pasta `mods` do seu perfil Fabric 1.21.1. O Gradle baixa o Minecraft e
 as dependências na primeira execução; não é necessário para quem só usa o jar pronto.
 
@@ -57,6 +57,12 @@ Na primeira execução o mod cria `config/miko-bridge.json` no diretório do jog
 O token fica em `data/gaming/bridge.json` na pasta da Miko (fora do git) e pode ser
 rotacionado no painel; depois de rotacionar, atualize o `miko-bridge.json` e reinicie
 o mundo.
+
+Mensagens no chat do Minecraft que chamam `Miko`/`@miko`/`Miko, ...` são enviadas com
+`sender`/`message`/`mention` no evento; a Miko responde no próprio chat do jogo (via
+`say`) e pode executar as ações allowlist conforme o modo. Se o comando `/player`
+falhar (Carpet ausente ou `commandPlayer` desligado), o mod registra um evento
+`command_error` no painel e no log em vez de fingir sucesso.
 
 ## Ações disponíveis (allowlist)
 

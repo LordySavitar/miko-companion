@@ -75,6 +75,17 @@ TASK_HINTS = (
     "acender",
     "ajuste",
     "ajustar",
+    "inventário",
+    "inventario",
+    "no jogo",
+    "no minecraft",
+    "me segue",
+    "me siga",
+    "vem aqui",
+    "ataca",
+    "zumbi",
+    "hostil",
+    "pega os itens",
 )
 
 # Continuações curtas depois de uma oferta da Miko ("Quer que eu leia...?").

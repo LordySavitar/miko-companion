@@ -96,11 +96,13 @@ def _context_blocks(
     style: str,
     relationship: str,
     conversation_summary: str,
+    gaming_context: str = "",
 ) -> list[tuple[str, bool]]:
     return [
         (settings.persona_text(), False),
         (style, False),
         (_tools_block(settings), False),
+        (gaming_context, True),
         (relationship, True),
         (_summary_block(conversation_summary), True),
         (_facts_block(facts), True),
@@ -142,6 +144,7 @@ def build_system(
     style: str = "",
     relationship: str = "",
     conversation_summary: str = "",
+    gaming_context: str = "",
 ) -> str:
     blocks = _context_blocks(
         settings,
@@ -152,6 +155,7 @@ def build_system(
         style,
         relationship,
         conversation_summary,
+        gaming_context,
     )
     return "".join(text for text, _optional in blocks if text)
 
@@ -167,6 +171,7 @@ def build_messages(
     relationship: str = "",
     conversation_summary: str = "",
     context_budget_tokens: int | None = None,
+    gaming_context: str = "",
 ) -> list[dict[str, str]]:
     messages = [
         {"role": "user" if turn.role == "user" else "assistant", "content": turn.content}
@@ -182,6 +187,7 @@ def build_messages(
             style,
             relationship,
             conversation_summary,
+            gaming_context,
         )
         return [{"role": "system", "content": system}] + messages
 
@@ -195,6 +201,7 @@ def build_messages(
         style,
         relationship,
         conversation_summary,
+        gaming_context,
     )
 
     def total_tokens() -> int:

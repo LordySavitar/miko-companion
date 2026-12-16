@@ -22,7 +22,7 @@ import org.slf4j.LoggerFactory;
 
 public final class MikoBridgeClient {
     private static final Logger LOGGER = LoggerFactory.getLogger("miko-bridge");
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.1.1";
     private static final Gson GSON = new Gson();
 
     private final MikoConfig config;

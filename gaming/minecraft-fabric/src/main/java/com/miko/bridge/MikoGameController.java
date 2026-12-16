@@ -67,6 +67,7 @@ public final class MikoGameController {
     private int lastHp = -1;
     private boolean lastFakePresent = false;
     private boolean warnedSpawn = false;
+    private boolean warnedCommand = false;
     private boolean loggedDeath = false;
     private final Deque<String> recentChat = new ArrayDeque<>();
     private final Map<String, String> itemAliases = Map.ofEntries(
@@ -127,7 +128,24 @@ public final class MikoGameController {
             clean = clean.substring(0, 200);
         }
         rememberChat("<" + name + "> " + clean);
-        emitEvent("chat", "<" + name + ">: " + clean);
+        boolean mention = mentionsMiko(clean);
+        JsonObject data = new JsonObject();
+        data.addProperty("sender", name);
+        data.addProperty("message", clean);
+        data.addProperty("mention", mention);
+        JsonObject event = new JsonObject();
+        event.addProperty("type", mention ? "chat_mention" : "chat");
+        event.addProperty("text", "<" + name + ">: " + clean);
+        event.add("data", data);
+        bridge.queueEvent(event);
+    }
+
+    private static boolean mentionsMiko(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.matches("(?s).*(^|[^a-z0-9])@?miko([^a-z0-9]|$).*");
     }
 
     public void onServerTick(MinecraftServer server) {
@@ -610,21 +628,52 @@ public final class MikoGameController {
         }
     }
 
-    private void runPlayer(String arguments) {
+    private boolean runPlayer(String arguments) {
         if (server == null) {
-            return;
+            return false;
         }
+        final boolean[] success = {false};
+        final int[] resultCode = {0};
         CommandSourceStack source = server.createCommandSourceStack()
             .withPermission(4)
-            .withSuppressedOutput();
+            .withSuppressedOutput()
+            .withCallback((ok, result) -> {
+                success[0] = ok;
+                resultCode[0] = result;
+            });
         try {
             server.getCommands().performPrefixedCommand(
                 source,
                 "player " + config.fakePlayerName + " " + arguments
             );
         } catch (Exception exc) {
-            LOGGER.debug("Falha no comando /player {}: {}", arguments, exc.getMessage());
+            LOGGER.warn("Falha no comando /player {}: {}", arguments, exc.getMessage());
+            reportCommandFailure(arguments, exc.getMessage());
+            return false;
         }
+        if (!success[0]) {
+            LOGGER.warn(
+                "Comando /player {} não teve sucesso (resultado {}). O Carpet está ativo e /carpet commandPlayer true?",
+                arguments,
+                resultCode[0]
+            );
+            reportCommandFailure(arguments, "resultado " + resultCode[0]);
+            return false;
+        }
+        warnedCommand = false;
+        return true;
+    }
+
+    private void reportCommandFailure(String arguments, String detail) {
+        if (warnedCommand) {
+            return;
+        }
+        warnedCommand = true;
+        emitEvent(
+            "command_error",
+            "Não consegui executar /player " + config.fakePlayerName + " " + arguments
+                + " (" + detail + "). Verifique o Carpet Mod e /carpet commandPlayer true."
+        );
     }
 
     private ServerPlayer ensureFakePlayer(ServerPlayer anchor, boolean announceError) {

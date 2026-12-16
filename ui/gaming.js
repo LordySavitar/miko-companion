@@ -8,6 +8,7 @@
     btn: $("#btnGaming"),
     status: $("#gamingStatus"),
     enabled: $("#gamingEnabled"),
+    agentPermission: $("#gamingAgentPermission"),
     mode: $("#gamingMode"),
     port: $("#gamingPort"),
     save: $("#gamingSave"),
@@ -68,6 +69,9 @@
     if (el.status) el.status.textContent = snapshot.message || "—";
     if (el.enabled && document.activeElement !== el.enabled) {
       el.enabled.checked = Boolean(snapshot.enabled);
+    }
+    if (el.agentPermission && document.activeElement !== el.agentPermission) {
+      el.agentPermission.checked = Boolean(snapshot.agent_permission);
     }
     if (el.mode && document.activeElement !== el.mode) {
       el.mode.value = snapshot.default_mode || "coach";
@@ -344,6 +348,7 @@
           enabled: Boolean(el.enabled && el.enabled.checked),
           mode: (el.mode && el.mode.value) || "coach",
           bridge_port: Number(el.port && el.port.value) || 8781,
+          agent_permission: Boolean(el.agentPermission && el.agentPermission.checked),
         }),
       });
       if (data.state) update(data.state);
@@ -485,6 +490,13 @@
   }
 
   if (el.btn) el.btn.addEventListener("click", open);
+  if (el.enabled) {
+    el.enabled.addEventListener("change", () => {
+      if (el.enabled.checked && el.agentPermission) {
+        el.agentPermission.checked = true;
+      }
+    });
+  }
   if (el.save) el.save.addEventListener("click", saveConfig);
   if (el.tokenCopy) el.tokenCopy.addEventListener("click", copyToken);
   if (el.tokenRotate) el.tokenRotate.addEventListener("click", rotateToken);

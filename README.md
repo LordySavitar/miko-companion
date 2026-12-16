@@ -1097,6 +1097,20 @@ serve para testar tudo sem abrir um jogo.
   `medium`/`high` pedem confirmação. `stop` funciona em qualquer modo (parada de
   emergência) e o botão **Parar tudo** limpa a fila/pendências e manda `stop`.
 
+**Chat do jogo e consciência da Miko:** quando um jogador chama `Miko`, `@miko` ou
+`Miko, ...` no chat do Minecraft, o mod envia um evento estruturado; a Miko responde
+no próprio chat do jogo (via `say`) e aparece no feed/auditoria. Comandos diretos
+(`me segue`, `vem aqui`, `para`, `fala ...`, etc.) usam o parser determinístico;
+perguntas livres passam pela LLM com o **contexto do jogo** (estado, modo, ações) e
+**somente as ferramentas `game_*`** — sem acesso a arquivo/casa/write, mesmo que
+essas permissões estejam ligadas no agente. No modo Narrar ela não manda comandos ao
+jogo. O prompt principal também recebe um bloco `Modo Gaming` quando há sessão ativa,
+então a Miko sabe que pode interagir com o jogo no chat normal. Para o agente usar
+`game_state/game_action/game_say` no chat principal, marque **“Permitir que o agente
+da Miko use as ferramentas de jogo no chat (permissão game)”** no painel 🎮 (ou em
+Configurações → Permissões do agente); sem isso, os comandos `miko, ...` e o chat do
+jogo continuam funcionando, mas o agente bloqueia essas ferramentas.
+
 **Protocolo da ponte** (para mods/scripts; todos com `X-Miko-Token`):
 
 - `POST /v1/register` — `client_id`, `adapter`, `version`, `game` e `actions`
@@ -1122,13 +1136,15 @@ a permissão opt-in **`game`** (checkbox em Configurações) e as ferramentas `g
 **Minecraft Java 1.21.1 (mod Fabric `Miko Bridge`):** o mod fica em
 `gaming/minecraft-fabric/` e precisa de **Fabric API** e **Carpet Mod** (para o comando
 `/player`/fake player; nenhum dos dois vem embutido). Compile com
-`.\gradlew.bat build` naquela pasta, copie `build\libs\miko-bridge-0.1.0.jar` para
+`.\gradlew.bat build` naquela pasta, copie `build\libs\miko-bridge-0.1.1.jar` para
 `mods`, cole o token do painel em `config/miko-bridge.json` e entre no mundo: o mod
 spawna o fake player **Miko** ao lado do jogador (nunca controla o personagem do
 jogador). Ações: `say`, `follow_player`, `come_here`, `stop`, `guard_area`,
 `collect_nearby_items`, `attack_hostile`, `use_item`, `place_block` e `break_block`
-(risco alto, com confirmação). O movimento é simples (linha reta, pula em colisão, sem
-pathfinding avançado). Detalhes, build e limitações em
+(risco alto, com confirmação). O mod detecta citações a `Miko`/`@miko` no chat e manda
+`sender`/`message`/`mention`; falhas do comando `/player` geram evento `command_error`
+/aviso no log. O movimento é simples (linha reta, pula em colisão, sem pathfinding
+avançado). Detalhes, build e limitações em
 [`gaming/minecraft-fabric/README.md`](gaming/minecraft-fabric/README.md).
 
 Próximas fases do Modo Gaming (ainda não implementadas): bot Lua P2 no Snes9x-rr

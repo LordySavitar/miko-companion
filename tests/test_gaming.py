@@ -343,6 +343,155 @@ def test_bridge_http_end_to_end(tmp_path):
     assert service.snapshot()["bridge"]["running"] is False
 
 
+def test_chat_mentions_enqueue_turns_and_prompt_block(tmp_path):
+    settings = _enabled_settings()
+    service = GamingService(settings, data_dir=tmp_path / "gaming")
+    registered = service.register(
+        {
+            "client_id": "mc-chat",
+            "adapter": "minecraft-fabric",
+            "version": "0.1.1",
+            "game": "Minecraft Java",
+            "actions": [
+                {"id": "say", "risk": "none"},
+                {"id": "follow_player", "risk": "low"},
+            ],
+        }
+    )
+    assert registered["mode"] == "coach"
+    # structured mention event from the mod (new format)
+    service.add_events(
+        "mc-chat",
+        [
+            {
+                "type": "chat_mention",
+                "text": "<OMelisao>: Miko, me segue",
+                "data": {
+                    "sender": "OMelisao",
+                    "message": "Miko, me segue",
+                    "mention": True,
+                },
+            }
+        ],
+    )
+    turns = service.pop_game_turns()
+    assert len(turns) == 1
+    assert turns[0]["session_id"] == "mc-chat"
+    assert turns[0]["sender"] == "OMelisao"
+    assert turns[0]["message"] == "Miko, me segue"
+    assert service.pop_game_turns() == []
+    # old format without data still detects mention by text
+    service.add_events("mc-chat", [{"type": "chat", "text": "<OMelisao>: Miko?"}])
+    turns = service.pop_game_turns()
+    assert len(turns) == 1 and turns[0]["message"] == "Miko?"
+    # non-mention and messages from Miko herself do not create turns
+    service.add_events(
+        "mc-chat",
+        [
+            {"type": "chat", "text": "<OMelisao>: vamos jogar", "data": {"sender": "OMelisao", "message": "vamos jogar", "mention": False}},
+            {"type": "chat_mention", "text": "<Miko>: oi", "data": {"sender": "Miko", "message": "Miko, oi", "mention": True}},
+        ],
+    )
+    assert service.pop_game_turns() == []
+    # duplicate mention spam within cooldown is ignored
+    event = {
+        "type": "chat_mention",
+        "data": {"sender": "OMelisao", "message": "Miko, vem aqui", "mention": True},
+    }
+    service.add_events("mc-chat", [event])
+    service.add_events("mc-chat", [event])
+    assert len(service.pop_game_turns()) == 1
+    # narrator mode does not respond/act in game turns
+    service.set_mode("mc-chat", "narrator")
+    service.add_events(
+        "mc-chat",
+        [
+            {
+                "type": "chat_mention",
+                "data": {"sender": "OMelisao", "message": "Miko, para?", "mention": True},
+            }
+        ],
+    )
+    assert service.pop_game_turns() == []
+    service.set_mode("mc-chat", "coach")
+
+    summary = service.state_summary("mc-chat")
+    assert "Minecraft Java" in summary
+    block = service.prompt_block()
+    assert "Modo Gaming" in block
+    assert "Minecraft Java" in block
+    assert "permissão game" in block
+    settings.agent.allowed_permissions = ["read", "memory", "game"]
+    assert "estão liberadas" in service.prompt_block()
+    assert service.handle("@miko, me segue") is not None
+    outcome = service.snapshot()
+    assert outcome["agent_permission"] is True
+    assert outcome["pending_turns"] in (0, 1)
+
+
+def test_game_turn_processor_answers_in_chat(tmp_path, monkeypatch):
+    settings = _enabled_settings()
+    service = GamingService(settings, data_dir=tmp_path / "gaming")
+    service.start_fake()
+    service.set_mode(None, "virtual_player")
+    monkeypatch.setattr(main, "gaming", service)
+    monkeypatch.setattr(main.settings.gaming, "enabled", True)
+    asyncio.run(
+        main._process_game_turn(
+            {"session_id": "fake", "sender": "OMelisao", "message": "Miko, me segue"}
+        )
+    )
+    snapshot = service.snapshot()
+    assert snapshot["active"]["state"]["self"]["following"] is True
+    feed_texts = [item["text"] for item in snapshot["active"]["feed"]]
+    assert any("seguindo" in text.lower() for text in feed_texts)
+    assert any("Beleza, tô te seguindo!" in text for text in feed_texts)
+    assert any(
+        item["action"] == "say" and item["status"] == "executed"
+        for item in snapshot["audit"]
+    )
+
+    async def fake_llm(session_id, sender, message):
+        return "Consigo sim, " + sender + "!"
+
+    monkeypatch.setattr(main, "_game_llm_reply", fake_llm)
+    asyncio.run(
+        main._process_game_turn(
+            {"session_id": "fake", "sender": "OMelisao", "message": "Miko?"}
+        )
+    )
+    feed_texts = [item["text"] for item in service.snapshot()["active"]["feed"]]
+    assert any("Consigo sim, OMelisao!" in text for text in feed_texts)
+
+    # say command from game chat is not echoed twice
+    service.set_mode(None, "coach")
+    asyncio.run(
+        main._process_game_turn(
+            {
+                "session_id": "fake",
+                "sender": "OMelisao",
+                "message": "Miko, fala que chegou",
+            }
+        )
+    )
+    snapshot = service.snapshot()
+    assert snapshot["active"]["state"]["chat"][-1] == "Miko: chegou"
+    assert sum(
+        1 for item in snapshot["active"]["feed"] if "Miko disse no jogo: “chegou”" in item["text"]
+    ) == 1
+    # mode change command works via game chat turn
+    asyncio.run(
+        main._process_game_turn(
+            {
+                "session_id": "fake",
+                "sender": "OMelisao",
+                "message": "Miko, modo jogador virtual",
+            }
+        )
+    )
+    assert service.snapshot()["active"]["mode"] == "virtual_player"
+
+
 def test_unknown_session_bridge_error_and_token_rotation(tmp_path):
     settings = _enabled_settings()
     service = GamingService(settings, data_dir=tmp_path / "gaming")
@@ -452,15 +601,33 @@ def test_gaming_api_routes_wiring(monkeypatch):
         calls["save"] = kwargs
 
     monkeypatch.setattr(main.settings, "save_gaming", fake_save)
+    base_perms = list(main.settings.agent.allowed_permissions or [])
+
+    def fake_save_perms(perms):
+        calls["perms"] = list(perms)
+        return list(perms)
+
+    monkeypatch.setattr(main.settings, "save_agent_permissions", fake_save_perms)
     client = TestClient(main.app)
     assert client.get("/api/gaming").json()["enabled"] is True
     response = client.post(
         "/api/gaming/config",
-        json={"enabled": True, "mode": "virtual_player", "bridge_port": 8899},
+        json={
+            "enabled": True,
+            "mode": "virtual_player",
+            "bridge_port": 8899,
+            "agent_permission": True,
+        },
     )
     assert response.status_code == 200
     assert calls["save"]["mode"] == "virtual_player"
     assert calls["sync"] is True
+    assert "game" in calls["perms"]
+    assert set(base_perms).issubset(set(calls["perms"]))
+    response = client.post("/api/gaming/config", json={"agent_permission": False})
+    assert response.status_code == 200
+    assert "game" not in calls["perms"]
+    assert (set(base_perms) - {"game"}).issubset(set(calls["perms"]))
     assert client.post("/api/gaming/mode", json={"mode": "copilot"}).status_code == 200
     assert calls["mode"] == (None, "copilot")
     assert (
