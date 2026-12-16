@@ -192,9 +192,120 @@ ROUND2_VOICES: list[dict] = [
     },
 ]
 
+ROUND3_VOICES: list[dict] = [
+    {
+        "id": "00_ref_20_ravena_mais_sopro",
+        "label": "Ref. Ravena + sopro/calor (rodada 2)",
+        "description": "Favorita da rodada 2",
+        "weights": {"pf_dora": 0.52, "af_nicole": 0.33, "af_kore": 0.15},
+        "speed": 1.00,
+    },
+    {
+        "id": "01_ref_22_ravena_sensual",
+        "label": "Ref. Ravena sensual (rodada 2)",
+        "description": "Favorita da rodada 2",
+        "weights": {"pf_dora": 0.48, "af_nicole": 0.27, "if_sara": 0.15, "af_kore": 0.10},
+        "speed": 1.00,
+    },
+    {
+        "id": "02_ref_30_akali_mais_sopro",
+        "label": "Ref. Akali + sopro (rodada 2)",
+        "description": "Favorita da rodada 2",
+        "weights": {"pf_dora": 0.58, "af_aoede": 0.17, "af_sky": 0.10, "af_nicole": 0.15},
+        "speed": 1.06,
+    },
+    {
+        "id": "03_ref_32_akali_sensual",
+        "label": "Ref. Akali sensual (rodada 2)",
+        "description": "Favorita da rodada 2",
+        "weights": {
+            "pf_dora": 0.55,
+            "af_aoede": 0.15,
+            "af_sky": 0.10,
+            "af_nicole": 0.12,
+            "if_sara": 0.08,
+        },
+        "speed": 1.05,
+    },
+    {
+        "id": "10_ravena_sopro_plus",
+        "label": "Ravena + sopro/calor Plus",
+        "description": "Mais sopro e um pouco mais lenta que a favorita",
+        "weights": {"pf_dora": 0.50, "af_nicole": 0.35, "af_kore": 0.15},
+        "speed": 0.98,
+    },
+    {
+        "id": "11_ravena_sensual_plus",
+        "label": "Ravena sensual Plus",
+        "description": "Mais if_sara e af_nicole, timbre mais latino e íntimo",
+        "weights": {"pf_dora": 0.45, "af_nicole": 0.28, "if_sara": 0.17, "af_kore": 0.10},
+        "speed": 1.00,
+    },
+    {
+        "id": "20_akali_sopro_plus",
+        "label": "Akali + sopro Plus",
+        "description": "Mais sopro e ritmo um pouco mais cadenciado",
+        "weights": {"pf_dora": 0.55, "af_aoede": 0.17, "af_sky": 0.10, "af_nicole": 0.18},
+        "speed": 1.04,
+    },
+    {
+        "id": "21_akali_sensual_plus",
+        "label": "Akali sensual Plus",
+        "description": "Mais af_nicole e if_sara, atitude punk mais sedosa",
+        "weights": {
+            "pf_dora": 0.52,
+            "af_aoede": 0.15,
+            "af_sky": 0.10,
+            "af_nicole": 0.13,
+            "if_sara": 0.10,
+        },
+        "speed": 1.03,
+    },
+    {
+        "id": "30_miko_hibrida_equilibrada",
+        "label": "Miko híbrida equilibrada",
+        "description": "Ponte entre Ravena sensual e Akali + sopro",
+        "weights": {
+            "pf_dora": 0.52,
+            "af_nicole": 0.26,
+            "af_aoede": 0.10,
+            "if_sara": 0.07,
+            "af_sky": 0.05,
+        },
+        "speed": 1.03,
+    },
+    {
+        "id": "31_miko_hibrida_sensual",
+        "label": "Miko híbrida sensual",
+        "description": "Mais sopro e toque latino, com um resto de brilho jovem",
+        "weights": {
+            "pf_dora": 0.50,
+            "af_nicole": 0.26,
+            "if_sara": 0.12,
+            "af_aoede": 0.08,
+            "af_sky": 0.04,
+        },
+        "speed": 1.02,
+    },
+    {
+        "id": "32_miko_hibrida_punk",
+        "label": "Miko híbrida punk",
+        "description": "Mais atitude de Akali, sem perder o sopro sensual",
+        "weights": {
+            "pf_dora": 0.54,
+            "af_nicole": 0.20,
+            "af_aoede": 0.12,
+            "if_sara": 0.06,
+            "af_sky": 0.08,
+        },
+        "speed": 1.06,
+    },
+]
+
 ROUNDS: dict[str, list[dict]] = {
     "1": ROUND1_VOICES,
     "2": ROUND2_VOICES,
+    "3": ROUND3_VOICES,
 }
 
 LINES: list[dict] = [
@@ -253,18 +364,24 @@ def seconds_of(path: Path) -> float:
 def write_html(
     path: Path, rows: list[dict], voices: list[dict], *, round_id: str = "1"
 ) -> None:
-    if round_id == "1":
-        intro = (
+    intros = {
+        "1": (
             "Blends gerados localmente com fonemas pt-BR (<code>lang=\"pt-br\"</code>). "
             "Escute as três falas de cada opção e escolha 2–3 favoritas. A primeira é a "
             "voz atual (<code>pf_dora</code>) para comparação."
-        )
-    else:
-        intro = (
+        ),
+        "2": (
             "Rodada 2 — refinamento das favoritas (Ravena BR, Akali BR e Miko gótica) "
             "com mais sopro, timbre mais grave e ritmo mais lento para buscar um tom "
             "mais rouco e sensual. As três primeiras são as referências da rodada 1."
-        )
+        ),
+        "3": (
+            "Rodada 3 — refinamento das quatro favoritas da rodada 2 (Ravena + sopro/calor, "
+            "Ravena sensual, Akali + sopro e Akali sensual), com versões Plus e três "
+            "híbridas Miko que misturam as duas direções."
+        ),
+    }
+    intro = intros.get(round_id, f"Rodada {round_id} — audição de vozes Kokoro.")
     by_voice: dict[str, list[dict]] = {}
     for row in rows:
         by_voice.setdefault(row["voice_id"], []).append(row)
