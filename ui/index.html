@@ -996,11 +996,12 @@
             <option value="shelly">Shelly</option>
             <option value="tasmota">Tasmota</option>
             <option value="http">HTTP genérico</option>
+            <option value="kasa">Kasa / Tapo (local)</option>
             <option value="mqtt">MQTT (broker local)</option>
             <option value="firetv">Fire TV (ADB local)</option>
           </select>
         </label>
-        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50, mqtt://192.168.0.10:1883 ou IP do Fire TV"></label>
+        <label>Endereço <input id="homeAddress" placeholder="http://192.168.0.50, IP Kasa/Tapo, mqtt://192.168.0.10:1883 ou IP do Fire TV"></label>
         <label>Apelidos <input id="homeAliases" placeholder="luz da sala, abajur"></label>
         <label class="home-config-label">Configuração JSON (HTTP genérico / apps do Fire TV / tópicos MQTT)
           <textarea id="homeConfig" rows="3" spellcheck="false"
@@ -1010,6 +1011,8 @@
           MQTT: use <code>state_topic</code>, <code>command_topic</code>, <code>state_map</code>,
           <code>payload_on/off</code>, <code>brightness_payload</code> e <code>password_env</code>
           (segredos no <code>.env</code>). Ex.: endereço <code>mqtt://127.0.0.1:1883</code>.
+          Kasa/Tapo: instale <code>requirements-kasa.txt</code>; aparelhos que pedem conta usam
+          <code>MIKO_KASA_USERNAME</code>/<code>MIKO_KASA_PASSWORD</code> no <code>.env</code>.
         </p>
         <button type="submit" class="primary">Adicionar</button>
       </form>

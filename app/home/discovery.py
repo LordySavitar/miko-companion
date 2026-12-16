@@ -7,18 +7,21 @@ resultados são apenas candidatos; o usuário decide o que cadastrar no painel.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import ipaddress
 import logging
 import socket
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
 from .adapters.http import AdapterError, validate_local_url
+from .adapters.kasa import resolve_credentials as resolve_kasa_credentials
 from .registry import normalize
 
 log = logging.getLogger("miko.home.discovery")
@@ -400,44 +403,187 @@ def discover_mdns_brokers(
     return brokers, []
 
 
+def _kasa_candidate(
+    host: str,
+    device: Any,
+    *,
+    allowlist: list[str] | None = None,
+    allow_private: bool = True,
+) -> dict[str, Any] | None:
+    if not _local_ip_allowed(host, allowlist, allow_private):
+        return None
+    alias = str(getattr(device, "alias", "") or "").strip()
+    model = str(getattr(device, "model", "") or "").strip()
+    dtype = getattr(device, "device_type", None)
+    dtype_value = str(getattr(dtype, "value", "") or dtype or "").lower()
+    dtype_name = str(getattr(dtype, "name", "") or "").lower()
+    modules = getattr(device, "modules", None) or {}
+    keys = {str(key).lower() for key in modules}
+    has_brightness = bool(keys & {"light", "brightness", "dimmer", "iotdimmer"})
+    light_types = {"bulb", "lightstrip", "dimmer", "wallswitch"}
+    plug_types = {"plug", "strip", "stripsocket"}
+    if dtype_value in light_types or dtype_value.endswith("bulb"):
+        kind = "light"
+    elif dtype_value in plug_types or dtype_name in plug_types:
+        kind = "plug"
+    elif has_brightness and not any(
+        word in dtype_value for word in ("plug", "strip", "socket")
+    ):
+        kind = "light"
+    else:
+        kind = "generic"
+    supported = bool(
+        dtype_value in light_types | plug_types
+        or dtype_name in light_types | plug_types
+        or keys & {"light", "brightness", "dimmer", "iotdimmer"}
+    )
+    capabilities = ["on_off"] + (
+        ["brightness"] if kind == "light" and has_brightness else []
+    )
+    family = ""
+    config = getattr(device, "config", None)
+    try:
+        family = str(config.connection_type.device_family.value)
+    except Exception:  # noqa: BLE001 - metadado opcional
+        family = ""
+    brand = "Tapo" if "TAPO" in family.upper() else "Kasa"
+    if alias:
+        name = alias
+    elif model:
+        name = f"{brand} {model} ({host})"
+    else:
+        name = f"{brand} ({host})"
+    description = " · ".join(part for part in (brand, model, dtype_value) if part)
+    return {
+        "type": "kasa",
+        "source": "kasa",
+        "name": name[:80],
+        "description": description[:160],
+        "address": host,
+        "host": host,
+        "adapter": "kasa",
+        "kind": kind,
+        "capabilities": capabilities,
+        "config": {},
+        "supported": supported,
+        "already_known": False,
+    }
+
+
+def discover_kasa(
+    timeout: float = 2.0,
+    *,
+    allowlist: list[str] | None = None,
+    allow_private: bool = True,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Procura aparelhos Kasa/Tapo locais via python-kasa (opcional)."""
+    try:
+        from kasa import Discover
+    except ImportError:
+        return [], [
+            (
+                "Kasa/Tapo indisponível: instale python-kasa "
+                "(requirements-kasa.txt) para descobrir esses aparelhos"
+            )
+        ]
+    username, password = resolve_kasa_credentials()
+    wait = max(1, min(4, round(float(timeout))))
+    kwargs: dict[str, Any] = {
+        "discovery_timeout": wait,
+        "timeout": wait,
+    }
+    if username:
+        kwargs["username"] = username
+    if password:
+        kwargs["password"] = password
+
+    async def _run() -> dict[str, Any]:
+        return await Discover.discover(**kwargs)
+
+    try:
+        found = asyncio.run(_run())
+    except Exception as exc:  # noqa: BLE001 - descoberta é melhor esforço
+        return [], [f"Kasa/Tapo falhou: {exc}"]
+    devices: list[dict[str, Any]] = []
+    for host, device in (found or {}).items():
+        candidate = _kasa_candidate(
+            str(host),
+            device,
+            allowlist=allowlist,
+            allow_private=allow_private,
+        )
+        if candidate is not None:
+            devices.append(candidate)
+    return devices, []
+
+
 def discover(
     timeout: float = 2.0,
     *,
     allowlist: list[str] | None = None,
     allow_private: bool = True,
 ) -> dict[str, Any]:
-    """Executa a descoberta local completa (SSDP + mDNS)."""
+    """Executa a descoberta local completa (SSDP + mDNS + Kasa/Tapo)."""
     warnings: list[str] = []
     devices: list[dict[str, Any]] = []
     brokers: list[dict[str, Any]] = []
-    try:
-        devices = discover_ssdp(
-            timeout=timeout,
-            allowlist=allowlist,
-            allow_private=allow_private,
-        )
-    except Exception as exc:  # noqa: BLE001 - descoberta é melhor esforço
-        warnings.append(f"SSDP falhou: {exc}")
-    try:
-        mdns_timeout = min(max(0.5, float(timeout)), 2.0)
-        brokers, mdns_warnings = discover_mdns_brokers(
-            timeout=mdns_timeout,
-            allowlist=allowlist,
-            allow_private=allow_private,
-        )
-        warnings.extend(mdns_warnings)
-    except Exception as exc:  # noqa: BLE001 - descoberta é melhor esforço
-        warnings.append(f"mDNS falhou: {exc}")
+    mdns_timeout = min(max(0.5, float(timeout)), 2.0)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = {
+            "ssdp": executor.submit(
+                discover_ssdp,
+                timeout=timeout,
+                allowlist=allowlist,
+                allow_private=allow_private,
+            ),
+            "mdns": executor.submit(
+                discover_mdns_brokers,
+                timeout=mdns_timeout,
+                allowlist=allowlist,
+                allow_private=allow_private,
+            ),
+            "kasa": executor.submit(
+                discover_kasa,
+                timeout=timeout,
+                allowlist=allowlist,
+                allow_private=allow_private,
+            ),
+        }
+        for name, future in futures.items():
+            try:
+                result = future.result()
+            except Exception as exc:  # noqa: BLE001 - descoberta é melhor esforço
+                warnings.append(f"{name} falhou: {exc}")
+                continue
+            if name == "ssdp":
+                devices.extend(result)
+            elif name == "mdns":
+                found_brokers, mdns_warnings = result
+                brokers.extend(found_brokers)
+                warnings.extend(mdns_warnings)
+            elif name == "kasa":
+                found_devices, kasa_warnings = result
+                devices.extend(found_devices)
+                warnings.extend(kasa_warnings)
+
+    deduped: dict[str, dict[str, Any]] = {}
+    for item in devices:
+        address = str(item.get("address") or "").lower().rstrip("/")
+        key = address or f"{item.get('source')}:{item.get('name')}"
+        current = deduped.get(key)
+        if current is None or (item.get("supported") and not current.get("supported")):
+            deduped[key] = item
+    devices = list(deduped.values())
     return {
         "supported": True,
         "devices": devices,
         "brokers": brokers,
         "warnings": warnings,
         "message": (
-            f"Encontrei {len(devices)} dispositivo(s) UPnP e "
+            f"Encontrei {len(devices)} aparelho(s) e "
             f"{len(brokers)} broker(s) MQTT."
             if devices or brokers
-            else "Nenhum dispositivo UPnP nem broker MQTT encontrado na rede local."
+            else "Nenhum aparelho UPnP/Kasa nem broker MQTT encontrado na rede local."
         ),
     }
 

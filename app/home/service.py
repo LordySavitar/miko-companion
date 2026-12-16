@@ -10,7 +10,14 @@ from typing import Any
 
 from ..config import DATA_DIR, Settings
 from . import discovery, intents
-from .adapters import TV_ACTIONS, AdapterError, FireTVAdapter, HttpAdapter, MqttAdapter
+from .adapters import (
+    TV_ACTIONS,
+    AdapterError,
+    FireTVAdapter,
+    HttpAdapter,
+    KasaAdapter,
+    MqttAdapter,
+)
 from .registry import CRITICAL_ACTIONS, Device, Registry
 
 log = logging.getLogger("miko.home")
@@ -42,6 +49,7 @@ class HomeService:
         adapter: HttpAdapter | None = None,
         firetv_adapter: FireTVAdapter | None = None,
         mqtt_adapter: MqttAdapter | None = None,
+        kasa_adapter: KasaAdapter | None = None,
     ) -> None:
         self.settings = settings.home
         self.registry = registry or Registry(DATA_DIR / "home.db")
@@ -57,6 +65,11 @@ class HomeService:
         )
         self.mqtt = mqtt_adapter or MqttAdapter(
             timeout=max(3.0, float(self.settings.timeout)),
+            allowlist=self.settings.allowlist,
+            allow_private=self.settings.allow_private,
+        )
+        self.kasa = kasa_adapter or KasaAdapter(
+            timeout=max(2.0, float(self.settings.timeout)),
             allowlist=self.settings.allowlist,
             allow_private=self.settings.allow_private,
         )
@@ -79,6 +92,7 @@ class HomeService:
             "fake_device_url": self.settings.fake_device_url,
             "require_confirmation": self.settings.require_confirmation,
             "mqtt": self.mqtt.status_info(),
+            "kasa": {"available": self.kasa.available()},
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -108,6 +122,7 @@ class HomeService:
             "fake_device_url": self.settings.fake_device_url,
             "require_confirmation": self.settings.require_confirmation,
             "mqtt": self.mqtt.status_info(),
+            "kasa": {"available": self.kasa.available()},
         }
 
     def _adapter_for(self, device: Device) -> Any:
@@ -115,6 +130,8 @@ class HomeService:
             return self.firetv
         if device.adapter == "mqtt":
             return self.mqtt
+        if device.adapter in ("kasa", "tapo"):
+            return self.kasa
         return self.adapter
 
     def audit(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -544,6 +561,7 @@ class HomeService:
         )
         discovery.mark_known(result, self.registry.list_devices())
         result["mqtt_available"] = self.mqtt.available()
+        result["kasa_available"] = self.kasa.available()
         return result
 
     def close(self) -> None:

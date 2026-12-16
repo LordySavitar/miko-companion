@@ -824,9 +824,10 @@ status e `POST /api/proactive` salva as opções.
 ### Casa inteligente local (Wi-Fi, MQTT e descoberta)
 
 O painel 🏠 controla aparelhos **na sua rede local**, sem nuvem e sem conta de fabricante.
-Cobre **HTTP local** (Shelly, Tasmota, HTTP genérico), **MQTT local** e um simulador.
-A descoberta procura aparelhos UPnP (SSDP) e brokers MQTT (`_mqtt._tcp.local.` via mDNS).
-Kasa/Tapo, Bluetooth LE e sensores/automações entram nas próximas fases.
+Cobre **HTTP local** (Shelly, Tasmota, HTTP genérico), **MQTT local**, **Kasa/Tapo local**
+(`python-kasa` opcional) e um simulador. A descoberta procura aparelhos UPnP (SSDP),
+Kasa/Tapo e brokers MQTT (`_mqtt._tcp.local.` via mDNS). Bluetooth LE e sensores/automações
+entram nas próximas fases.
 
 **Como testar sem hardware**
 
@@ -894,16 +895,40 @@ O adaptador só publica as ações conhecidas nos tópicos fixos do aparelho (a 
 tópico/payload), restringe o broker a `localhost`/IP privado/allowlist e não aceita usuário/senha
 na URL. O último estado recebido dos state topics fica em cache para o painel e para o status.
 
+**Kasa / Tapo local (opcional, `python-kasa`)**
+
+```powershell
+pip install -r requirements-kasa.txt
+```
+
+No painel, escolha o adaptador **Kasa / Tapo (local)** e informe **apenas o IP local** do
+aparelho (ex.: `192.168.0.50`; também aceita `kasa://`/`tapo://`). Aparelhos mais antigos da
+Kasa funcionam sem conta; aparelhos novos e a linha Tapo normalmente pedem a conta TP-Link:
+
+- coloque `MIKO_KASA_USERNAME=...` e `MIKO_KASA_PASSWORD=...` no `.env` (ou use
+  `KASA_USERNAME`/`KASA_PASSWORD`), ou defina `username` + `password_env` na configuração JSON
+  do aparelho;
+- em câmeras Tapo, ative a compatibilidade com terceiros no app Tapo quando necessário.
+
+O adaptador aceita as ações fixas `on`, `off`, `toggle` e `brightness` (quando o aparelho
+suporta brilho), restringe o endereço a IP local/privado/allowlist e lê o estado por
+`update()` (online, ligado/desligado e brilho). `python-kasa` é uma dependência opcional
+separada sob GPL-3.0-or-later; o código da Miko continua MIT e não importa a biblioteca sem
+que o adaptador seja usado. Limitações: o protocolo é de terceiros e pode mudar com firmware;
+a descoberta/ações dependem do modelo suportado pelo `python-kasa` (veja a lista oficial de
+dispositivos suportados).
+
 **Descoberta na rede local**
 
-**🏠 Casa → Procurar dispositivos** (`POST /api/home/discover`) roda SSDP/UPnP (porta 1900) e
-mDNS para brokers `_mqtt._tcp.local.` (usando `zeroconf` se instalado; caso contrário avisa e
-continua só com SSDP). Aparelhos UPnP reconhecidos como Shelly/Tasmota aparecem com botão
-**Adicionar**; os demais são listados como não reconhecidos (configure manualmente). Brokers
-encontrados aparecem com **Usar broker**, que preenche adaptador MQTT e endereço no formulário.
-A descoberta só lista candidatos — nada é cadastrado sem seu clique — e a busca da descrição
-UPnP só acessa URLs locais/privadas/allowlist. O tempo é ajustável em `home.discovery_timeout`
-(padrão 2 s); o resultado traz `devices`, `brokers`, `warnings`, `mqtt_available` e `message`.
+**🏠 Casa → Procurar dispositivos** (`POST /api/home/discover`) roda em paralelo SSDP/UPnP
+(porta 1900), Kasa/Tapo (`python-kasa`) e mDNS para brokers `_mqtt._tcp.local.` (usando
+`zeroconf` se instalado; caso contrário avisa e continua com os demais). Aparelhos reconhecidos
+como Shelly/Tasmota/Kasa/Tapo aparecem com botão **Adicionar**; os demais são listados como não
+reconhecidos (configure manualmente). Brokers encontrados aparecem com **Usar broker**, que
+preenche adaptador MQTT e endereço no formulário. A descoberta só lista candidatos — nada é
+cadastrado sem seu clique — e a busca da descrição UPnP só acessa URLs locais/privadas/allowlist.
+O tempo é ajustável em `home.discovery_timeout` (padrão 2 s); o resultado traz `devices`,
+`brokers`, `warnings`, `mqtt_available`, `kasa_available` e `message`.
 
 ### Fire TV Stick Lite (controle local via ADB)
 
@@ -1408,7 +1433,8 @@ app/
     registry.py  SQLite: aparelhos, apelidos, cenas e auditoria
     adapters/http.py  Shelly, Tasmota, HTTP genérico e simulador
     adapters/mqtt.py  MQTT local opcional (paho-mqtt), state topics e comandos fixos
-    discovery.py  descoberta SSDP/UPnP e mDNS de brokers MQTT
+    adapters/kasa.py  Kasa/Tapo local opcional (python-kasa), credenciais e brilho
+    discovery.py  descoberta SSDP/UPnP, Kasa/Tapo e mDNS de brokers MQTT
     intents.py   comandos em português (determinísticos)
     service.py   permissões, confirmação, execução e auditoria
     adapters/firetv.py  Fire TV local via ADB (mídia, apps allowlist, status)
@@ -1443,10 +1469,11 @@ tests/
   O quality gate recusa frames escuros/desfocados e pede outra foto; no celular, a câmera
   traseira é o padrão (frontal para selfie, com botão de troca).
 - Casa inteligente cobre **Wi-Fi HTTP** (Shelly/Tasmota/genérico), **MQTT local** (cliente
-  `paho-mqtt` opcional), simulador e descoberta SSDP/UPnP + mDNS de brokers MQTT. A descoberta
-  não cadastra sozinha e só reconhece Shelly/Tasmota automaticamente; os tópicos MQTT de cada
-  aparelho ainda são configurados manualmente. Kasa/Tapo, Bluetooth LE e sensores/automações
-  ficam para as próximas fases.
+  `paho-mqtt` opcional), **Kasa/Tapo local** (`python-kasa` opcional), simulador e descoberta
+  SSDP/UPnP + mDNS de brokers MQTT + Kasa/Tapo. A descoberta não cadastra sozinha; os tópicos
+  MQTT de cada aparelho ainda são configurados manualmente e a Kasa/Tapo depende dos modelos
+  suportados pelo `python-kasa`. Bluetooth LE e sensores/automações ficam para as próximas
+  fases.
 - Echo/Alexa usa o conector **opt-in na nuvem via AlexaPy** (não oficial, precisa de internet e
   conta Amazon; pode quebrar se a Amazon mudar a API). O provedor **Matter local** está apenas
   reservado no seletor/roadmap por enquanto.
@@ -1504,6 +1531,7 @@ tests/
 - [x] Câmera: traseira padrão, troca frontal/traseira, frame novo e quality gate
 - [x] Casa inteligente local - MVP Wi-Fi (Shelly/Tasmota/HTTP + simulador)
 - [x] Casa inteligente - MQTT local (paho-mqtt opcional) e descoberta SSDP/UPnP + mDNS de brokers
+- [x] Casa inteligente - Kasa/Tapo local (python-kasa opcional) com credenciais por ambiente
 - [x] Echo Dot / Alexa - conector rápido opt-in via AlexaPy (nuvem, com provedor local Matter reservado)
 - [x] Casa inteligente - Fire TV Stick Lite via ADB local (mídia, apps allowlist, status, pareamento e controle remoto mobile)
 - [x] Acesso pela rede local: HTTPS (mkcert), pareamento, PWA e layout mobile
@@ -1516,7 +1544,6 @@ tests/
 
 ### Próximas etapas (ordem sugerida)
 
-- [ ] **Casa inteligente — Kasa/Tapo**: credenciais locais e confirmação de risco existentes.
 - [ ] **Casa inteligente — Bluetooth LE**: `bleak` com allowlist por UUID.
 - [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push
       (incluindo “modo cinema” com luzes + Fire TV).
@@ -1556,4 +1583,6 @@ MIT para o código. Assets de terceiros mantêm suas licenças. Os modelos de vi
 Qwen 3.5 4B são Apache-2.0; os pesos do F5-TTS PT-BR usados só no benchmark
 (`firstpixel/F5-TTS-pt-br`) são CC-BY-NC-4.0 (não comerciais) e não são redistribuídos no
 repositório. O Qwen3-TTS 0.6B (Apache-2.0) também é usado só nos benchmarks e não é
-redistribuído no repositório.
+redistribuído no repositório. Dependências opcionais separadas: `paho-mqtt` (EPL-2.0/EDL-1.0)
+e `python-kasa` (GPL-3.0-or-later) não são embutidas no código MIT; instale-as só se usar os
+adaptadores correspondentes e respeite as licenças delas ao redistribuir.

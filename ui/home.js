@@ -438,6 +438,12 @@
     } else if (mqtt.available) {
       text += " · nenhum broker conectado ainda";
     }
+    const kasa = snapshot.kasa || {};
+    if (kasa.available === false) {
+      text += " · Kasa/Tapo: instale requirements-kasa.txt";
+    } else if (kasa.available) {
+      text += " · Kasa/Tapo disponível";
+    }
     el.mqttStatus.textContent = text;
   }
 
@@ -739,9 +745,10 @@
         .filter(Boolean)
         .join(" · ");
       row.appendChild(node("span", "", name + " · " + detail));
-      row.appendChild(
-        node("span", "meta", "fonte: " + (candidate.source || "ssdp") + (candidate.supported ? "" : " · não reconhecido"))
-      );
+      const metaParts = ["fonte: " + (candidate.source || "ssdp")];
+      if (candidate.description) metaParts.push(candidate.description);
+      if (!candidate.supported) metaParts.push("não reconhecido");
+      row.appendChild(node("span", "meta", metaParts.join(" · ")));
       if (candidate.already_known) {
         row.appendChild(node("span", "meta", "já cadastrado"));
       } else if (candidate.supported) {
