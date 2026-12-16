@@ -28,9 +28,10 @@ if str(ROOT) not in sys.path:
 
 from app.tts_kokoro import VOICES_FILE, KokoroEngine
 
-DEFAULT_OUT = ROOT / "data" / "models" / "kokoro" / "samples" / "audicao_miko"
+SAMPLES_DIR = ROOT / "data" / "models" / "kokoro" / "samples"
+DEFAULT_OUT = SAMPLES_DIR / "audicao_miko"
 
-VOICES: list[dict] = [
+ROUND1_VOICES: list[dict] = [
     {
         "id": "00_pf_dora_atual",
         "label": "Base atual — pf_dora",
@@ -87,6 +88,115 @@ VOICES: list[dict] = [
     },
 ]
 
+ROUND2_VOICES: list[dict] = [
+    {
+        "id": "00_ref_miko_gotica",
+        "label": "Ref. Miko gótica (rodada 1)",
+        "description": "Referência da rodada 1",
+        "weights": {"pf_dora": 0.65, "af_nicole": 0.20, "af_sky": 0.15},
+        "speed": 1.06,
+    },
+    {
+        "id": "01_ref_ravena_br",
+        "label": "Ref. Ravena BR (rodada 1)",
+        "description": "Referência da rodada 1",
+        "weights": {"pf_dora": 0.60, "af_nicole": 0.25, "af_kore": 0.15},
+        "speed": 1.08,
+    },
+    {
+        "id": "02_ref_akali_br",
+        "label": "Ref. Akali BR (rodada 1)",
+        "description": "Referência da rodada 1",
+        "weights": {"pf_dora": 0.65, "af_aoede": 0.20, "af_sky": 0.15},
+        "speed": 1.14,
+    },
+    {
+        "id": "10_miko_gotica_mais_sopro",
+        "label": "Miko gótica + sopro",
+        "description": "Mais af_nicole, ritmo mais lento: mais sexy/sussurrado",
+        "weights": {"pf_dora": 0.55, "af_nicole": 0.30, "af_sky": 0.15},
+        "speed": 1.00,
+    },
+    {
+        "id": "11_miko_gotica_rouca",
+        "label": "Miko gótica mais grave/rouca",
+        "description": "Adiciona af_kore (mais grave) e reduz af_sky",
+        "weights": {"pf_dora": 0.55, "af_nicole": 0.25, "af_sky": 0.10, "af_kore": 0.10},
+        "speed": 0.98,
+    },
+    {
+        "id": "12_miko_gotica_latina",
+        "label": "Miko gótica + toque latino",
+        "description": "Sopro + if_sara para um timbre mais sensual",
+        "weights": {"pf_dora": 0.52, "af_nicole": 0.25, "if_sara": 0.13, "af_sky": 0.10},
+        "speed": 1.00,
+    },
+    {
+        "id": "20_ravena_mais_sopro",
+        "label": "Ravena + sopro/calor",
+        "description": "Mais af_nicole e velocidade menor: mais intimista",
+        "weights": {"pf_dora": 0.52, "af_nicole": 0.33, "af_kore": 0.15},
+        "speed": 1.00,
+    },
+    {
+        "id": "21_ravena_rouca_grave",
+        "label": "Ravena mais grave/rouca",
+        "description": "Adiciona af_alloy (voz mais grave) e desacelera",
+        "weights": {
+            "pf_dora": 0.52,
+            "af_nicole": 0.28,
+            "af_kore": 0.15,
+            "af_alloy": 0.05,
+        },
+        "speed": 0.98,
+    },
+    {
+        "id": "22_ravena_sensual",
+        "label": "Ravena sensual",
+        "description": "Sopro + if_sara + af_kore: mais grave e latina",
+        "weights": {"pf_dora": 0.48, "af_nicole": 0.27, "if_sara": 0.15, "af_kore": 0.10},
+        "speed": 1.00,
+    },
+    {
+        "id": "30_akali_mais_sopro",
+        "label": "Akali + sopro (punk sexy)",
+        "description": "Mais af_nicole e um pouco mais lenta, sem perder atitude",
+        "weights": {"pf_dora": 0.58, "af_aoede": 0.17, "af_sky": 0.10, "af_nicole": 0.15},
+        "speed": 1.06,
+    },
+    {
+        "id": "31_akali_rouca",
+        "label": "Akali mais rouca/grave",
+        "description": "Adiciona af_nicole e af_kore ao brilho punk",
+        "weights": {
+            "pf_dora": 0.55,
+            "af_aoede": 0.18,
+            "af_sky": 0.10,
+            "af_nicole": 0.12,
+            "af_kore": 0.05,
+        },
+        "speed": 1.04,
+    },
+    {
+        "id": "32_akali_sensual",
+        "label": "Akali sensual",
+        "description": "Sopro + if_sara + af_aoede num ritmo punk mais cadenciado",
+        "weights": {
+            "pf_dora": 0.55,
+            "af_aoede": 0.15,
+            "af_sky": 0.10,
+            "af_nicole": 0.12,
+            "if_sara": 0.08,
+        },
+        "speed": 1.05,
+    },
+]
+
+ROUNDS: dict[str, list[dict]] = {
+    "1": ROUND1_VOICES,
+    "2": ROUND2_VOICES,
+}
+
 LINES: list[dict] = [
     {
         "id": "ravena_seca",
@@ -140,7 +250,21 @@ def seconds_of(path: Path) -> float:
         return round(wav.getnframes() / float(wav.getframerate() or 1), 2)
 
 
-def write_html(path: Path, rows: list[dict], voices: list[dict]) -> None:
+def write_html(
+    path: Path, rows: list[dict], voices: list[dict], *, round_id: str = "1"
+) -> None:
+    if round_id == "1":
+        intro = (
+            "Blends gerados localmente com fonemas pt-BR (<code>lang=\"pt-br\"</code>). "
+            "Escute as três falas de cada opção e escolha 2–3 favoritas. A primeira é a "
+            "voz atual (<code>pf_dora</code>) para comparação."
+        )
+    else:
+        intro = (
+            "Rodada 2 — refinamento das favoritas (Ravena BR, Akali BR e Miko gótica) "
+            "com mais sopro, timbre mais grave e ritmo mais lento para buscar um tom "
+            "mais rouco e sensual. As três primeiras são as referências da rodada 1."
+        )
     by_voice: dict[str, list[dict]] = {}
     for row in rows:
         by_voice.setdefault(row["voice_id"], []).append(row)
@@ -196,10 +320,8 @@ def write_html(path: Path, rows: list[dict], voices: list[dict]) -> None:
 </style>
 </head>
 <body>
-<h1>Miko — audição de vozes Kokoro</h1>
-<p class="intro">Blends gerados localmente com fonemas pt-BR (<code>lang="pt-br"</code>).
-Escute as três falas de cada opção e escolha 2–3 favoritas. A primeira é a voz atual
-(<code>pf_dora</code>) para comparação.</p>
+<h1>Miko — audição de vozes Kokoro (rodada {html.escape(round_id)})</h1>
+<p class="intro">{intro}</p>
 <div class="grid">{''.join(cards)}</div>
 </body>
 </html>
@@ -209,9 +331,14 @@ Escute as três falas de cada opção e escolha 2–3 favoritas. A primeira é a
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out-dir", default=str(DEFAULT_OUT))
+    parser.add_argument("--round", choices=sorted(ROUNDS), default="1")
+    parser.add_argument("--out-dir", default="")
     args = parser.parse_args()
-    out_dir = Path(args.out_dir)
+    voices = ROUNDS[args.round]
+    default_out = (
+        DEFAULT_OUT if args.round == "1" else SAMPLES_DIR / f"audicao_miko_rodada{args.round}"
+    )
+    out_dir = Path(args.out_dir) if args.out_dir else default_out
     out_dir.mkdir(parents=True, exist_ok=True)
     if not VOICES_FILE.is_file():
         print(f"Arquivo de vozes não encontrado: {VOICES_FILE}")
@@ -227,7 +354,7 @@ def main() -> int:
 
     rows: list[dict] = []
     started = time.perf_counter()
-    for voice in VOICES:
+    for voice in voices:
         pack = mix_voice(bank, voice["weights"])
         for line in LINES:
             filename = f"{voice['id']}__{line['id']}.wav"
@@ -257,7 +384,8 @@ def main() -> int:
 
     manifest = {
         "lang": "pt-br",
-        "voices": VOICES,
+        "round": args.round,
+        "voices": voices,
         "lines": LINES,
         "rows": rows,
         "generated_seconds": round(time.perf_counter() - started, 2),
@@ -265,7 +393,7 @@ def main() -> int:
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    write_html(out_dir / "index.html", rows, VOICES)
+    write_html(out_dir / "index.html", rows, voices, round_id=args.round)
     print(f"\n{len(rows)} WAVs em {out_dir}")
     print(f"Playlist: {out_dir / 'index.html'}")
     return 0
