@@ -560,6 +560,85 @@ async def alexa_stop(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult(True, reply, data={"alexa_action": "stop"})
 
 
+def _game_outcome_result(outcome: Any) -> ToolResult:
+    data = {
+        "outcome": outcome.to_dict(),
+        "session_id": outcome.session_id,
+        "action": outcome.action,
+    }
+    if outcome.status == "needs_confirmation":
+        return ToolResult(
+            True,
+            outcome.reply,
+            data={
+                **data,
+                "status": "needs_confirmation",
+                "pending_id": outcome.pending_id,
+            },
+        )
+    if not outcome.ok:
+        return ToolResult(False, outcome.reply, data=data, error="game_action_rejected")
+    return ToolResult(True, outcome.reply, data=data)
+
+
+async def game_state(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.gaming is None:
+        return ToolResult(False, "Modo Gaming indisponível.", error="gaming_unavailable")
+    snapshot = ctx.gaming.snapshot()
+    if not snapshot.get("enabled"):
+        return ToolResult(
+            False,
+            snapshot.get("message") or "Modo Gaming desligado.",
+            error="gaming_disabled",
+        )
+    active = snapshot.get("active")
+    if active is None:
+        return ToolResult(
+            False,
+            snapshot.get("message") or "Nenhum jogo conectado.",
+            error="no_game",
+        )
+    session_id = str(args.get("session_id") or active.get("id") or "").strip()
+    summary = ctx.gaming.state_summary(session_id)
+    return ToolResult(
+        True,
+        summary,
+        data={
+            "session_id": session_id,
+            "game": active.get("game"),
+            "mode": active.get("mode"),
+            "state": active.get("state"),
+        },
+    )
+
+
+async def game_action(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.gaming is None:
+        return ToolResult(False, "Modo Gaming indisponível.", error="gaming_unavailable")
+    action = str(args.get("action") or "").strip().lower()
+    if not action:
+        return ToolResult(False, "Informe a ação do jogo.", error="invalid_value")
+    params = args.get("params") if isinstance(args.get("params"), dict) else {}
+    session_id = str(args.get("session_id") or "").strip() or None
+    outcome = ctx.gaming.request_action(
+        action, params, session_id=session_id, source="agent"
+    )
+    return _game_outcome_result(outcome)
+
+
+async def game_say(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.gaming is None:
+        return ToolResult(False, "Modo Gaming indisponível.", error="gaming_unavailable")
+    message = str(args.get("message") or "").strip()
+    if not message:
+        return ToolResult(False, "Escreva o que a Miko deve falar no jogo.", error="invalid_value")
+    session_id = str(args.get("session_id") or "").strip() or None
+    outcome = ctx.gaming.request_action(
+        "say", {"text": message}, session_id=session_id, source="agent"
+    )
+    return _game_outcome_result(outcome)
+
+
 def builtin_tools() -> list[Tool]:
     return [
         Tool(
@@ -820,5 +899,74 @@ def builtin_tools() -> list[Tool]:
             parameters={"type": "object", "properties": {}, "required": []},
             permissions=("home",),
             handler=alexa_stop,
+        ),
+        Tool(
+            name="game_state",
+            description=(
+                "Mostra o estado do jogo ativo no Modo Gaming (vida, inventário, "
+                "entidades por perto, eventos recentes)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Sessão opcional; vazio usa a ativa.",
+                    }
+                },
+                "required": [],
+            },
+            permissions=("game",),
+            handler=game_state,
+            read_only=True,
+        ),
+        Tool(
+            name="game_action",
+            description=(
+                "Envia uma ação da allowlist do jogo ativo para a Miko (ex.: follow_player, "
+                "come_here, stop, guard_area, collect_nearby_items, attack_hostile, use_item, "
+                "place_block, break_block, say). O modo do jogo e o risco podem bloquear ou "
+                "pedir confirmação."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "ID da ação allowlist do jogo (veja game_state).",
+                    },
+                    "params": {
+                        "type": "object",
+                        "description": "Parâmetros da ação (ex.: {\"item\":\"maçã\"}).",
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "Sessão opcional; vazio usa a ativa.",
+                    },
+                },
+                "required": ["action"],
+            },
+            permissions=("game",),
+            handler=game_action,
+        ),
+        Tool(
+            name="game_say",
+            description="Faz a Miko falar uma mensagem no chat do jogo ativo.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Mensagem curta para o chat do jogo.",
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "Sessão opcional; vazio usa a ativa.",
+                    },
+                },
+                "required": ["message"],
+            },
+            permissions=("game",),
+            handler=game_say,
         ),
     ]

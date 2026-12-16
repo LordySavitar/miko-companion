@@ -110,6 +110,7 @@
     infoRoutines: $("#infoRoutines"),
     permWrite: $("#permWrite"),
     permHome: $("#permHome"),
+    permGame: $("#permGame"),
     toolAuditList: $("#toolAuditList"),
     toolConfirmDialog: $("#toolConfirmDialog"),
     toolConfirmTitle: $("#toolConfirmTitle"),
@@ -726,6 +727,9 @@
         break;
       case "home":
         if (window.mikoHome) window.mikoHome.update(message.data);
+        break;
+      case "gaming":
+        if (window.mikoGaming) window.mikoGaming.update(message.data);
         break;
       case "engine":
         updateEngineTag(message.name);
@@ -2380,6 +2384,7 @@
     const permissions = ["read", "memory", "time", "routines"];
     if (el.permWrite && el.permWrite.checked) permissions.push("write");
     if (el.permHome && el.permHome.checked) permissions.push("home");
+    if (el.permGame && el.permGame.checked) permissions.push("game");
     try {
       const response = await fetch("/api/agent/permissions", {
         method: "POST",
@@ -2415,6 +2420,16 @@
       );
       if (!ok) {
         el.permHome.checked = false;
+        return;
+      }
+    }
+    if (el.permGame && el.permGame.checked) {
+      const ok = confirm(
+        "Permitir que a Miko use o Modo Gaming e envie ações aos jogos? " +
+          "Ações de maior risco pedem confirmação e o modo do jogo limita o controle."
+      );
+      if (!ok) {
+        el.permGame.checked = false;
         return;
       }
     }
@@ -4682,6 +4697,7 @@
     const allowed = agentCfg.allowed_permissions || [];
     if (el.permWrite) el.permWrite.checked = allowed.includes("write");
     if (el.permHome) el.permHome.checked = allowed.includes("home");
+    if (el.permGame) el.permGame.checked = allowed.includes("game");
     if (el.infoTools) {
       el.infoTools.textContent = (agentCfg.tools || []).length + " ferramenta(s)";
     }
@@ -5294,6 +5310,7 @@
     }
     if (el.permWrite) el.permWrite.addEventListener("change", onPermissionToggle);
     if (el.permHome) el.permHome.addEventListener("change", onPermissionToggle);
+    if (el.permGame) el.permGame.addEventListener("change", onPermissionToggle);
     if (el.toolAuditList) {
       el.toolAuditList.addEventListener("click", handleAuditAction);
     }

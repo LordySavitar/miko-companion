@@ -1518,6 +1518,67 @@ dialog.firetv-remote .hint { font-size: 11px; }
   .home-grid { grid-template-columns: 1fr; }
 }
 
+/* ---- modo jogo ---- */
+.gaming-dialog .home-body .switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.gaming-sessions { display: flex; flex-direction: column; gap: 8px; }
+.gaming-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+.gaming-session-info { display: flex; flex-direction: column; gap: 2px; }
+.gaming-active { display: flex; flex-direction: column; gap: 8px; }
+.gaming-active-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gaming-active-head select { flex: 1; min-width: 180px; }
+.gaming-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.gaming-actions button { padding: 7px 10px; font-size: 12px; }
+.gaming-state {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.gaming-pending { display: flex; flex-direction: column; gap: 8px; }
+.gaming-feed { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.gaming-feed-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.gaming-feed-item .meta { color: var(--muted); font-size: 10.5px; }
+.gaming-feed textarea, .gaming-active textarea { width: 100%; }
+
 .home-body button {
   padding: 8px 12px;
   border-radius: 10px;
@@ -2006,7 +2067,7 @@ body.pet-pip-body {
   .brand { gap: 8px; }
   .brand h1 { font-size: 18px; }
   .actions { gap: 5px; }
-  #btnHome, #btnFiles, #btnReadText, #btnObjects, #voiceTag, #brainTag,
+  #btnHome, #btnGaming, #btnFiles, #btnReadText, #btnObjects, #voiceTag, #brainTag,
   .actions .tag.usage, .actions .tag.engine, .actions .tag.vision-local {
     display: none;
   }
@@ -2094,7 +2155,7 @@ body.pet-pip-body {
 }
 
 @media (max-width: 899px) {
-  #btnHome, #btnFiles, #btnReadText, #btnObjects, #voiceTag, #brainTag,
+  #btnHome, #btnGaming, #btnFiles, #btnReadText, #btnObjects, #voiceTag, #brainTag,
   .actions .tag.usage, .actions .tag.engine, .actions .tag.vision-local {
     display: none;
   }

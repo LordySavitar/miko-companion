@@ -115,6 +115,13 @@ DEFAULTS: dict[str, Any] = {
         "local_ip": "",
         "local_expose": [],
     },
+    "gaming": {
+        "enabled": False,
+        "bridge_port": 8781,
+        "mode": "coach",
+        "max_actions_per_minute": 30,
+        "confirmation_ttl": 120,
+    },
     "network": {
         "enabled": False,
         "host": "0.0.0.0",
@@ -344,6 +351,15 @@ class AlexaConfig:
 
 
 @dataclass
+class GamingConfig:
+    enabled: bool = False
+    bridge_port: int = 8781
+    mode: str = "coach"
+    max_actions_per_minute: int = 30
+    confirmation_ttl: int = 120
+
+
+@dataclass
 class NetworkConfig:
     enabled: bool = False
     host: str = "0.0.0.0"
@@ -433,6 +449,7 @@ class Settings:
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     home: HomeConfig = field(default_factory=HomeConfig)
     alexa: AlexaConfig = field(default_factory=AlexaConfig)
+    gaming: GamingConfig = field(default_factory=GamingConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
     offline: OfflineConfig = field(default_factory=OfflineConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
@@ -489,6 +506,7 @@ class Settings:
             skills=_pick(SkillsConfig, merged["skills"]),
             home=_pick(HomeConfig, merged["home"]),
             alexa=_pick(AlexaConfig, merged["alexa"]),
+            gaming=_pick(GamingConfig, merged["gaming"]),
             network=_pick(NetworkConfig, merged["network"]),
             offline=_pick(OfflineConfig, merged["offline"]),
             local=_pick(LocalConfig, merged["local"]),
@@ -523,7 +541,7 @@ class Settings:
 
     def save_agent_permissions(self, permissions: list[str]) -> list[str]:
         """Persiste as permissões do agente (write/home entram como opt-in)."""
-        allowed = {"read", "memory", "time", "routines", "write", "home"}
+        allowed = {"read", "memory", "time", "routines", "write", "home", "game"}
         cleaned: list[str] = []
         for item in permissions or []:
             value = str(item).strip().lower()
@@ -891,6 +909,72 @@ class Settings:
             merged.update(block)
             block = merged
         raw["alexa"] = block
+        SETTINGS_FILE.write_text(
+            json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def save_gaming(
+        self,
+        *,
+        enabled: bool | None = None,
+        mode: str | None = None,
+        bridge_port: int | None = None,
+        max_actions_per_minute: int | None = None,
+        confirmation_ttl: int | None = None,
+    ) -> None:
+        """Persiste o bloco Modo Gaming sem guardar token (fica em data/gaming)."""
+        if enabled is not None:
+            self.gaming.enabled = bool(enabled)
+        if mode is not None:
+            chosen = str(mode).strip().lower()
+            if chosen not in ("narrator", "coach", "copilot", "virtual_player"):
+                raise ValueError(
+                    "Modo Gaming inválido (use narrator, coach, copilot ou virtual_player)."
+                )
+            self.gaming.mode = chosen
+        if bridge_port is not None:
+            try:
+                port = int(bridge_port)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Porta da ponte de jogos inválida (use 1 a 65535).") from exc
+            if not 1 <= port <= 65535:
+                raise ValueError("Porta da ponte de jogos inválida (use 1 a 65535).")
+            self.gaming.bridge_port = port
+        if max_actions_per_minute is not None:
+            try:
+                rate = int(max_actions_per_minute)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Limite de ações inválido (use 1 a 600).") from exc
+            if not 1 <= rate <= 600:
+                raise ValueError("Limite de ações inválido (use 1 a 600).")
+            self.gaming.max_actions_per_minute = rate
+        if confirmation_ttl is not None:
+            try:
+                ttl = int(confirmation_ttl)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("TTL de confirmação inválido (use 10 a 3600 s).") from exc
+            if not 10 <= ttl <= 3600:
+                raise ValueError("TTL de confirmação inválido (use 10 a 3600 s).")
+            self.gaming.confirmation_ttl = ttl
+        block = {
+            "enabled": self.gaming.enabled,
+            "bridge_port": self.gaming.bridge_port,
+            "mode": self.gaming.mode,
+            "max_actions_per_minute": self.gaming.max_actions_per_minute,
+            "confirmation_ttl": self.gaming.confirmation_ttl,
+        }
+        raw: dict[str, Any] = {}
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError:
+                raw = {}
+        existing = raw.get("gaming")
+        if isinstance(existing, dict):
+            merged = dict(existing)
+            merged.update(block)
+            block = merged
+        raw["gaming"] = block
         SETTINGS_FILE.write_text(
             json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

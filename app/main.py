@@ -45,6 +45,7 @@ from .brain import Brain
 from .config import DATA_DIR, UI_DIR, settings
 from .embeddings import Embeddings, rrf
 from .emotion import detect_emotion
+from .gaming import GamingError, GamingService
 from .home import HomeService
 from .learning import Learning
 from .llm import LLM, LLMError, estimate_usage
@@ -91,6 +92,7 @@ vision = Vision(settings)
 tts = TTS(settings)
 home = HomeService(settings)
 alexa_service = AlexaService(settings, home=home)
+gaming = GamingService(settings)
 network = NetworkManager(settings)
 usage_log = Usage(DATA_DIR / "usage.db")
 audit = ToolAudit()
@@ -113,6 +115,15 @@ CONNECTIONS: set[object] = set()
 
 async def _broadcast_home() -> None:
     payload = {"type": "home", "data": home.snapshot()}
+    for conn in list(CONNECTIONS):
+        try:
+            await conn.send(payload)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - conexão pode ter caído
+            CONNECTIONS.discard(conn)
+
+
+async def _broadcast_gaming() -> None:
+    payload = {"type": "gaming", "data": gaming.snapshot()}
     for conn in list(CONNECTIONS):
         try:
             await conn.send(payload)  # type: ignore[attr-defined]
@@ -187,7 +198,7 @@ async def _routine_loop() -> None:
             for routine in routines.due():
                 ctx = ToolContext(
                     settings, memory, learning, session="routine",
-                    home=home, backups=backups, alexa=alexa_service,
+                    home=home, backups=backups, alexa=alexa_service, gaming=gaming,
                 )
                 try:
                     run = await routines.run(
@@ -507,6 +518,34 @@ class AlexaVolumeIn(BaseModel):
     level: int = 40
 
 
+class GamingConfigIn(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = None
+    bridge_port: int | None = None
+    max_actions_per_minute: int | None = None
+    confirmation_ttl: int | None = None
+
+
+class GamingModeIn(BaseModel):
+    mode: str
+    session_id: str | None = None
+
+
+class GamingSelectIn(BaseModel):
+    session_id: str
+
+
+class GamingActionIn(BaseModel):
+    action: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    session_id: str | None = None
+
+
+class GamingConfirmIn(BaseModel):
+    pending_id: str
+    accept: bool = True
+
+
 class NetworkConfigIn(BaseModel):
     enabled: bool
     https: bool = False
@@ -578,6 +617,16 @@ async def lifespan(_app: FastAPI):
     except Exception:
         log.exception("ponte Echo local falhou")
     try:
+        gaming.sync_bridge()
+        if settings.gaming.enabled:
+            gaming_bridge = gaming.bridge_status()
+            if gaming_bridge.get("running"):
+                log.info("Modo Gaming: ponte local em %s", gaming_bridge.get("url"))
+            elif gaming_bridge.get("error"):
+                log.warning("Modo Gaming: %s", gaming_bridge.get("error"))
+    except Exception:
+        log.exception("ponte do Modo Gaming falhou")
+    try:
         yield
     finally:
         if routine_task is not None:
@@ -591,6 +640,8 @@ async def lifespan(_app: FastAPI):
             network.mdns_active = False
         with contextlib.suppress(Exception):
             await alexa_service.close()
+        with contextlib.suppress(Exception):
+            gaming.close()
         with contextlib.suppress(Exception):
             home.close()
 
@@ -825,6 +876,7 @@ async def get_config() -> dict[str, object]:
         },
         "home": home.describe(),
         "alexa": alexa_service.describe(),
+        "gaming": gaming.describe(),
         "network": network.describe(),
         "offline": {
             "force_local": settings.offline.force_local,
@@ -1189,7 +1241,7 @@ async def create_routine(payload: RoutineIn) -> dict[str, object]:
         and settings.agent.enabled
     ):
         try:
-            ctx = ToolContext(settings, memory, learning, "api", home=home, backups=backups, alexa=alexa_service)
+            ctx = ToolContext(settings, memory, learning, "api", home=home, backups=backups, alexa=alexa_service, gaming=gaming)
             plan = await agent.plan_text(parsed.action, ctx)
             parsed.steps = [
                 {"tool": step.tool, "args": step.args} for step in plan.steps
@@ -1226,7 +1278,7 @@ async def delete_routine(routine_id: str) -> dict[str, object]:
 
 def _skill_ctx(session: str = "api") -> ToolContext:
     return ToolContext(
-        settings, memory, learning, session, home=home, backups=backups, alexa=alexa_service
+        settings, memory, learning, session, home=home, backups=backups, alexa=alexa_service, gaming=gaming
     )
 
 
@@ -2110,6 +2162,106 @@ async def alexa_stop() -> dict[str, object]:
     return {"ok": True, "reply": reply, "state": alexa_service.snapshot()}
 
 
+# ------------------------------------------------------------------ Modo Gaming
+
+
+@app.get("/api/gaming")
+async def get_gaming() -> dict[str, object]:
+    return gaming.snapshot()
+
+
+@app.post("/api/gaming/config")
+async def set_gaming_config(payload: GamingConfigIn) -> dict[str, object]:
+    try:
+        settings.save_gaming(
+            enabled=payload.enabled,
+            mode=payload.mode,
+            bridge_port=payload.bridge_port,
+            max_actions_per_minute=payload.max_actions_per_minute,
+            confirmation_ttl=payload.confirmation_ttl,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    gaming.sync_bridge()
+    await _broadcast_gaming()
+    return {"ok": True, "state": gaming.snapshot()}
+
+
+@app.post("/api/gaming/mode")
+async def set_gaming_mode(payload: GamingModeIn) -> dict[str, object]:
+    try:
+        gaming.set_mode(payload.session_id, payload.mode)
+    except GamingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _broadcast_gaming()
+    return {"ok": True, "state": gaming.snapshot()}
+
+
+@app.post("/api/gaming/select")
+async def select_gaming_session(payload: GamingSelectIn) -> dict[str, object]:
+    try:
+        gaming.select_session(payload.session_id)
+    except GamingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _broadcast_gaming()
+    return {"ok": True, "state": gaming.snapshot()}
+
+
+@app.post("/api/gaming/fake")
+async def start_gaming_fake() -> dict[str, object]:
+    try:
+        gaming.start_fake()
+    except GamingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _broadcast_gaming()
+    return {"ok": True, "state": gaming.snapshot()}
+
+
+@app.delete("/api/gaming/fake")
+async def stop_gaming_fake() -> dict[str, object]:
+    gaming.stop_fake()
+    await _broadcast_gaming()
+    return {"ok": True, "state": gaming.snapshot()}
+
+
+@app.post("/api/gaming/action")
+async def gaming_action(payload: GamingActionIn) -> dict[str, object]:
+    outcome = gaming.request_action(
+        payload.action,
+        payload.params,
+        session_id=payload.session_id,
+        source="ui",
+    )
+    await _broadcast_gaming()
+    return {"ok": outcome.ok, "outcome": outcome.to_dict(), "state": gaming.snapshot()}
+
+
+@app.post("/api/gaming/confirm")
+async def gaming_confirm(payload: GamingConfirmIn) -> dict[str, object]:
+    outcome = gaming.confirm(payload.pending_id, payload.accept)
+    await _broadcast_gaming()
+    return {"ok": outcome.ok, "outcome": outcome.to_dict(), "state": gaming.snapshot()}
+
+
+@app.post("/api/gaming/panic")
+async def gaming_panic() -> dict[str, object]:
+    result = gaming.panic()
+    await _broadcast_gaming()
+    return {
+        "ok": bool(result.get("ok")),
+        "message": result.get("message") or "",
+        "outcome": result.get("outcome"),
+        "state": gaming.snapshot(),
+    }
+
+
+@app.post("/api/gaming/token/rotate")
+async def rotate_gaming_token() -> dict[str, object]:
+    gaming.rotate_token()
+    await _broadcast_gaming()
+    return {"ok": True, "state": gaming.snapshot()}
+
+
 @app.post("/api/stt")
 async def transcribe(file: UploadFile = File(...)) -> JSONResponse:
     if not settings.stt.enabled or not stt_service.available():
@@ -2218,7 +2370,7 @@ class Connection:
     def _tool_confirm_payload(self, pending: PendingRun) -> dict[str, Any]:
         request = pending.request
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service, gaming=gaming
         )
         preview_map = {
             str(item.get("step_id")): item
@@ -2322,7 +2474,7 @@ class Connection:
             await self._execute_skill_pending(pending)
             return
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service, gaming=gaming
         )
         results: list[StepResult] = []
         for step in pending.steps:
@@ -2429,7 +2581,7 @@ class Connection:
             await self.send({"type": "done"})
             return
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service, gaming=gaming
         )
         execution = await skill_executor.run(
             skill,
@@ -2509,7 +2661,7 @@ class Connection:
     ) -> None:
         clean_inputs = dict(inputs or {})
         ctx = ToolContext(
-            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
+            settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service, gaming=gaming
         )
         execution = await skill_executor.run(skill, clean_inputs, ctx)
         if execution.status == "pending":
@@ -3018,6 +3170,22 @@ class Connection:
                     await self.send({"type": "usage", "data": usage_log.snapshot()})
                     return
 
+            # Modo Gaming: comandos determinísticos com prefixo "miko, ...".
+            if text and not proactive and settings.gaming.enabled:
+                try:
+                    gaming_result = gaming.handle(text)
+                except Exception:
+                    log.exception("comando do Modo Gaming falhou")
+                    gaming_result = None
+                if gaming_result is not None:
+                    if gaming_result.state is not None:
+                        await _broadcast_gaming()
+                    await self._deliver(gaming_result.reply)
+                    memory.add_turn(self.session, "assistant", gaming_result.reply)
+                    await self.send({"type": "engine", "name": "local"})
+                    await self.send({"type": "usage", "data": usage_log.snapshot()})
+                    return
+
             # Ferramentas locais: funções explícitas (arquivos, aprender, esquecer,
             # consultar a memória) são executadas por código, sem depender da LLM.
             action = None
@@ -3046,7 +3214,7 @@ class Connection:
 
             tool_context = ""
             tool_ctx = ToolContext(
-                settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service
+                settings, memory, learning, self.session, home=home, backups=backups, alexa=alexa_service, gaming=gaming
             )
 
             # Habilidades declarativas: gatilho por frase (antes das rotinas).

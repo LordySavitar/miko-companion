@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "miko-bridge",
+  "version": "${version}",
+  "name": "Miko Bridge",
+  "description": "Ponte local para o Modo Gaming da Miko: fake player (Carpet) controlado por ações allowlist em 127.0.0.1.",
+  "authors": [
+    "Miko"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.miko.bridge.MikoBridgeMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.14",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "recommends": {
+    "carpet": "*"
+  }
+}

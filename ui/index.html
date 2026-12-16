@@ -33,6 +33,7 @@
       <span class="tag" id="voiceTag">voz: —</span>
       <button type="button" class="tag voice-chip" id="voiceChip" title="Trocar voz">voz: —</button>
       <button class="icon" id="btnHome" title="Casa inteligente" aria-label="Casa">🏠</button>
+      <button class="icon" id="btnGaming" title="Modo Jogo" aria-label="Modo Jogo">🎮</button>
       <button class="icon" id="btnFiles" title="Arquivos e aprendizados" aria-label="Arquivos">📁</button>
       <button class="icon" id="btnLook" title="Olhar pela câmera" aria-label="Olhar pela câmera">👁</button>
       <button class="icon" id="btnReadText" title="Ler texto pela câmera" aria-label="Ler texto pela câmera">📖</button>
@@ -45,6 +46,7 @@
     </div>
     <div id="moreMenu" class="more-menu" hidden>
       <button type="button" data-target="btnHome">🏠 Casa</button>
+      <button type="button" data-target="btnGaming">🎮 Modo Jogo</button>
       <button type="button" data-target="btnFiles">📁 Arquivos</button>
       <button type="button" data-target="btnReadText">📖 Ler texto</button>
       <button type="button" data-target="btnObjects">🔎 Objetos</button>
@@ -534,9 +536,13 @@
         <input type="checkbox" id="permHome">
         <span>Permitir casa inteligente (controle pede confirmação)</span>
       </label>
+      <label class="switch-row">
+        <input type="checkbox" id="permGame">
+        <span>Permitir Modo Gaming (ações controladas por jogo/jogador virtual)</span>
+      </label>
       <p class="hint">
-        Leitura, memória, hora e rotinas ficam sempre liberadas. Escrita e casa entram
-        só quando você liga aqui.
+        Leitura, memória, hora e rotinas ficam sempre liberadas. Escrita, casa e jogos entram
+        só quando você liga aqui; o modo do jogo também limita o que pode ser executado.
       </p>
       <p class="hint">
         Aceita “me lembre às 15h de…”, “todos os dias às 7h…”, “a cada 30 minutos…”
@@ -1045,6 +1051,71 @@
   </div>
 </dialog>
 
+<dialog id="gamingDialog" class="library home-dialog gaming-dialog">
+  <form method="dialog" class="settings-head">
+    <h2>Modo Jogo</h2>
+    <button class="icon" value="cancel" aria-label="Fechar">✕</button>
+  </form>
+  <div class="home-body">
+    <p class="hint" id="gamingStatus">Carregando…</p>
+    <label class="switch-row">
+      <input type="checkbox" id="gamingEnabled">
+      <span>Ativar Modo Gaming (ponte local em 127.0.0.1)</span>
+    </label>
+    <div class="home-alexa-grid">
+      <label>Modo padrão
+        <select id="gamingMode">
+          <option value="narrator">Narrar</option>
+          <option value="coach">Coach</option>
+          <option value="copilot">Copiloto</option>
+          <option value="virtual_player">Jogador virtual</option>
+        </select>
+      </label>
+      <label>Porta da ponte local
+        <input id="gamingPort" type="number" min="1" max="65535" value="8781">
+      </label>
+    </div>
+    <p class="hint" id="gamingBridgeStatus">Ponte local: —</p>
+    <div class="home-inline-form">
+      <input id="gamingToken" readonly aria-label="Token da ponte">
+      <button type="button" id="gamingTokenCopy">Copiar token</button>
+      <button type="button" id="gamingTokenRotate">Gerar novo token</button>
+    </div>
+    <div class="settings-actions">
+      <button type="button" class="primary" id="gamingSave">Salvar</button>
+      <button type="button" id="gamingFakeStart">Abrir jogo de teste</button>
+      <button type="button" id="gamingFakeStop">Fechar jogo de teste</button>
+      <button type="button" class="danger" id="gamingPanic">Parar tudo</button>
+    </div>
+    <section class="home-alexa">
+      <h3>Sessões de jogo</h3>
+      <div id="gamingSessions" class="gaming-sessions"></div>
+    </section>
+    <section class="home-alexa">
+      <h3>Jogo ativo</h3>
+      <div id="gamingActive" class="gaming-active"></div>
+    </section>
+    <div id="gamingPending" class="gaming-pending"></div>
+    <section class="home-alexa">
+      <h3>Conversa e eventos</h3>
+      <div id="gamingFeed" class="gaming-feed"></div>
+    </section>
+    <section class="home-alexa">
+      <h3>Auditoria</h3>
+      <ul id="gamingAudit" class="home-audit"></ul>
+    </section>
+    <p class="hint">
+      A ponte escuta só em <code>127.0.0.1</code> e exige o token acima no cabeçalho
+      <code>X-Miko-Token</code>. O token fica em <code>data/gaming/bridge.json</code> (fora do git).
+      <strong>Narrar</strong> só observa; <strong>Coach</strong> dá dicas e fala no jogo;
+      <strong>Copiloto</strong> pede confirmação para qualquer controle; <strong>Jogador virtual</strong>
+      executa ações de baixo risco direto e pede confirmação nas de risco médio/alto. O modo ativo
+      pode ser trocado no painel ou no chat (“miko, modo jogador virtual”). Para Minecraft Java 1.21.1,
+      veja <code>gaming/minecraft-fabric/README.md</code>.
+    </p>
+  </div>
+</dialog>
+
 <dialog id="firetvRemoteDialog" class="firetv-remote">
   <div class="remote-head">
     <div>
@@ -1084,6 +1155,7 @@
 </dialog>
 
 <script src="/static/home.js"></script>
+<script src="/static/gaming.js"></script>
 <script src="/static/network.js"></script>
 <script src="/static/music-dance.js"></script>
 <script src="/static/avatar.js"></script>

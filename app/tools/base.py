@@ -26,6 +26,7 @@ class ToolContext:
     home: Any = None
     backups: Any = None
     alexa: Any = None
+    gaming: Any = None
 
 
 @dataclass

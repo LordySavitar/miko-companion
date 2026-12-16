@@ -41,6 +41,10 @@ para rodar em PCs modestos: **CPU de 4 núcleos, 8 GB de RAM, sem GPU e sem PyTo
 - **Echo local**: o Echo na mesma rede controla luzes e tomadas da Miko por voz através de uma
   ponte Hue emulada (SSDP + HTTP), sem conta Amazon nem tokens da Miko; anúncios, rotinas e volume
   no Echo continuam opcionais via AlexaPy na nuvem.
+- **Modo Gaming local**: ponte em `127.0.0.1` (com token) para mods/scripts de jogo; modos
+  narrar/coach/copiloto/jogador virtual, ações allowlist com confirmação, auditoria e um jogo de
+  teste. Inclui o mod Fabric **Miko Bridge** para Minecraft Java 1.21.1, com fake player separado
+  (Carpet) controlado por voz/chat/agente.
 - **Acesso pelo celular/tablet**: HTTPS local com mkcert, pareamento por código/QR e PWA. Texto,
   voz, câmera e casa funcionam na mesma Wi-Fi; cada aparelho pareado pode ser revogado no PC.
 
@@ -1073,6 +1077,64 @@ integração tem dois provedores independentes, escolhidos em **🏠 Casa → Ec
   `local_expose`), `POST /api/alexa/devices`, `POST /api/alexa/speak`, `POST /api/alexa/routine`,
   `POST /api/alexa/volume`, `POST /api/alexa/stop`.
 
+### Modo Gaming (ponte local, jogo de teste e Minecraft Fabric)
+
+O **Modo Gaming** permite que a Miko acompanhe e controle jogos por uma ponte local
+**sem nuvem**: um servidor HTTP/JSON em `127.0.0.1:8781` (configurável), fechado por
+token (`X-Miko-Token`, guardado em `data/gaming/bridge.json`, fora do git) e que só
+aceita conexões de loopback. O painel **🎮 Modo Jogo** mostra sessões, estado do jogo,
+feed de eventos, confirmações pendentes, auditoria (`data/gaming/audit.jsonl`) e o
+**jogo de teste** (`Mina de Teste (fake)`), que simula vida/fome/inventário/mobs e
+serve para testar tudo sem abrir um jogo.
+
+**Modos por sessão** (trocáveis no painel ou no chat com `miko, modo ...`):
+
+- **Narrar** (`narrator`): só observa e responde na Miko; não manda comandos ao jogo.
+- **Coach** (`coach`): dá dicas e pode falar no jogo (`say`); ações de controle ficam
+  bloqueadas.
+- **Copiloto** (`copilot`): pode agir, mas cada ação de controle exige confirmação.
+- **Jogador virtual** (`virtual_player`): ações de risco `none`/`low` rodam direto;
+  `medium`/`high` pedem confirmação. `stop` funciona em qualquer modo (parada de
+  emergência) e o botão **Parar tudo** limpa a fila/pendências e manda `stop`.
+
+**Protocolo da ponte** (para mods/scripts; todos com `X-Miko-Token`):
+
+- `POST /v1/register` — `client_id`, `adapter`, `version`, `game` e `actions`
+  (`[{id, risk: none|low|medium|high, description}]`). O jogo define sua própria
+  allowlist; a Miko recusa qualquer ação não declarada.
+- `POST /v1/state`, `POST /v1/events`, `POST /v1/heartbeat` — estado/eventos limitados
+  e sanitizados; texto de chat do jogo é **dado não confiável**.
+- `GET /v1/commands?client_id=...` — fila de comandos allowlist; o adaptador executa e
+  responde `POST /v1/result` (`command_id`, `ok`, `detail`, `state` opcional).
+- `POST /v1/unregister` e `GET /v1/health`.
+
+**API/painel:** `GET /api/gaming`, `POST /api/gaming/config` (`enabled`, `mode`,
+`bridge_port`, `max_actions_per_minute`, `confirmation_ttl`), `/api/gaming/mode`,
+`/api/gaming/select`, `/api/gaming/fake` (POST/DELETE), `/api/gaming/action`,
+`/api/gaming/confirm`, `/api/gaming/panic` e `/api/gaming/token/rotate`. O agente ganhou
+a permissão opt-in **`game`** (checkbox em Configurações) e as ferramentas `game_state`,
+`game_action` e `game_say`. Comandos determinísticos no chat (prefixo `miko`):
+`miko, status do jogo`, `miko, me segue`, `miko, vem aqui`, `miko, para`,
+`miko, pega os itens`, `miko, ataca o zumbi`, `miko, usa a maçã`, `miko, coloca tocha`,
+`miko, quebra pedra`, `miko, fala que chegou`, `miko, modo jogador virtual`,
+`miko, confirma` e `miko, cancela`.
+
+**Minecraft Java 1.21.1 (mod Fabric `Miko Bridge`):** o mod fica em
+`gaming/minecraft-fabric/` e precisa de **Fabric API** e **Carpet Mod** (para o comando
+`/player`/fake player; nenhum dos dois vem embutido). Compile com
+`.\gradlew.bat build` naquela pasta, copie `build\libs\miko-bridge-0.1.0.jar` para
+`mods`, cole o token do painel em `config/miko-bridge.json` e entre no mundo: o mod
+spawna o fake player **Miko** ao lado do jogador (nunca controla o personagem do
+jogador). Ações: `say`, `follow_player`, `come_here`, `stop`, `guard_area`,
+`collect_nearby_items`, `attack_hostile`, `use_item`, `place_block` e `break_block`
+(risco alto, com confirmação). O movimento é simples (linha reta, pula em colisão, sem
+pathfinding avançado). Detalhes, build e limitações em
+[`gaming/minecraft-fabric/README.md`](gaming/minecraft-fabric/README.md).
+
+Próximas fases do Modo Gaming (ainda não implementadas): bot Lua P2 no Snes9x-rr
+(Super Bomberman), coach/assists no Project64 (Super Mario Kart) e mod `.ts4script`
+para The Sims 4 controlando outros Sims da casa.
+
 ### Rede local e celular (HTTPS + pareamento)
 
 Por padrão a Miko escuta **só em `127.0.0.1`**. Para usar no celular/tablet na mesma Wi-Fi:
@@ -1504,13 +1566,16 @@ app/
     adapters/firetv.py  Fire TV local via ADB (mídia, apps allowlist, status)
   alexa.py     Echo/Alexa (AlexaPy na nuvem opt-in e ponte local Hue)
   local_hue.py ponte Hue emulada local (SSDP + API HTTP) para o Echo controlar a casa
+  gaming/      Modo Gaming: serviço, protocolo, ponte local 127.0.0.1, jogo fake e auditoria
   prompt.py    montagem do prompt
   tts.py       síntese de voz + cache
   usage.py     contador de tokens e custo
   stt.py       faster-whisper (opcional)
   audio.py     limpeza de texto e divisão em frases
+gaming/
+  minecraft-fabric/  mod Fabric Java 1.21.1 (fake player via Carpet) + README
 ui/
-  index.html, app.js, avatar.js, camera.js, handsfree.js, library.js,
+  index.html, app.js, gaming.js, avatar.js, camera.js, handsfree.js, library.js,
   home.js, network.js, style.js, style.css, live2d.js, music.js,
   manifest.webmanifest, sw.js, icons/
 config/
@@ -1540,6 +1605,12 @@ tests/
   GATT BLE de cada aparelho ainda são configurados manualmente e a Kasa/Tapo depende dos modelos
   suportados pelo `python-kasa`. O BLE lê o status sob demanda (sem monitoramento contínuo) e
   depende do adaptador Bluetooth do PC. Sensores e automações ficam para as próximas fases.
+- Modo Gaming tem uma ponte local **só loopback** (`127.0.0.1`, token obrigatório) e só executa
+  ações declaradas pelo próprio jogo (allowlist) respeitando o modo da sessão. Ações de risco
+  médio/alto pedem confirmação; `stop`/Parar tudo funcionam sempre. O fake player do Minecraft
+  depende do **Carpet Mod** e o movimento é simples (sem pathfinding avançado; pode ficar preso em
+  obstáculos). O mod Fabric é separado do core Python e não é baixado nem embutido pelo app. As
+  fases de emuladores (Snes9x-rr/Project64) e The Sims 4 ainda serão implementadas.
 - Echo/Alexa tem dois caminhos: a **ponte local Hue emulada** (SSDP + HTTP na rede local, sem
   dependências extras, expõe só luzes/tomadas marcadas e só `on`/`off`/`brightness`; Echo mais
   novos exigem porta 80 e o firewall precisa liberar TCP 80/UDP 1900) e o conector **opt-in na
@@ -1613,8 +1684,14 @@ tests/
 - [x] Modo música ambiente local (DSP/NumPy, sem tokens) com balanço/expressão no avatar
 - [x] Modo música v2: áudio do PC/aba (`getDisplayMedia`), detector robusto e diagnóstico de captura
 - [x] Desktop pet em PiP (Chrome/Edge) reaproveitando avatar, expressões e modo música
+- [x] Modo Gaming — núcleo local (ponte 127.0.0.1 com token, modos, allowlist, confirmação, auditoria, jogo fake, ferramentas do agente e painel)
+- [x] Modo Gaming — Minecraft Java 1.21.1 Fabric com fake player (Carpet) e ações allowlist
 
 ### Próximas etapas (ordem sugerida)
+
+- [ ] **Modo Gaming — Super Bomberman (Snes9x-rr Lua)**: bridge Lua + bot P2 (coach/coop)
+- [ ] **Modo Gaming — Super Mario Kart (Project64)**: leitura de estado + coach/assists
+- [ ] **Modo Gaming — The Sims 4**: mod `.ts4script` (Python 3.7) para narrar e controlar outros Sims da casa
 
 - [ ] **Casa inteligente — sensores e automações** além de cenas simples, com avisos via push
       (incluindo “modo cinema” com luzes + Fire TV).
@@ -1656,4 +1733,7 @@ Qwen 3.5 4B são Apache-2.0; os pesos do F5-TTS PT-BR usados só no benchmark
 repositório. O Qwen3-TTS 0.6B (Apache-2.0) também é usado só nos benchmarks e não é
 redistribuído no repositório. Dependências opcionais separadas: `paho-mqtt` (EPL-2.0/EDL-1.0),
 `python-kasa` (GPL-3.0-or-later) e `bleak` (MIT) não são embutidas no código MIT; instale-as só
-se usar os adaptadores correspondentes e respeite as licenças delas ao redistribuir.
+se usar os adaptadores correspondentes e respeite as licenças delas ao redistribuir. O mod Fabric
+`gaming/minecraft-fabric` é MIT; Fabric Loader/Fabric API (Apache-2.0) e Carpet Mod (MIT) são
+dependências externas que o usuário instala à parte — nenhum jar do Minecraft, Fabric ou Carpet é
+distribuído no repositório.

@@ -109,6 +109,13 @@
     "local_ip": "",
     "local_expose": []
   },
+  "gaming": {
+    "enabled": false,
+    "bridge_port": 8781,
+    "mode": "coach",
+    "max_actions_per_minute": 30,
+    "confirmation_ttl": 120
+  },
   "network": {
     "enabled": false,
     "host": "0.0.0.0",
