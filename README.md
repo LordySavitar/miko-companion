@@ -1018,6 +1018,14 @@ a Miko mostra um aviso e oferece enviar áudio/foto pelo gravador/câmera do sis
 **PWA:** com HTTPS, a interface pode ser instalada na tela de início (Android/iPhone). O service
 worker guarda só o shell (HTML/CSS/JS); API, áudio e WebSocket nunca entram no cache.
 
+**Identidade visual:** o ícone oficial é o retrato roxo/laranja da Miko (cabelo preto/roxo, olhos
+violeta, gargantilha), recortado em `ui/icons/`: `miko-192.png`, `miko-512.png`,
+`miko-maskable-512.png`, `miko-180.png` (apple-touch), `favicon.ico`, `favicon-16.png`,
+`favicon-32.png` e o master `miko-master.png`. O tema do app usa roxo/preto com acento laranja
+`#f19855`. Para trocar a arte, substitua `data/reference/miko/retrato.jpg` (fora do git) e rode
+`python scripts\build_miko_icons.py`; a imagem pixel art em `data/reference/miko/pixel.jpg` fica
+como referência para o futuro kit PNGTuber.
+
 **Notificações em segundo plano (Web Push):** em **Configurações → Notificações** dá para ativar as
 notificações neste aparelho, enviar um teste e remover aparelhos. O servidor gera as chaves VAPID em
 `data/vapid_private.pem`, guarda as assinaturas em `data/push_subscriptions.json` e o histórico/outbox
@@ -1374,6 +1382,7 @@ scripts/
   setup.ps1, setup-local.ps1, sapi_tts.ps1, fake_device.py, alexa_login.py,
   firetv_pair.py, network-setup.ps1, network-off.ps1, serve-ca.ps1,
   bench_vision.py, bench_tts_heavy.py, bench_tts_qwen.py, audition_kokoro_voices.py,
+  build_miko_icons.py,
   start.ps1, start-background.ps1, stop.ps1
 tests/
 ```
@@ -1437,6 +1446,7 @@ tests/
 - [x] Expressões do avatar sincronizadas com o áudio da fala
 - [x] Voz offline (Piper/Helena) com fallback automático do edge-tts
 - [x] Voz local expressiva (Kokoro) + voz oficial da Miko — Final C (blend de vetores)
+- [x] Identidade visual da Miko: ícone oficial/PWA, favicon e paleta roxo/preto/laranja
 - [x] Voz offline no Windows (SAPI/Maria) com acentos e pitch naturais
 - [x] Visão local com Moondream (descrição → chat), opcional
 - [x] Visão local de qualidade com Qwen 3.5 4B (Ollama, `think:false`) + Moondream leve
@@ -1466,6 +1476,7 @@ tests/
       Matter para a Alexa controlar localmente os aparelhos da Miko, sem conta/tokens.
 - [ ] **Memória/recuperação**: embeddings leves calibrados (tamanho real do cache, reindexação e
       benchmark pt-BR).
+- [ ] Kit PNGTuber da Miko em camadas (olhos/boca/expressões) e variações de avatar
 - [ ] Discord/Telegram
 - [ ] Voz clonada local (Piper treinado ou XTTS)
 - [ ] TTS pesado opcional em GPUs maiores (F5-TTS/Qwen3-TTS/XTTS), se a latência e a licença forem aceitáveis

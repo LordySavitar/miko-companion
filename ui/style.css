@@ -6,7 +6,7 @@
   --text: #ece8f6;
   --muted: #9c93b8;
   --accent: #c084fc;
-  --accent-2: #f472b6;
+  --accent-2: #f19855;
   --ok: #4ade80;
   --bad: #f87171;
   --radius: 18px;
@@ -25,7 +25,7 @@ html, body {
 body {
   background:
     radial-gradient(900px 600px at 15% -10%, #2a1547 0%, transparent 60%),
-    radial-gradient(700px 500px at 100% 100%, #3b1230 0%, transparent 55%),
+    radial-gradient(700px 500px at 100% 100%, #3a2114 0%, transparent 55%),
     var(--bg);
   color: var(--text);
   font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -104,7 +104,7 @@ body {
 .icon.active {
   border-color: var(--accent-2);
   color: var(--accent-2);
-  box-shadow: 0 0 0 1px #f472b655;
+  box-shadow: 0 0 0 1px #f1985555;
 }
 .icon:disabled { opacity: .45; cursor: default; }
 
@@ -253,7 +253,7 @@ main {
 
 .message.user {
   align-self: flex-end;
-  background: linear-gradient(135deg, #7c3aed, #db2777);
+  background: linear-gradient(135deg, #7c3aed, #f19855);
   color: #fff;
   border-bottom-right-radius: 6px;
 }
@@ -342,7 +342,7 @@ main {
 .mic:hover, .send:hover { border-color: #6d28d9; }
 
 .mic.active {
-  background: linear-gradient(135deg, #7c3aed, #db2777);
+  background: linear-gradient(135deg, #7c3aed, #f19855);
   border-color: transparent;
   animation: pulse 1.2s infinite;
 }
@@ -350,7 +350,7 @@ main {
 .mic.hands-free {
   border-color: var(--accent-2);
   color: var(--accent-2);
-  box-shadow: 0 0 0 1px #f472b655;
+  box-shadow: 0 0 0 1px #f1985555;
 }
 .mic.hands-free.muted {
   opacity: .5;
@@ -372,7 +372,7 @@ main {
 }
 
 .send {
-  background: linear-gradient(135deg, #7c3aed, #db2777);
+  background: linear-gradient(135deg, #7c3aed, #f19855);
   border: 0;
   font-weight: 600;
 }
@@ -457,7 +457,7 @@ main {
   font: inherit;
   cursor: pointer;
 }
-.settings-actions .primary { background: linear-gradient(135deg, #7c3aed, #db2777); border: 0; font-weight: 600; }
+.settings-actions .primary { background: linear-gradient(135deg, #7c3aed, #f19855); border: 0; font-weight: 600; }
 .settings-actions .danger { color: #fca5a5; border-color: #7f1d1d; background: #2a0f16; }
 
 .hint { margin: 0; font-size: 11.5px; color: var(--muted); }
@@ -744,7 +744,7 @@ main {
   cursor: pointer;
 }
 .skill-actions button.primary {
-  background: linear-gradient(135deg, #7c3aed, #db2777);
+  background: linear-gradient(135deg, #7c3aed, #f19855);
   border: 0;
   font-weight: 600;
 }
@@ -812,7 +812,7 @@ main {
 .local-bar > div {
   height: 100%;
   width: 4%;
-  background: linear-gradient(90deg, #7c3aed, #db2777);
+  background: linear-gradient(90deg, #7c3aed, #f19855);
   transition: width .3s ease;
 }
 #localLog {
@@ -1187,7 +1187,7 @@ dialog.library.dragging { outline: 2px dashed var(--accent); outline-offset: -8p
 }
 .file-actions .primary,
 .learning-add button {
-  background: linear-gradient(135deg, #7c3aed, #db2777);
+  background: linear-gradient(135deg, #7c3aed, #f19855);
   border: 0;
   font-weight: 600;
 }
@@ -1272,7 +1272,7 @@ dialog.library.dragging { outline: 2px dashed var(--accent); outline-offset: -8p
   padding: 10px 12px;
   border: 1px solid var(--accent-2);
   border-radius: 14px;
-  background: #3b123044;
+  background: #3a211444;
 }
 .home-pending span { flex: 1; min-width: 180px; }
 .home-summary { color: var(--muted); font-size: 12.5px; }
@@ -1603,7 +1603,7 @@ dialog.firetv-remote .hint { font-size: 11px; }
   padding: 20px;
   background:
     radial-gradient(700px 500px at 20% 0%, #2a1547cc, transparent 60%),
-    radial-gradient(600px 400px at 100% 100%, #3b1230cc, transparent 55%),
+    radial-gradient(600px 400px at 100% 100%, #3a2114cc, transparent 55%),
     #05030aee;
   backdrop-filter: blur(8px);
 }
@@ -1853,7 +1853,7 @@ body.pairing .app { filter: blur(2px); pointer-events: none; }
   color: var(--muted);
 }
 .pet-detached[hidden] { display: none !important; }
-.pet-detached-icon { font-size: 38px; filter: drop-shadow(0 0 16px #db277788); }
+.pet-detached-icon { font-size: 38px; filter: drop-shadow(0 0 16px #f1985588); }
 .pet-detached strong { color: var(--text); font-size: 14px; }
 .pet-detached p { max-width: 300px; margin: 0; }
 .pet-detached button {

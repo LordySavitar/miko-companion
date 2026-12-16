@@ -1,5 +1,5 @@
 /* Miko — cache mínimo do shell. Nunca cacheia API, áudio ou WebSocket. */
-const CACHE = "miko-shell-v44";
+const CACHE = "miko-shell-v45";
 
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -26,6 +26,9 @@ const SHELL = [
   "/manifest.webmanifest",
   "/static/icons/miko-192.png",
   "/static/icons/miko-512.png",
+  "/static/icons/miko-maskable-512.png",
+  "/static/icons/miko-180.png",
+  "/static/icons/favicon-32.png",
 ];
 
 self.addEventListener("install", (event) => {

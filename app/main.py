@@ -578,9 +578,10 @@ app = FastAPI(title="Miko", lifespan=lifespan)
 
 @app.middleware("http")
 async def revalidate_static_assets(request, call_next):
-    """Deixa o navegador revalidar (ETag) em vez de usar JS/CSS velho do cache."""
+    """Deixa o navegador revalidar (ETag) em vez de usar assets/shell fresco do cache."""
     response = await call_next(request)
-    if request.url.path.startswith("/static/"):
+    path = request.url.path
+    if path.startswith("/static/") or path in ("/", "/manifest.webmanifest", "/sw.js"):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
