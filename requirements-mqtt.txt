@@ -1,4 +1,4 @@
 # Casa inteligente — MQTT local (cliente paho-mqtt, EPL-2.0/EDL-1.0).
 # Instale com: pip install -r requirements-mqtt.txt
-paho-mqtt>=2.0
+paho-mqtt>=2.2.0
 -r requirements.txt
