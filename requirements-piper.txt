@@ -4,4 +4,4 @@
 # A voz pt-BR (Helena) é baixada pelo setup-local.ps1 para data/models/piper.
 # 1.8.0 é a última versão com acentos corretos no Windows (o 1.9.x troca
 # letras acentuadas por "?" no phonemizer embutido).
-piper-tts==1.8.0
+piper-tts==1.9.1
